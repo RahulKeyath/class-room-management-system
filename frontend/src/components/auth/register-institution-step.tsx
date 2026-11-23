@@ -12,7 +12,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { toast } from "sonner";
-import { api } from "@/lib/api";
+import { api, apiErrorMessage } from "@/lib/api";
 import {
   type Institution,
   findInstitutionByCodeOrDomain,
@@ -80,21 +80,6 @@ function normalizeDomain(input: string): string {
     .replace(/^https?:\/\//, "")
     .replace(/^www\./, "")
     .replace(/\/.*$/, "");
-}
-
-/** Pulls the `{"error": "..."}` message out of a failed API call, if present. */
-function apiErrorMessage(err: unknown): string {
-  const message = err instanceof Error ? err.message : String(err);
-  const match = message.match(/\{.*\}/);
-  if (match) {
-    try {
-      const body = JSON.parse(match[0]) as { error?: string };
-      if (body.error) return body.error;
-    } catch {
-      // Fall through to the raw message
-    }
-  }
-  return message;
 }
 
 /** Returns the first validation problem, or undefined when the form is good to submit. */

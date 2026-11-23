@@ -1,7 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useRole } from "@/lib/role-context";
-import { StudentView } from "@/modules/attendance/components/student-view";
-import { AdminView } from "@/modules/attendance/components/admin-view";
+
+import { useAuth } from "@/lib/auth-context";
+import { AttendanceManager } from "@/modules/attendance/components/attendance-manager";
 
 export const Route = createFileRoute("/attendance")({
   head: () => ({
@@ -9,7 +9,8 @@ export const Route = createFileRoute("/attendance")({
       { title: "Attendance — Northgate Academy" },
       {
         name: "description",
-        content: "Track student and staff attendance with daily summaries.",
+        content:
+          "Daily homeroom and period attendance with live section summaries and chronic absence alerts.",
       },
     ],
   }),
@@ -17,10 +18,7 @@ export const Route = createFileRoute("/attendance")({
 });
 
 function AttendancePage() {
-  const { role } = useRole();
-  return role === "student" || role === "parent" ? (
-    <StudentView />
-  ) : (
-    <AdminView />
-  );
+  const { user } = useAuth();
+  // Keyed so a different tenant never inherits the previous selection or cached view
+  return <AttendanceManager key={user.institution_id} />;
 }

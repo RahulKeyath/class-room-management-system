@@ -1,0 +1,557 @@
+package academic
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/db"
+)
+
+const dateLayout = "2006-01-02"
+
+var (
+	// ErrNotFound is returned when a term is missing or belongs to another institution.
+	ErrNotFound = errors.New("not found")
+	// ErrConflict is returned when a create or update violates a uniqueness rule.
+	ErrConflict = errors.New("conflicts with an existing record")
+	// ErrArchivedTerm is returned when an archived term is made current or given new sections.
+	ErrArchivedTerm = errors.New("term is archived")
+	// ErrInvalidReference is returned when a referenced record is not part of the caller's institution.
+	ErrInvalidReference = errors.New("invalid reference")
+	// ErrGradeHasSections is returned when a grade with sections is deleted without force.
+	ErrGradeHasSections = errors.New("grade has active class sections")
+	// ErrSectionHasEnrolments is returned when a section with students is deleted without force.
+	ErrSectionHasEnrolments = errors.New("section has enrolled students")
+)
+
+// Service encapsulates the business logic for the academic structure. Every
+// method is scoped to the institution it is given, which handlers take from the
+// authenticated token and never from the request.
+type Service struct {
+	pool *pgxpool.Pool
+	q    *db.Queries
+}
+
+// NewService creates a new academic service.
+func NewService(pool *pgxpool.Pool) *Service {
+	return &Service{pool: pool, q: db.New(pool)}
+}
+
+// SeedDefaults gives institutions without terms or grades the standard academic year and Grades 1-12.
+func (s *Service) SeedDefaults(ctx context.Context) error {
+	if err := s.q.SeedDefaultAcademicTerm(ctx, defaultTerm); err != nil {
+		return fmt.Errorf("failed to seed default term: %w", err)
+	}
+	if err := s.q.SeedDefaultGrades(ctx, defaultGradeCount); err != nil {
+		return fmt.Errorf("failed to seed default grades: %w", err)
+	}
+	return nil
+}
+
+// ListTerms retrieves the institution's terms, most recent first.
+func (s *Service) ListTerms(ctx context.Context, institutionID int32) ([]TermResponse, error) {
+	rows, err := s.q.ListAcademicTerms(ctx, institutionID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list terms: %w", err)
+	}
+	terms := make([]TermResponse, 0, len(rows))
+	for _, row := range rows {
+		terms = append(terms, toTermResponse(db.GetAcademicTermRow(row)))
+	}
+	return terms, nil
+}
+
+// CreateTerm creates a term; a new current term takes over from the previous one.
+func (s *Service) CreateTerm(ctx context.Context, institutionID int32, req CreateTermRequest, start, end pgtype.Date) (*TermResponse, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	q := s.q.WithTx(tx)
+
+	if req.IsCurrent {
+		if err := q.ClearCurrentAcademicTerm(ctx, institutionID); err != nil {
+			return nil, fmt.Errorf("failed to clear current term: %w", err)
+		}
+	}
+	row, err := q.CreateAcademicTerm(ctx, db.CreateAcademicTermParams{
+		InstitutionID: institutionID,
+		Name:          req.Name,
+		Code:          req.Code,
+		StartDate:     start,
+		EndDate:       end,
+		IsCurrent:     req.IsCurrent,
+		Status:        req.Status,
+	})
+	if err != nil {
+		return nil, mapWriteError("failed to create term", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, mapWriteError("failed to commit term", err)
+	}
+	term := toTermResponse(db.GetAcademicTermRow(row))
+	return &term, nil
+}
+
+// SetCurrentTerm makes the term the institution's only current term.
+func (s *Service) SetCurrentTerm(ctx context.Context, institutionID, termID int32) (*TermResponse, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	q := s.q.WithTx(tx)
+
+	existing, err := q.GetAcademicTerm(ctx, db.GetAcademicTermParams{InstitutionID: institutionID, ID: termID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch term: %w", err)
+	}
+	if existing.Status == "archived" {
+		return nil, ErrArchivedTerm
+	}
+
+	if err := q.ClearCurrentAcademicTerm(ctx, institutionID); err != nil {
+		return nil, fmt.Errorf("failed to clear current term: %w", err)
+	}
+	row, err := q.SetCurrentAcademicTerm(ctx, db.SetCurrentAcademicTermParams{InstitutionID: institutionID, ID: termID})
+	if err != nil {
+		return nil, mapWriteError("failed to set current term", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, mapWriteError("failed to commit current term", err)
+	}
+	term := toTermResponse(db.GetAcademicTermRow(row))
+	return &term, nil
+}
+
+// ListGrades retrieves the institution's grades in level order.
+func (s *Service) ListGrades(ctx context.Context, institutionID int32) ([]GradeResponse, error) {
+	rows, err := s.q.ListGrades(ctx, institutionID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list grades: %w", err)
+	}
+	grades := make([]GradeResponse, 0, len(rows))
+	for _, row := range rows {
+		grades = append(grades, toGradeResponse(row))
+	}
+	return grades, nil
+}
+
+// CreateGrade creates a grade level.
+func (s *Service) CreateGrade(ctx context.Context, institutionID int32, req CreateGradeRequest) (*GradeResponse, error) {
+	row, err := s.q.CreateGrade(ctx, db.CreateGradeParams{
+		InstitutionID: institutionID,
+		Name:          req.Name,
+		Code:          req.Code,
+		LevelOrder:    req.LevelOrder,
+		Curriculum:    req.Curriculum,
+		Description:   pgtype.Text{String: req.Description, Valid: true},
+	})
+	if err != nil {
+		return nil, mapWriteError("failed to create grade", err)
+	}
+	grade := toGradeResponse(row)
+	return &grade, nil
+}
+
+// ListSections retrieves the institution's sections, optionally for one term.
+func (s *Service) ListSections(ctx context.Context, institutionID int32, termID *int32) ([]SectionResponse, error) {
+	params := db.ListSectionsWithDetailsParams{InstitutionID: int4(institutionID)}
+	if termID != nil {
+		params.TermID = int4(*termID)
+	}
+	rows, err := s.q.ListSectionsWithDetails(ctx, params)
+	if err != nil {
+		return nil, fmt.Errorf("failed to list sections: %w", err)
+	}
+	sections := make([]SectionResponse, 0, len(rows))
+	for _, row := range rows {
+		sections = append(sections, toSectionResponse(row))
+	}
+	return sections, nil
+}
+
+// CreateSection creates a class section. The foreign keys cannot tell tenants
+// apart, so the term, grade and teacher are each checked against the institution.
+func (s *Service) CreateSection(ctx context.Context, institutionID int32, req CreateSectionRequest) (*SectionResponse, error) {
+	term, err := s.q.GetAcademicTerm(ctx, db.GetAcademicTermParams{InstitutionID: institutionID, ID: req.AcademicTermID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("%w: academic_term_id is not part of this institution", ErrInvalidReference)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch term: %w", err)
+	}
+	if term.Status == "archived" {
+		return nil, ErrArchivedTerm
+	}
+
+	grade, err := s.q.GetGrade(ctx, db.GetGradeParams{InstitutionID: institutionID, ID: req.GradeID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("%w: grade_id is not part of this institution", ErrInvalidReference)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch grade: %w", err)
+	}
+
+	row := db.ListSectionsWithDetailsRow{GradeName: grade.Name, GradeCode: grade.Code, LevelOrder: grade.LevelOrder}
+	if err := s.setTeacher(ctx, institutionID, req.TeacherID, &row); err != nil {
+		return nil, err
+	}
+
+	name := req.Name
+	if name == "" {
+		name = sectionDisplayName(grade.Name, req.SectionName)
+	}
+	params := db.CreateSectionParams{
+		InstitutionID:  int4(institutionID),
+		AcademicTermID: int4(req.AcademicTermID),
+		GradeID:        int4(req.GradeID),
+		Name:           name,
+		SectionName:    req.SectionName,
+		RoomNumber:     req.RoomNumber,
+		Capacity:       req.Capacity,
+		Status:         req.Status,
+	}
+	if req.TeacherID != nil {
+		params.TeacherID = pgtype.Int8{Int64: *req.TeacherID, Valid: true}
+	}
+	created, err := s.q.CreateSection(ctx, params)
+	if err != nil {
+		return nil, mapWriteError("failed to create section", err)
+	}
+
+	row.ID = created.ID
+	row.AcademicTermID = created.AcademicTermID
+	row.GradeID = created.GradeID
+	row.Name = created.Name
+	row.SectionName = created.SectionName
+	row.RoomNumber = created.RoomNumber
+	row.Capacity = created.Capacity
+	row.Status = created.Status
+	row.TeacherID = created.TeacherID
+	section := toSectionResponse(row)
+	return &section, nil
+}
+
+// UpdateGrade replaces a grade level's details.
+func (s *Service) UpdateGrade(ctx context.Context, institutionID, gradeID int32, req UpdateGradeRequest) (*GradeResponse, error) {
+	row, err := s.q.UpdateGrade(ctx, db.UpdateGradeParams{
+		InstitutionID: institutionID,
+		ID:            gradeID,
+		Name:          req.Name,
+		Code:          req.Code,
+		LevelOrder:    req.LevelOrder,
+		Curriculum:    req.Curriculum,
+		Description:   pgtype.Text{String: req.Description, Valid: true},
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, mapWriteError("failed to update grade", err)
+	}
+	grade := toGradeResponse(row)
+	return &grade, nil
+}
+
+// DeleteGrade removes a grade level. Its sections in every term go with it, so
+// unless forced a grade that still has sections is refused.
+func (s *Service) DeleteGrade(ctx context.Context, institutionID, gradeID int32, force bool) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	q := s.q.WithTx(tx)
+
+	if !force {
+		count, err := q.CountSectionsForGrade(ctx, db.CountSectionsForGradeParams{InstitutionID: int4(institutionID), GradeID: int4(gradeID)})
+		if err != nil {
+			return fmt.Errorf("failed to count sections: %w", err)
+		}
+		if count > 0 {
+			return ErrGradeHasSections
+		}
+	}
+	deleted, err := q.DeleteGrade(ctx, db.DeleteGradeParams{InstitutionID: institutionID, ID: gradeID})
+	if err != nil {
+		return fmt.Errorf("failed to delete grade: %w", err)
+	}
+	if deleted == 0 {
+		return ErrNotFound
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("failed to commit grade deletion: %w", err)
+	}
+	return nil
+}
+
+// UpdateSection replaces a section's details and rebuilds its display name from
+// the grade it belongs to.
+func (s *Service) UpdateSection(ctx context.Context, institutionID int32, sectionID int64, req UpdateSectionRequest) (*SectionResponse, error) {
+	grade, err := s.q.GetSectionGrade(ctx, db.GetSectionGradeParams{InstitutionID: int4(institutionID), ID: sectionID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch section: %w", err)
+	}
+
+	row := db.ListSectionsWithDetailsRow{GradeName: grade.Name, GradeCode: grade.Code, LevelOrder: grade.LevelOrder}
+	if err := s.setTeacher(ctx, institutionID, req.TeacherID, &row); err != nil {
+		return nil, err
+	}
+
+	params := db.UpdateSectionParams{
+		InstitutionID: int4(institutionID),
+		ID:            sectionID,
+		SectionName:   req.SectionName,
+		Name:          sectionDisplayName(grade.Name, req.SectionName),
+		RoomNumber:    req.RoomNumber,
+		Capacity:      req.Capacity,
+		Status:        req.Status,
+	}
+	if req.TeacherID != nil {
+		params.TeacherID = pgtype.Int8{Int64: *req.TeacherID, Valid: true}
+	}
+	updated, err := s.q.UpdateSection(ctx, params)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, mapWriteError("failed to update section", err)
+	}
+	enrolled, err := s.q.CountEnrolmentsForSection(ctx, sectionID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to count enrolments: %w", err)
+	}
+
+	row.ID = updated.ID
+	row.AcademicTermID = updated.AcademicTermID
+	row.GradeID = updated.GradeID
+	row.Name = updated.Name
+	row.SectionName = updated.SectionName
+	row.RoomNumber = updated.RoomNumber
+	row.Capacity = updated.Capacity
+	row.Status = updated.Status
+	row.TeacherID = updated.TeacherID
+	row.EnrolledCount = enrolled
+	section := toSectionResponse(row)
+	return &section, nil
+}
+
+// DeleteSection removes a class section. Its enrolments go with it, so unless
+// forced a section that still has students is refused.
+func (s *Service) DeleteSection(ctx context.Context, institutionID int32, sectionID int64, force bool) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	q := s.q.WithTx(tx)
+
+	// Enrolments are counted by class id alone, so ownership is checked first
+	if _, err := q.GetSectionGrade(ctx, db.GetSectionGradeParams{InstitutionID: int4(institutionID), ID: sectionID}); errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	} else if err != nil {
+		return fmt.Errorf("failed to fetch section: %w", err)
+	}
+	if !force {
+		count, err := q.CountEnrolmentsForSection(ctx, sectionID)
+		if err != nil {
+			return fmt.Errorf("failed to count enrolments: %w", err)
+		}
+		if count > 0 {
+			return ErrSectionHasEnrolments
+		}
+	}
+	deleted, err := q.DeleteSection(ctx, db.DeleteSectionParams{InstitutionID: int4(institutionID), ID: sectionID})
+	if err != nil {
+		return fmt.Errorf("failed to delete section: %w", err)
+	}
+	if deleted == 0 {
+		return ErrNotFound
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("failed to commit section deletion: %w", err)
+	}
+	return nil
+}
+
+// setTeacher fills in the section's class teacher, checking they are an active
+// teacher of the institution since the foreign key cannot tell tenants apart.
+func (s *Service) setTeacher(ctx context.Context, institutionID int32, teacherID *int64, row *db.ListSectionsWithDetailsRow) error {
+	if teacherID == nil {
+		return nil
+	}
+	teacher, err := s.q.GetInstitutionTeacher(ctx, db.GetInstitutionTeacherParams{InstitutionID: int4(institutionID), ID: *teacherID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("%w: teacher_id is not an active teacher of this institution", ErrInvalidReference)
+	}
+	if err != nil {
+		return fmt.Errorf("failed to fetch teacher: %w", err)
+	}
+	row.TeacherName = pgtype.Text{String: teacher.FullName, Valid: true}
+	row.TeacherEmail = pgtype.Text{String: teacher.Email, Valid: true}
+	return nil
+}
+
+func sectionDisplayName(gradeName, sectionName string) string {
+	return gradeName + " - Section " + sectionName
+}
+
+// ListTeachers retrieves the institution's active teachers.
+func (s *Service) ListTeachers(ctx context.Context, institutionID int32) ([]TeacherResponse, error) {
+	rows, err := s.q.ListInstitutionTeachers(ctx, int4(institutionID))
+	if err != nil {
+		return nil, fmt.Errorf("failed to list teachers: %w", err)
+	}
+	teachers := make([]TeacherResponse, 0, len(rows))
+	for _, row := range rows {
+		teachers = append(teachers, TeacherResponse(row))
+	}
+	return teachers, nil
+}
+
+// Overview builds the institution's academic hierarchy for the given term. Without
+// a term it uses the current term, falling back to the most recent one.
+func (s *Service) Overview(ctx context.Context, institutionID int32, termID *int32) (*AcademicOverviewResponse, error) {
+	terms, err := s.ListTerms(ctx, institutionID)
+	if err != nil {
+		return nil, err
+	}
+	current, selected, err := selectTerm(terms, termID)
+	if err != nil {
+		return nil, err
+	}
+	grades, err := s.ListGrades(ctx, institutionID)
+	if err != nil {
+		return nil, err
+	}
+
+	sections := []SectionResponse{}
+	if selected != nil {
+		sections, err = s.ListSections(ctx, institutionID, &selected.ID)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return &AcademicOverviewResponse{
+		CurrentTerm:  current,
+		SelectedTerm: selected,
+		Terms:        terms,
+		Grades:       groupSections(grades, sections),
+	}, nil
+}
+
+// selectTerm returns the current term and the term the overview should show.
+func selectTerm(terms []TermResponse, termID *int32) (current, selected *TermResponse, err error) {
+	for i := range terms {
+		if terms[i].IsCurrent {
+			current = &terms[i]
+		}
+		if termID != nil && terms[i].ID == *termID {
+			selected = &terms[i]
+		}
+	}
+	switch {
+	case termID != nil && selected == nil:
+		return nil, nil, ErrNotFound
+	case selected != nil:
+		return current, selected, nil
+	case current != nil:
+		return current, current, nil
+	case len(terms) > 0:
+		return nil, &terms[0], nil
+	}
+	return nil, nil, nil
+}
+
+// groupSections maps sections under their grades, keeping grades without sections.
+func groupSections(grades []GradeResponse, sections []SectionResponse) []GradeOverview {
+	byGrade := make(map[int32][]SectionResponse, len(grades))
+	for _, section := range sections {
+		byGrade[section.GradeID] = append(byGrade[section.GradeID], section)
+	}
+	overview := make([]GradeOverview, 0, len(grades))
+	for _, grade := range grades {
+		gradeSections := byGrade[grade.ID]
+		if gradeSections == nil {
+			gradeSections = []SectionResponse{}
+		}
+		overview = append(overview, GradeOverview{GradeResponse: grade, Sections: gradeSections})
+	}
+	return overview
+}
+
+func mapWriteError(msg string, err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		return ErrConflict
+	}
+	return fmt.Errorf("%s: %w", msg, err)
+}
+
+func int4(v int32) pgtype.Int4 {
+	return pgtype.Int4{Int32: v, Valid: true}
+}
+
+func toTermResponse(row db.GetAcademicTermRow) TermResponse {
+	return TermResponse{
+		ID:        row.ID,
+		Name:      row.Name,
+		Code:      row.Code,
+		StartDate: row.StartDate.Time.Format(dateLayout),
+		EndDate:   row.EndDate.Time.Format(dateLayout),
+		IsCurrent: row.IsCurrent,
+		Status:    row.Status,
+	}
+}
+
+func toGradeResponse(row db.Grade) GradeResponse {
+	return GradeResponse{
+		ID:          row.ID,
+		Name:        row.Name,
+		Code:        row.Code,
+		LevelOrder:  row.LevelOrder,
+		Curriculum:  row.Curriculum,
+		Description: row.Description.String,
+	}
+}
+
+func toSectionResponse(row db.ListSectionsWithDetailsRow) SectionResponse {
+	section := SectionResponse{
+		ID:             row.ID,
+		AcademicTermID: row.AcademicTermID.Int32,
+		GradeID:        row.GradeID.Int32,
+		Name:           row.Name,
+		SectionName:    row.SectionName,
+		RoomNumber:     row.RoomNumber,
+		Capacity:       row.Capacity,
+		Status:         row.Status,
+		GradeName:      row.GradeName,
+		GradeCode:      row.GradeCode,
+		LevelOrder:     row.LevelOrder,
+		EnrolledCount:  row.EnrolledCount,
+	}
+	if row.TeacherID.Valid {
+		section.TeacherID = &row.TeacherID.Int64
+	}
+	if row.TeacherName.Valid {
+		section.TeacherName = &row.TeacherName.String
+	}
+	if row.TeacherEmail.Valid {
+		section.TeacherEmail = &row.TeacherEmail.String
+	}
+	return section
+}

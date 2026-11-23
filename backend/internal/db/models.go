@@ -8,20 +8,46 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type AcademicTerm struct {
+	ID            int32              `json:"id"`
+	InstitutionID int32              `json:"institution_id"`
+	Name          string             `json:"name"`
+	Code          string             `json:"code"`
+	StartDate     pgtype.Date        `json:"start_date"`
+	EndDate       pgtype.Date        `json:"end_date"`
+	IsCurrent     bool               `json:"is_current"`
+	Status        string             `json:"status"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+}
+
 type AttendanceRecord struct {
-	ID        int64              `json:"id"`
-	ClassID   int64              `json:"class_id"`
-	StudentID int64              `json:"student_id"`
-	Date      pgtype.Date        `json:"date"`
-	Status    string             `json:"status"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	ID             int64              `json:"id"`
+	InstitutionID  int32              `json:"institution_id"`
+	AcademicTermID int32              `json:"academic_term_id"`
+	SectionID      int64              `json:"section_id"`
+	StudentID      int64              `json:"student_id"`
+	Date           pgtype.Date        `json:"date"`
+	PeriodID       pgtype.Int4        `json:"period_id"`
+	Status         string             `json:"status"`
+	MarkedByUserID int64              `json:"marked_by_user_id"`
+	Remarks        string             `json:"remarks"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
 }
 
 type Class struct {
-	ID        int64              `json:"id"`
-	Name      string             `json:"name"`
-	TeacherID int64              `json:"teacher_id"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	ID             int64              `json:"id"`
+	Name           string             `json:"name"`
+	TeacherID      pgtype.Int8        `json:"teacher_id"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	InstitutionID  pgtype.Int4        `json:"institution_id"`
+	AcademicTermID pgtype.Int4        `json:"academic_term_id"`
+	GradeID        pgtype.Int4        `json:"grade_id"`
+	SectionName    string             `json:"section_name"`
+	RoomNumber     string             `json:"room_number"`
+	Capacity       int32              `json:"capacity"`
+	Status         string             `json:"status"`
 }
 
 type ClassEnrolment struct {
@@ -31,10 +57,59 @@ type ClassEnrolment struct {
 	EnrolledAt pgtype.Timestamptz `json:"enrolled_at"`
 }
 
+type Course struct {
+	ID            int32              `json:"id"`
+	InstitutionID int32              `json:"institution_id"`
+	Name          string             `json:"name"`
+	Code          string             `json:"code"`
+	DepartmentID  pgtype.Int4        `json:"department_id"`
+	Description   pgtype.Text        `json:"description"`
+	Credits       pgtype.Numeric     `json:"credits"`
+	Status        string             `json:"status"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+}
+
+type CourseAssignment struct {
+	ID             int64              `json:"id"`
+	InstitutionID  int32              `json:"institution_id"`
+	AcademicTermID int32              `json:"academic_term_id"`
+	CourseID       int32              `json:"course_id"`
+	SectionID      int64              `json:"section_id"`
+	TeacherID      int64              `json:"teacher_id"`
+	PeriodsPerWeek int32              `json:"periods_per_week"`
+	Status         string             `json:"status"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+}
+
 type Department struct {
 	ID        int32              `json:"id"`
 	Name      string             `json:"name"`
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+type Grade struct {
+	ID            int32              `json:"id"`
+	InstitutionID int32              `json:"institution_id"`
+	Name          string             `json:"name"`
+	Code          string             `json:"code"`
+	LevelOrder    int32              `json:"level_order"`
+	Curriculum    string             `json:"curriculum"`
+	Description   pgtype.Text        `json:"description"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+}
+
+type Guardian struct {
+	ID             int64              `json:"id"`
+	InstitutionID  int32              `json:"institution_id"`
+	UserID         int64              `json:"user_id"`
+	Relationship   string             `json:"relationship"`
+	Occupation     pgtype.Text        `json:"occupation"`
+	Phone          string             `json:"phone"`
+	AlternatePhone pgtype.Text        `json:"alternate_phone"`
+	Address        pgtype.Text        `json:"address"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
 }
 
 type Institution struct {
@@ -78,6 +153,79 @@ type Role struct {
 type RolePermission struct {
 	RoleID       int32  `json:"role_id"`
 	PermissionID string `json:"permission_id"`
+}
+
+type StaffProfile struct {
+	ID               int64              `json:"id"`
+	InstitutionID    int32              `json:"institution_id"`
+	UserID           int64              `json:"user_id"`
+	EmployeeID       string             `json:"employee_id"`
+	Designation      string             `json:"designation"`
+	Qualification    pgtype.Text        `json:"qualification"`
+	Specialization   pgtype.Text        `json:"specialization"`
+	DepartmentID     pgtype.Int4        `json:"department_id"`
+	JoiningDate      pgtype.Date        `json:"joining_date"`
+	EmploymentType   string             `json:"employment_type"`
+	Phone            string             `json:"phone"`
+	EmergencyContact string             `json:"emergency_contact"`
+	Address          pgtype.Text        `json:"address"`
+	Status           string             `json:"status"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+}
+
+type Student struct {
+	ID               int64              `json:"id"`
+	InstitutionID    int32              `json:"institution_id"`
+	UserID           int64              `json:"user_id"`
+	AdmissionNumber  string             `json:"admission_number"`
+	RollNumber       pgtype.Text        `json:"roll_number"`
+	GradeID          pgtype.Int4        `json:"grade_id"`
+	SectionID        pgtype.Int8        `json:"section_id"`
+	DateOfBirth      pgtype.Date        `json:"date_of_birth"`
+	Gender           string             `json:"gender"`
+	BloodGroup       pgtype.Text        `json:"blood_group"`
+	EmergencyContact string             `json:"emergency_contact"`
+	Address          pgtype.Text        `json:"address"`
+	EnrollmentStatus string             `json:"enrollment_status"`
+	EnrolledAt       pgtype.Date        `json:"enrolled_at"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+}
+
+type StudentGuardian struct {
+	ID         int64              `json:"id"`
+	StudentID  int64              `json:"student_id"`
+	GuardianID int64              `json:"guardian_id"`
+	IsPrimary  bool               `json:"is_primary"`
+	CanPickup  bool               `json:"can_pickup"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+}
+
+type TimetablePeriod struct {
+	ID            int32              `json:"id"`
+	InstitutionID int32              `json:"institution_id"`
+	Name          string             `json:"name"`
+	PeriodNumber  int32              `json:"period_number"`
+	StartTime     pgtype.Time        `json:"start_time"`
+	EndTime       pgtype.Time        `json:"end_time"`
+	IsBreak       bool               `json:"is_break"`
+	SortOrder     int32              `json:"sort_order"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+}
+
+type TimetableSlot struct {
+	ID             int64              `json:"id"`
+	InstitutionID  int32              `json:"institution_id"`
+	AcademicTermID int32              `json:"academic_term_id"`
+	SectionID      int64              `json:"section_id"`
+	DayOfWeek      int16              `json:"day_of_week"`
+	PeriodID       int32              `json:"period_id"`
+	CourseID       int32              `json:"course_id"`
+	TeacherID      int64              `json:"teacher_id"`
+	RoomNumber     string             `json:"room_number"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
 }
 
 type User struct {

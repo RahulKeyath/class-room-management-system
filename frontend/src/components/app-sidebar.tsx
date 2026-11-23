@@ -49,11 +49,12 @@ const NAV_BY_ROLE: Record<Role, { label: string; items: NavItem[] }[]> = {
     {
       label: "Management",
       items: [
-        // { title: "Students", url: "/students", icon: GraduationCap },
-        // { title: "Staff", url: "/staff", icon: Users },
+        { title: "Students", url: "/students", icon: GraduationCap },
+        { title: "Staff", url: "/staff", icon: Users },
         { title: "Attendance", url: "/attendance", icon: CalendarCheck },
         { title: "Roles", url: "/roles", icon: ShieldCheck },
-        // { title: "Timetable", url: "/timetable", icon: CalendarDays },
+        { title: "Academics", url: "/academics", icon: School },
+        { title: "Timetable", url: "/timetable", icon: CalendarDays },
       ],
     },
     // {
@@ -130,6 +131,7 @@ const NAV_BY_ROLE: Record<Role, { label: string; items: NavItem[] }[]> = {
         { title: "Timetable", url: "/timetable", icon: CalendarDays },
         { title: "Students", url: "/students", icon: GraduationCap },
         { title: "Staff Directory", url: "/staff", icon: Users },
+        { title: "Academics", url: "/academics", icon: School },
       ],
     },
   ],

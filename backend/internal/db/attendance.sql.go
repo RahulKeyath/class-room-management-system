@@ -11,110 +11,456 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const deleteAttendance = `-- name: DeleteAttendance :exec
-DELETE FROM attendance_records
-WHERE id = $1
+const getAttendancePeriod = `-- name: GetAttendancePeriod :one
+SELECT id, name, is_break
+FROM timetable_periods
+WHERE id = $1 AND institution_id = $2
 `
 
-// Remove an attendance record by ID.
-func (q *Queries) DeleteAttendance(ctx context.Context, id int64) error {
-	_, err := q.db.Exec(ctx, deleteAttendance, id)
-	return err
+type GetAttendancePeriodParams struct {
+	ID            int32 `json:"id"`
+	InstitutionID int32 `json:"institution_id"`
 }
 
-const getAttendanceByID = `-- name: GetAttendanceByID :one
-SELECT
-    ar.id,
-    ar.class_id,
-    ar.student_id,
-    u.full_name AS student_name,
-    ar.date,
-    ar.status,
-    ar.created_at
-FROM attendance_records ar
-JOIN users u ON u.id = ar.student_id
-WHERE ar.id = $1
-`
-
-type GetAttendanceByIDRow struct {
-	ID          int64              `json:"id"`
-	ClassID     int64              `json:"class_id"`
-	StudentID   int64              `json:"student_id"`
-	StudentName string             `json:"student_name"`
-	Date        pgtype.Date        `json:"date"`
-	Status      string             `json:"status"`
-	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+type GetAttendancePeriodRow struct {
+	ID      int32  `json:"id"`
+	Name    string `json:"name"`
+	IsBreak bool   `json:"is_break"`
 }
 
-// Retrieve a single attendance record by its primary key.
-func (q *Queries) GetAttendanceByID(ctx context.Context, id int64) (GetAttendanceByIDRow, error) {
-	row := q.db.QueryRow(ctx, getAttendanceByID, id)
-	var i GetAttendanceByIDRow
-	err := row.Scan(
-		&i.ID,
-		&i.ClassID,
-		&i.StudentID,
-		&i.StudentName,
-		&i.Date,
-		&i.Status,
-		&i.CreatedAt,
-	)
+func (q *Queries) GetAttendancePeriod(ctx context.Context, arg GetAttendancePeriodParams) (GetAttendancePeriodRow, error) {
+	row := q.db.QueryRow(ctx, getAttendancePeriod, arg.ID, arg.InstitutionID)
+	var i GetAttendancePeriodRow
+	err := row.Scan(&i.ID, &i.Name, &i.IsBreak)
 	return i, err
 }
 
-const listAttendanceByClassAndDate = `-- name: ListAttendanceByClassAndDate :many
-
+const getAttendanceSection = `-- name: GetAttendanceSection :one
 SELECT
-    ar.id,
-    ar.class_id,
-    ar.student_id,
-    u.full_name AS student_name,
-    ar.date,
-    ar.status,
-    ar.created_at
-FROM attendance_records ar
-JOIN users u ON u.id = ar.student_id
-WHERE ar.class_id = $1
-  AND ar.date = $2
-ORDER BY u.full_name
+    c.id, c.academic_term_id, c.name AS class_name, c.section_name, c.status, c.room_number,
+    g.name AS grade_name, t.name AS term_name, t.start_date AS term_start, t.end_date AS term_end,
+    COALESCE(
+        c.teacher_id = $1::BIGINT
+        OR EXISTS (SELECT 1 FROM timetable_slots ts WHERE ts.section_id = c.id AND ts.teacher_id = $1::BIGINT)
+        OR EXISTS (SELECT 1 FROM course_assignments ca WHERE ca.section_id = c.id AND ca.teacher_id = $1::BIGINT AND ca.status = 'active'),
+        FALSE
+    )::BOOLEAN AS is_assigned
+FROM classes c
+JOIN grades g ON c.grade_id = g.id
+JOIN academic_terms t ON c.academic_term_id = t.id
+WHERE c.id = $2 AND c.institution_id = $3
 `
 
-type ListAttendanceByClassAndDateParams struct {
-	ClassID int64       `json:"class_id"`
-	Date    pgtype.Date `json:"date"`
+type GetAttendanceSectionParams struct {
+	TeacherID     int64       `json:"teacher_id"`
+	SectionID     int64       `json:"section_id"`
+	InstitutionID pgtype.Int4 `json:"institution_id"`
 }
 
-type ListAttendanceByClassAndDateRow struct {
-	ID          int64              `json:"id"`
-	ClassID     int64              `json:"class_id"`
-	StudentID   int64              `json:"student_id"`
-	StudentName string             `json:"student_name"`
-	Date        pgtype.Date        `json:"date"`
-	Status      string             `json:"status"`
-	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+type GetAttendanceSectionRow struct {
+	ID             int64       `json:"id"`
+	AcademicTermID pgtype.Int4 `json:"academic_term_id"`
+	ClassName      string      `json:"class_name"`
+	SectionName    string      `json:"section_name"`
+	Status         string      `json:"status"`
+	RoomNumber     string      `json:"room_number"`
+	GradeName      string      `json:"grade_name"`
+	TermName       string      `json:"term_name"`
+	TermStart      pgtype.Date `json:"term_start"`
+	TermEnd        pgtype.Date `json:"term_end"`
+	IsAssigned     bool        `json:"is_assigned"`
 }
 
 // ============================================================
 // attendance.sql — sqlc queries for the attendance domain
 // ============================================================
-// Retrieve all attendance records for a given class on a specific date.
-func (q *Queries) ListAttendanceByClassAndDate(ctx context.Context, arg ListAttendanceByClassAndDateParams) ([]ListAttendanceByClassAndDateRow, error) {
-	rows, err := q.db.Query(ctx, listAttendanceByClassAndDate, arg.ClassID, arg.Date)
+// A section attendance is taken for, with whether the given teacher may take
+// it: as its class teacher, or by teaching it on the timetable or a course
+// assignment. Pass 0 as teacher_id when no teacher is asking.
+func (q *Queries) GetAttendanceSection(ctx context.Context, arg GetAttendanceSectionParams) (GetAttendanceSectionRow, error) {
+	row := q.db.QueryRow(ctx, getAttendanceSection, arg.TeacherID, arg.SectionID, arg.InstitutionID)
+	var i GetAttendanceSectionRow
+	err := row.Scan(
+		&i.ID,
+		&i.AcademicTermID,
+		&i.ClassName,
+		&i.SectionName,
+		&i.Status,
+		&i.RoomNumber,
+		&i.GradeName,
+		&i.TermName,
+		&i.TermStart,
+		&i.TermEnd,
+		&i.IsAssigned,
+	)
+	return i, err
+}
+
+const getAttendanceStudent = `-- name: GetAttendanceStudent :one
+SELECT s.id, s.admission_number, u.full_name, s.section_id, COALESCE(c.name, '')::TEXT AS class_name
+FROM students s
+JOIN users u ON s.user_id = u.id
+LEFT JOIN classes c ON s.section_id = c.id
+WHERE s.id = $1 AND s.institution_id = $2
+`
+
+type GetAttendanceStudentParams struct {
+	ID            int64 `json:"id"`
+	InstitutionID int32 `json:"institution_id"`
+}
+
+type GetAttendanceStudentRow struct {
+	ID              int64       `json:"id"`
+	AdmissionNumber string      `json:"admission_number"`
+	FullName        string      `json:"full_name"`
+	SectionID       pgtype.Int8 `json:"section_id"`
+	ClassName       string      `json:"class_name"`
+}
+
+func (q *Queries) GetAttendanceStudent(ctx context.Context, arg GetAttendanceStudentParams) (GetAttendanceStudentRow, error) {
+	row := q.db.QueryRow(ctx, getAttendanceStudent, arg.ID, arg.InstitutionID)
+	var i GetAttendanceStudentRow
+	err := row.Scan(
+		&i.ID,
+		&i.AdmissionNumber,
+		&i.FullName,
+		&i.SectionID,
+		&i.ClassName,
+	)
+	return i, err
+}
+
+const getAttendanceStudentByUser = `-- name: GetAttendanceStudentByUser :one
+SELECT s.id, s.admission_number, u.full_name, s.section_id, COALESCE(c.name, '')::TEXT AS class_name
+FROM students s
+JOIN users u ON s.user_id = u.id
+LEFT JOIN classes c ON s.section_id = c.id
+WHERE s.user_id = $1 AND s.institution_id = $2
+`
+
+type GetAttendanceStudentByUserParams struct {
+	UserID        int64 `json:"user_id"`
+	InstitutionID int32 `json:"institution_id"`
+}
+
+type GetAttendanceStudentByUserRow struct {
+	ID              int64       `json:"id"`
+	AdmissionNumber string      `json:"admission_number"`
+	FullName        string      `json:"full_name"`
+	SectionID       pgtype.Int8 `json:"section_id"`
+	ClassName       string      `json:"class_name"`
+}
+
+func (q *Queries) GetAttendanceStudentByUser(ctx context.Context, arg GetAttendanceStudentByUserParams) (GetAttendanceStudentByUserRow, error) {
+	row := q.db.QueryRow(ctx, getAttendanceStudentByUser, arg.UserID, arg.InstitutionID)
+	var i GetAttendanceStudentByUserRow
+	err := row.Scan(
+		&i.ID,
+		&i.AdmissionNumber,
+		&i.FullName,
+		&i.SectionID,
+		&i.ClassName,
+	)
+	return i, err
+}
+
+const getDailyAttendanceMetrics = `-- name: GetDailyAttendanceMetrics :one
+SELECT
+    COUNT(DISTINCT s.id)::BIGINT AS total_enrolled,
+    COUNT(DISTINCT CASE WHEN ar.status = 'present' THEN ar.id END)::BIGINT AS present_count,
+    COUNT(DISTINCT CASE WHEN ar.status = 'absent' THEN ar.id END)::BIGINT AS absent_count,
+    COUNT(DISTINCT CASE WHEN ar.status = 'late' THEN ar.id END)::BIGINT AS late_count,
+    COUNT(DISTINCT CASE WHEN ar.status = 'excused' THEN ar.id END)::BIGINT AS excused_count
+FROM students s
+LEFT JOIN attendance_records ar ON ar.student_id = s.id
+    AND ar.section_id = s.section_id
+    AND ar.institution_id = $1
+    AND ar.date = $2::DATE
+    AND (
+        ($3::INT IS NULL AND ar.period_id IS NULL) OR
+        ar.period_id = $3::INT
+    )
+WHERE s.institution_id = $1
+  AND s.section_id IS NOT NULL
+  AND s.enrollment_status = 'active'
+`
+
+type GetDailyAttendanceMetricsParams struct {
+	InstitutionID  int32       `json:"institution_id"`
+	AttendanceDate pgtype.Date `json:"attendance_date"`
+	PeriodID       pgtype.Int4 `json:"period_id"`
+}
+
+type GetDailyAttendanceMetricsRow struct {
+	TotalEnrolled int64 `json:"total_enrolled"`
+	PresentCount  int64 `json:"present_count"`
+	AbsentCount   int64 `json:"absent_count"`
+	LateCount     int64 `json:"late_count"`
+	ExcusedCount  int64 `json:"excused_count"`
+}
+
+// School-wide totals for a date; a student is counted once, by their current section's record
+func (q *Queries) GetDailyAttendanceMetrics(ctx context.Context, arg GetDailyAttendanceMetricsParams) (GetDailyAttendanceMetricsRow, error) {
+	row := q.db.QueryRow(ctx, getDailyAttendanceMetrics, arg.InstitutionID, arg.AttendanceDate, arg.PeriodID)
+	var i GetDailyAttendanceMetricsRow
+	err := row.Scan(
+		&i.TotalEnrolled,
+		&i.PresentCount,
+		&i.AbsentCount,
+		&i.LateCount,
+		&i.ExcusedCount,
+	)
+	return i, err
+}
+
+const getSectionAttendanceRoster = `-- name: GetSectionAttendanceRoster :many
+SELECT
+    s.id AS student_id,
+    s.admission_number,
+    COALESCE(s.roll_number, '')::VARCHAR AS roll_number,
+    u.full_name AS student_name,
+    u.email AS student_email,
+    ar.id AS attendance_id,
+    COALESCE(ar.status, '')::VARCHAR AS status,
+    COALESCE(ar.remarks, '')::VARCHAR AS remarks,
+    ar.marked_by_user_id,
+    mb.full_name AS marked_by_name,
+    ar.updated_at AS marked_at
+FROM students s
+JOIN users u ON s.user_id = u.id
+LEFT JOIN attendance_records ar ON ar.student_id = s.id
+    AND ar.section_id = s.section_id
+    AND ar.institution_id = $1
+    AND ar.date = $2::DATE
+    AND (
+        ($3::INT IS NULL AND ar.period_id IS NULL) OR
+        ($3::INT IS NOT NULL AND ar.period_id = $3::INT)
+    )
+LEFT JOIN users mb ON ar.marked_by_user_id = mb.id
+WHERE s.section_id = $4
+  AND s.institution_id = $1
+  AND s.enrollment_status = 'active'
+ORDER BY NULLIF(s.roll_number, '') IS NULL, LENGTH(s.roll_number), s.roll_number, u.full_name
+`
+
+type GetSectionAttendanceRosterParams struct {
+	InstitutionID  int32       `json:"institution_id"`
+	AttendanceDate pgtype.Date `json:"attendance_date"`
+	PeriodID       pgtype.Int4 `json:"period_id"`
+	SectionID      pgtype.Int8 `json:"section_id"`
+}
+
+type GetSectionAttendanceRosterRow struct {
+	StudentID       int64              `json:"student_id"`
+	AdmissionNumber string             `json:"admission_number"`
+	RollNumber      string             `json:"roll_number"`
+	StudentName     string             `json:"student_name"`
+	StudentEmail    string             `json:"student_email"`
+	AttendanceID    pgtype.Int8        `json:"attendance_id"`
+	Status          string             `json:"status"`
+	Remarks         string             `json:"remarks"`
+	MarkedByUserID  pgtype.Int8        `json:"marked_by_user_id"`
+	MarkedByName    pgtype.Text        `json:"marked_by_name"`
+	MarkedAt        pgtype.Timestamptz `json:"marked_at"`
+}
+
+// Section roster with each student's attendance for the date and period (or homeroom)
+func (q *Queries) GetSectionAttendanceRoster(ctx context.Context, arg GetSectionAttendanceRosterParams) ([]GetSectionAttendanceRosterRow, error) {
+	rows, err := q.db.Query(ctx, getSectionAttendanceRoster,
+		arg.InstitutionID,
+		arg.AttendanceDate,
+		arg.PeriodID,
+		arg.SectionID,
+	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListAttendanceByClassAndDateRow
+	var items []GetSectionAttendanceRosterRow
 	for rows.Next() {
-		var i ListAttendanceByClassAndDateRow
+		var i GetSectionAttendanceRosterRow
+		if err := rows.Scan(
+			&i.StudentID,
+			&i.AdmissionNumber,
+			&i.RollNumber,
+			&i.StudentName,
+			&i.StudentEmail,
+			&i.AttendanceID,
+			&i.Status,
+			&i.Remarks,
+			&i.MarkedByUserID,
+			&i.MarkedByName,
+			&i.MarkedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getSectionDailyStats = `-- name: GetSectionDailyStats :many
+SELECT
+    c.id AS section_id,
+    c.name AS class_name,
+    c.section_name,
+    g.name AS grade_name,
+    c.room_number,
+    COALESCE(ht.full_name, '')::TEXT AS class_teacher_name,
+    COUNT(DISTINCT s.id)::BIGINT AS total_students,
+    COUNT(DISTINCT CASE WHEN ar.status = 'present' THEN ar.id END)::BIGINT AS present_count,
+    COUNT(DISTINCT CASE WHEN ar.status = 'absent' THEN ar.id END)::BIGINT AS absent_count,
+    COUNT(DISTINCT CASE WHEN ar.status = 'late' THEN ar.id END)::BIGINT AS late_count,
+    COUNT(DISTINCT CASE WHEN ar.status = 'excused' THEN ar.id END)::BIGINT AS excused_count,
+    (COUNT(DISTINCT ar.id) > 0)::BOOLEAN AS is_marked
+FROM classes c
+JOIN grades g ON c.grade_id = g.id
+LEFT JOIN users ht ON c.teacher_id = ht.id
+LEFT JOIN students s ON s.section_id = c.id AND s.enrollment_status = 'active'
+LEFT JOIN attendance_records ar ON ar.section_id = c.id
+    AND ar.student_id = s.id
+    AND ar.date = $1::DATE
+    AND (
+        ($2::INT IS NULL AND ar.period_id IS NULL) OR
+        ar.period_id = $2::INT
+    )
+WHERE c.institution_id = $3
+  AND c.academic_term_id = $4
+  AND c.status = 'active'
+  AND (
+      $5::BIGINT IS NULL
+      OR c.teacher_id = $5::BIGINT
+      OR EXISTS (SELECT 1 FROM timetable_slots ts WHERE ts.section_id = c.id AND ts.teacher_id = $5::BIGINT)
+      OR EXISTS (SELECT 1 FROM course_assignments ca WHERE ca.section_id = c.id AND ca.teacher_id = $5::BIGINT AND ca.status = 'active')
+  )
+GROUP BY c.id, c.name, c.section_name, c.room_number, ht.full_name, g.name, g.level_order
+ORDER BY g.level_order ASC, c.section_name ASC
+`
+
+type GetSectionDailyStatsParams struct {
+	AttendanceDate pgtype.Date `json:"attendance_date"`
+	PeriodID       pgtype.Int4 `json:"period_id"`
+	InstitutionID  pgtype.Int4 `json:"institution_id"`
+	AcademicTermID pgtype.Int4 `json:"academic_term_id"`
+	TeacherID      pgtype.Int8 `json:"teacher_id"`
+}
+
+type GetSectionDailyStatsRow struct {
+	SectionID        int64  `json:"section_id"`
+	ClassName        string `json:"class_name"`
+	SectionName      string `json:"section_name"`
+	GradeName        string `json:"grade_name"`
+	RoomNumber       string `json:"room_number"`
+	ClassTeacherName string `json:"class_teacher_name"`
+	TotalStudents    int64  `json:"total_students"`
+	PresentCount     int64  `json:"present_count"`
+	AbsentCount      int64  `json:"absent_count"`
+	LateCount        int64  `json:"late_count"`
+	ExcusedCount     int64  `json:"excused_count"`
+	IsMarked         bool   `json:"is_marked"`
+}
+
+// Every active section of a term with its attendance for the date. A teacher
+// (teacher_id set) only sees the sections they teach.
+func (q *Queries) GetSectionDailyStats(ctx context.Context, arg GetSectionDailyStatsParams) ([]GetSectionDailyStatsRow, error) {
+	rows, err := q.db.Query(ctx, getSectionDailyStats,
+		arg.AttendanceDate,
+		arg.PeriodID,
+		arg.InstitutionID,
+		arg.AcademicTermID,
+		arg.TeacherID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetSectionDailyStatsRow
+	for rows.Next() {
+		var i GetSectionDailyStatsRow
+		if err := rows.Scan(
+			&i.SectionID,
+			&i.ClassName,
+			&i.SectionName,
+			&i.GradeName,
+			&i.RoomNumber,
+			&i.ClassTeacherName,
+			&i.TotalStudents,
+			&i.PresentCount,
+			&i.AbsentCount,
+			&i.LateCount,
+			&i.ExcusedCount,
+			&i.IsMarked,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getStudentAttendanceHistory = `-- name: GetStudentAttendanceHistory :many
+SELECT
+    ar.id,
+    ar.date,
+    ar.status,
+    ar.remarks,
+    ar.period_id,
+    tp.name AS period_name,
+    co.name AS course_name
+FROM attendance_records ar
+LEFT JOIN timetable_periods tp ON ar.period_id = tp.id
+LEFT JOIN timetable_slots ts ON ts.period_id = ar.period_id
+    AND ts.section_id = ar.section_id
+    AND ts.academic_term_id = ar.academic_term_id
+    AND ts.day_of_week = EXTRACT(ISODOW FROM ar.date)::SMALLINT
+LEFT JOIN courses co ON ts.course_id = co.id
+WHERE ar.student_id = $1
+  AND ar.institution_id = $2
+  AND ($3::INT IS NULL OR ar.academic_term_id = $3::INT)
+ORDER BY ar.date DESC, tp.sort_order ASC NULLS FIRST
+`
+
+type GetStudentAttendanceHistoryParams struct {
+	StudentID      int64       `json:"student_id"`
+	InstitutionID  int32       `json:"institution_id"`
+	AcademicTermID pgtype.Int4 `json:"academic_term_id"`
+}
+
+type GetStudentAttendanceHistoryRow struct {
+	ID         int64       `json:"id"`
+	Date       pgtype.Date `json:"date"`
+	Status     string      `json:"status"`
+	Remarks    string      `json:"remarks"`
+	PeriodID   pgtype.Int4 `json:"period_id"`
+	PeriodName pgtype.Text `json:"period_name"`
+	CourseName pgtype.Text `json:"course_name"`
+}
+
+// A student's records, newest first. The course comes from the section's slot
+// in the record's term, which the timetable keeps unique, so rows never fan out.
+func (q *Queries) GetStudentAttendanceHistory(ctx context.Context, arg GetStudentAttendanceHistoryParams) ([]GetStudentAttendanceHistoryRow, error) {
+	rows, err := q.db.Query(ctx, getStudentAttendanceHistory, arg.StudentID, arg.InstitutionID, arg.AcademicTermID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetStudentAttendanceHistoryRow
+	for rows.Next() {
+		var i GetStudentAttendanceHistoryRow
 		if err := rows.Scan(
 			&i.ID,
-			&i.ClassID,
-			&i.StudentID,
-			&i.StudentName,
 			&i.Date,
 			&i.Status,
-			&i.CreatedAt,
+			&i.Remarks,
+			&i.PeriodID,
+			&i.PeriodName,
+			&i.CourseName,
 		); err != nil {
 			return nil, err
 		}
@@ -126,43 +472,223 @@ func (q *Queries) ListAttendanceByClassAndDate(ctx context.Context, arg ListAtte
 	return items, nil
 }
 
-const listStudentsByClass = `-- name: ListStudentsByClass :many
+const getTeacherCurrentSession = `-- name: GetTeacherCurrentSession :one
 SELECT
-    u.id,
-    u.full_name,
-    u.email,
-    u.role,
-    u.created_at
-FROM users u
-JOIN class_enrolments ce ON ce.student_id = u.id
-WHERE ce.class_id = $1
-ORDER BY u.full_name
+    ts.section_id,
+    cl.name AS class_name,
+    cl.section_name,
+    g.name AS grade_name,
+    ts.period_id,
+    tp.name AS period_name,
+    tp.start_time,
+    tp.end_time,
+    co.name AS course_name,
+    ts.room_number
+FROM timetable_slots ts
+JOIN academic_terms t ON ts.academic_term_id = t.id
+JOIN timetable_periods tp ON ts.period_id = tp.id
+JOIN classes cl ON ts.section_id = cl.id
+JOIN grades g ON cl.grade_id = g.id
+JOIN courses co ON ts.course_id = co.id
+WHERE ts.institution_id = $1
+  AND ts.teacher_id = $2
+  AND ts.day_of_week = $3
+  AND t.start_date <= $4::DATE
+  AND t.end_date >= $4::DATE
+  AND tp.start_time <= $5::TIME
+  AND tp.end_time > $5::TIME
+  AND cl.status = 'active'
+ORDER BY t.is_current DESC
+LIMIT 1
 `
 
-type ListStudentsByClassRow struct {
-	ID        int64              `json:"id"`
-	FullName  string             `json:"full_name"`
-	Email     string             `json:"email"`
-	Role      string             `json:"role"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
+type GetTeacherCurrentSessionParams struct {
+	InstitutionID int32       `json:"institution_id"`
+	TeacherID     int64       `json:"teacher_id"`
+	DayOfWeek     int16       `json:"day_of_week"`
+	OnDate        pgtype.Date `json:"on_date"`
+	AtTime        pgtype.Time `json:"at_time"`
 }
 
-// Retrieve all students enrolled in a given class.
-func (q *Queries) ListStudentsByClass(ctx context.Context, classID int64) ([]ListStudentsByClassRow, error) {
-	rows, err := q.db.Query(ctx, listStudentsByClass, classID)
+type GetTeacherCurrentSessionRow struct {
+	SectionID   int64       `json:"section_id"`
+	ClassName   string      `json:"class_name"`
+	SectionName string      `json:"section_name"`
+	GradeName   string      `json:"grade_name"`
+	PeriodID    int32       `json:"period_id"`
+	PeriodName  string      `json:"period_name"`
+	StartTime   pgtype.Time `json:"start_time"`
+	EndTime     pgtype.Time `json:"end_time"`
+	CourseName  string      `json:"course_name"`
+	RoomNumber  string      `json:"room_number"`
+}
+
+// The class a teacher is teaching at a time of day, in the term covering the date.
+// A period runs from its start up to, but not including, its end.
+func (q *Queries) GetTeacherCurrentSession(ctx context.Context, arg GetTeacherCurrentSessionParams) (GetTeacherCurrentSessionRow, error) {
+	row := q.db.QueryRow(ctx, getTeacherCurrentSession,
+		arg.InstitutionID,
+		arg.TeacherID,
+		arg.DayOfWeek,
+		arg.OnDate,
+		arg.AtTime,
+	)
+	var i GetTeacherCurrentSessionRow
+	err := row.Scan(
+		&i.SectionID,
+		&i.ClassName,
+		&i.SectionName,
+		&i.GradeName,
+		&i.PeriodID,
+		&i.PeriodName,
+		&i.StartTime,
+		&i.EndTime,
+		&i.CourseName,
+		&i.RoomNumber,
+	)
+	return i, err
+}
+
+const getTeacherHomeroomSection = `-- name: GetTeacherHomeroomSection :one
+SELECT c.id AS section_id, c.name AS class_name, c.section_name, g.name AS grade_name, c.room_number
+FROM classes c
+JOIN grades g ON c.grade_id = g.id
+JOIN academic_terms t ON c.academic_term_id = t.id AND t.is_current = TRUE
+WHERE c.institution_id = $1 AND c.teacher_id = $2 AND c.status = 'active'
+ORDER BY g.level_order ASC, c.section_name ASC
+LIMIT 1
+`
+
+type GetTeacherHomeroomSectionParams struct {
+	InstitutionID pgtype.Int4 `json:"institution_id"`
+	TeacherID     pgtype.Int8 `json:"teacher_id"`
+}
+
+type GetTeacherHomeroomSectionRow struct {
+	SectionID   int64  `json:"section_id"`
+	ClassName   string `json:"class_name"`
+	SectionName string `json:"section_name"`
+	GradeName   string `json:"grade_name"`
+	RoomNumber  string `json:"room_number"`
+}
+
+// The current-term section a teacher is class teacher of
+func (q *Queries) GetTeacherHomeroomSection(ctx context.Context, arg GetTeacherHomeroomSectionParams) (GetTeacherHomeroomSectionRow, error) {
+	row := q.db.QueryRow(ctx, getTeacherHomeroomSection, arg.InstitutionID, arg.TeacherID)
+	var i GetTeacherHomeroomSectionRow
+	err := row.Scan(
+		&i.SectionID,
+		&i.ClassName,
+		&i.SectionName,
+		&i.GradeName,
+		&i.RoomNumber,
+	)
+	return i, err
+}
+
+const listActiveSectionStudentIDs = `-- name: ListActiveSectionStudentIDs :many
+SELECT id FROM students
+WHERE section_id = $1 AND institution_id = $2 AND enrollment_status = 'active'
+`
+
+type ListActiveSectionStudentIDsParams struct {
+	SectionID     pgtype.Int8 `json:"section_id"`
+	InstitutionID int32       `json:"institution_id"`
+}
+
+// The students attendance may be recorded for in a section
+func (q *Queries) ListActiveSectionStudentIDs(ctx context.Context, arg ListActiveSectionStudentIDsParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, listActiveSectionStudentIDs, arg.SectionID, arg.InstitutionID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListStudentsByClassRow
+	var items []int64
 	for rows.Next() {
-		var i ListStudentsByClassRow
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAtRiskStudents = `-- name: ListAtRiskStudents :many
+SELECT
+    s.id AS student_id,
+    s.admission_number,
+    COALESCE(s.roll_number, '')::VARCHAR AS roll_number,
+    u.full_name AS student_name,
+    COALESCE(c.name, '')::TEXT AS class_name,
+    COALESCE(c.section_name, '')::VARCHAR AS section_name,
+    COUNT(ar.id)::BIGINT AS total_days,
+    COUNT(CASE WHEN ar.status = 'absent' THEN 1 END)::BIGINT AS absent_days,
+    COUNT(CASE WHEN ar.status = 'late' THEN 1 END)::BIGINT AS late_days,
+    COUNT(CASE WHEN ar.status = 'excused' THEN 1 END)::BIGINT AS excused_days,
+    ROUND(
+        COUNT(CASE WHEN ar.status IN ('present', 'late') THEN 1 END)::NUMERIC * 100 / COUNT(ar.id), 1
+    )::FLOAT8 AS attendance_percentage
+FROM students s
+JOIN users u ON s.user_id = u.id
+LEFT JOIN classes c ON s.section_id = c.id
+JOIN attendance_records ar ON ar.student_id = s.id AND ar.period_id IS NULL
+    AND ar.institution_id = $1
+    AND ar.academic_term_id = $2
+WHERE s.institution_id = $1
+  AND s.enrollment_status = 'active'
+GROUP BY s.id, s.admission_number, s.roll_number, u.full_name, c.name, c.section_name
+HAVING COUNT(ar.id) >= 3
+   AND COUNT(CASE WHEN ar.status IN ('present', 'late') THEN 1 END)::NUMERIC / COUNT(ar.id) < 0.90
+ORDER BY attendance_percentage ASC, u.full_name ASC
+LIMIT 50
+`
+
+type ListAtRiskStudentsParams struct {
+	InstitutionID  int32 `json:"institution_id"`
+	AcademicTermID int32 `json:"academic_term_id"`
+}
+
+type ListAtRiskStudentsRow struct {
+	StudentID            int64   `json:"student_id"`
+	AdmissionNumber      string  `json:"admission_number"`
+	RollNumber           string  `json:"roll_number"`
+	StudentName          string  `json:"student_name"`
+	ClassName            string  `json:"class_name"`
+	SectionName          string  `json:"section_name"`
+	TotalDays            int64   `json:"total_days"`
+	AbsentDays           int64   `json:"absent_days"`
+	LateDays             int64   `json:"late_days"`
+	ExcusedDays          int64   `json:"excused_days"`
+	AttendancePercentage float64 `json:"attendance_percentage"`
+}
+
+// Students attending under 90% of their marked homeroom days, once at least three
+// days are marked. Late arrivals count as attended; excused absences do not.
+func (q *Queries) ListAtRiskStudents(ctx context.Context, arg ListAtRiskStudentsParams) ([]ListAtRiskStudentsRow, error) {
+	rows, err := q.db.Query(ctx, listAtRiskStudents, arg.InstitutionID, arg.AcademicTermID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAtRiskStudentsRow
+	for rows.Next() {
+		var i ListAtRiskStudentsRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.FullName,
-			&i.Email,
-			&i.Role,
-			&i.CreatedAt,
+			&i.StudentID,
+			&i.AdmissionNumber,
+			&i.RollNumber,
+			&i.StudentName,
+			&i.ClassName,
+			&i.SectionName,
+			&i.TotalDays,
+			&i.AbsentDays,
+			&i.LateDays,
+			&i.ExcusedDays,
+			&i.AttendancePercentage,
 		); err != nil {
 			return nil, err
 		}
@@ -174,27 +700,157 @@ func (q *Queries) ListStudentsByClass(ctx context.Context, classID int64) ([]Lis
 	return items, nil
 }
 
-const markPresent = `-- name: MarkPresent :exec
-INSERT INTO attendance_records (class_id, student_id, date, status)
-VALUES ($1, $2, $3, $4)
-ON CONFLICT (class_id, student_id, date)
-DO UPDATE SET status = EXCLUDED.status
+const seedDemoAttendance = `-- name: SeedDemoAttendance :execrows
+INSERT INTO attendance_records (
+    institution_id, academic_term_id, section_id, student_id, date, period_id, status, marked_by_user_id
+)
+SELECT
+    s.institution_id, c.academic_term_id, c.id, s.id, d.day, NULL,
+    CASE WHEN r.roll < 93 THEN 'present' WHEN r.roll < 98 THEN 'absent' ELSE 'late' END,
+    m.user_id
+FROM institutions i
+JOIN students s ON s.institution_id = i.id AND s.enrollment_status = 'active'
+JOIN classes c ON c.id = s.section_id AND c.institution_id = i.id AND c.status = 'active'
+JOIN academic_terms t ON c.academic_term_id = t.id AND t.is_current = TRUE
+CROSS JOIN unnest($1::DATE[]) AS d(day)
+CROSS JOIN LATERAL (SELECT ABS(hashtext(s.id::TEXT || '/' || d.day::TEXT)) % 100 AS roll) r
+CROSS JOIN LATERAL (
+    SELECT COALESCE(c.teacher_id, (
+        SELECT a.id FROM users a WHERE a.institution_id = i.id AND a.role = 'admin' ORDER BY a.id LIMIT 1
+    )) AS user_id
+) m
+WHERE i.domain = ANY($2::TEXT[])
+  AND d.day BETWEEN t.start_date AND t.end_date
+  AND m.user_id IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM attendance_records x WHERE x.section_id = c.id)
+ON CONFLICT DO NOTHING
 `
 
-type MarkPresentParams struct {
-	ClassID   int64       `json:"class_id"`
-	StudentID int64       `json:"student_id"`
-	Date      pgtype.Date `json:"date"`
-	Status    string      `json:"status"`
+type SeedDemoAttendanceParams struct {
+	Days    []pgtype.Date `json:"days"`
+	Domains []string      `json:"domains"`
 }
 
-// Insert or update an attendance record for a student in a class on a date.
-func (q *Queries) MarkPresent(ctx context.Context, arg MarkPresentParams) error {
-	_, err := q.db.Exec(ctx, markPresent,
-		arg.ClassID,
+// Marks the given days' homeroom attendance for the active students of the demo
+// institutions' sections, about 93% present, 5% absent and 2% late, as their
+// class teacher or else the institution's first administrator. Sections that
+// already have attendance are skipped, so the seed only ever runs once.
+func (q *Queries) SeedDemoAttendance(ctx context.Context, arg SeedDemoAttendanceParams) (int64, error) {
+	result, err := q.db.Exec(ctx, seedDemoAttendance, arg.Days, arg.Domains)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const upsertDailyAttendanceRecord = `-- name: UpsertDailyAttendanceRecord :one
+INSERT INTO attendance_records (
+    institution_id, academic_term_id, section_id, student_id, date, period_id, status, marked_by_user_id, remarks, updated_at
+) VALUES (
+    $1, $2, $3, $4, $5, NULL, $6, $7, $8, NOW()
+)
+ON CONFLICT (institution_id, section_id, student_id, date) WHERE period_id IS NULL
+DO UPDATE SET
+    status = EXCLUDED.status,
+    remarks = EXCLUDED.remarks,
+    marked_by_user_id = EXCLUDED.marked_by_user_id,
+    updated_at = NOW()
+RETURNING id, institution_id, academic_term_id, section_id, student_id, date, period_id, status, marked_by_user_id, remarks, created_at, updated_at
+`
+
+type UpsertDailyAttendanceRecordParams struct {
+	InstitutionID  int32       `json:"institution_id"`
+	AcademicTermID int32       `json:"academic_term_id"`
+	SectionID      int64       `json:"section_id"`
+	StudentID      int64       `json:"student_id"`
+	Date           pgtype.Date `json:"date"`
+	Status         string      `json:"status"`
+	MarkedByUserID int64       `json:"marked_by_user_id"`
+	Remarks        string      `json:"remarks"`
+}
+
+func (q *Queries) UpsertDailyAttendanceRecord(ctx context.Context, arg UpsertDailyAttendanceRecordParams) (AttendanceRecord, error) {
+	row := q.db.QueryRow(ctx, upsertDailyAttendanceRecord,
+		arg.InstitutionID,
+		arg.AcademicTermID,
+		arg.SectionID,
 		arg.StudentID,
 		arg.Date,
 		arg.Status,
+		arg.MarkedByUserID,
+		arg.Remarks,
 	)
-	return err
+	var i AttendanceRecord
+	err := row.Scan(
+		&i.ID,
+		&i.InstitutionID,
+		&i.AcademicTermID,
+		&i.SectionID,
+		&i.StudentID,
+		&i.Date,
+		&i.PeriodID,
+		&i.Status,
+		&i.MarkedByUserID,
+		&i.Remarks,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const upsertPeriodAttendanceRecord = `-- name: UpsertPeriodAttendanceRecord :one
+INSERT INTO attendance_records (
+    institution_id, academic_term_id, section_id, student_id, date, period_id, status, marked_by_user_id, remarks, updated_at
+) VALUES (
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, NOW()
+)
+ON CONFLICT (institution_id, section_id, student_id, date, period_id) WHERE period_id IS NOT NULL
+DO UPDATE SET
+    status = EXCLUDED.status,
+    remarks = EXCLUDED.remarks,
+    marked_by_user_id = EXCLUDED.marked_by_user_id,
+    updated_at = NOW()
+RETURNING id, institution_id, academic_term_id, section_id, student_id, date, period_id, status, marked_by_user_id, remarks, created_at, updated_at
+`
+
+type UpsertPeriodAttendanceRecordParams struct {
+	InstitutionID  int32       `json:"institution_id"`
+	AcademicTermID int32       `json:"academic_term_id"`
+	SectionID      int64       `json:"section_id"`
+	StudentID      int64       `json:"student_id"`
+	Date           pgtype.Date `json:"date"`
+	PeriodID       pgtype.Int4 `json:"period_id"`
+	Status         string      `json:"status"`
+	MarkedByUserID int64       `json:"marked_by_user_id"`
+	Remarks        string      `json:"remarks"`
+}
+
+func (q *Queries) UpsertPeriodAttendanceRecord(ctx context.Context, arg UpsertPeriodAttendanceRecordParams) (AttendanceRecord, error) {
+	row := q.db.QueryRow(ctx, upsertPeriodAttendanceRecord,
+		arg.InstitutionID,
+		arg.AcademicTermID,
+		arg.SectionID,
+		arg.StudentID,
+		arg.Date,
+		arg.PeriodID,
+		arg.Status,
+		arg.MarkedByUserID,
+		arg.Remarks,
+	)
+	var i AttendanceRecord
+	err := row.Scan(
+		&i.ID,
+		&i.InstitutionID,
+		&i.AcademicTermID,
+		&i.SectionID,
+		&i.StudentID,
+		&i.Date,
+		&i.PeriodID,
+		&i.Status,
+		&i.MarkedByUserID,
+		&i.Remarks,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
