@@ -34,11 +34,14 @@ UPDATE academic_terms SET is_current = TRUE, status = 'active', updated_at = NOW
 WHERE institution_id = $1 AND id = $2
 RETURNING id, institution_id, name, code, start_date, end_date, is_current, status, created_at;
 
+-- Seeds institutions without terms: just institution_id when it is given
+-- (registration, under row-level security), else every one (startup).
 -- name: SeedDefaultAcademicTerm :exec
 INSERT INTO academic_terms (institution_id, name, code, start_date, end_date, is_current, status)
 SELECT i.id, sqlc.arg(name)::VARCHAR, sqlc.arg(code)::VARCHAR, sqlc.arg(start_date)::DATE, sqlc.arg(end_date)::DATE, TRUE, 'active'
 FROM institutions i
-WHERE NOT EXISTS (SELECT 1 FROM academic_terms t WHERE t.institution_id = i.id)
+WHERE (sqlc.narg(institution_id)::INT IS NULL OR i.id = sqlc.narg(institution_id)::INT)
+  AND NOT EXISTS (SELECT 1 FROM academic_terms t WHERE t.institution_id = i.id)
 ON CONFLICT DO NOTHING;
 
 -- name: SeedDefaultGrades :exec
@@ -46,7 +49,8 @@ INSERT INTO grades (institution_id, name, code, level_order)
 SELECT i.id, 'Grade ' || s.n, 'G' || s.n, s.n
 FROM institutions i
 CROSS JOIN generate_series(1, sqlc.arg(grade_count)::INT) AS s(n)
-WHERE NOT EXISTS (SELECT 1 FROM grades g WHERE g.institution_id = i.id)
+WHERE (sqlc.narg(institution_id)::INT IS NULL OR i.id = sqlc.narg(institution_id)::INT)
+  AND NOT EXISTS (SELECT 1 FROM grades g WHERE g.institution_id = i.id)
 ON CONFLICT DO NOTHING;
 
 -- name: ListGrades :many

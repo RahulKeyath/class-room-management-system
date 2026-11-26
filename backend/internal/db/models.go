@@ -21,6 +21,41 @@ type AcademicTerm struct {
 	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
 }
 
+type Assessment struct {
+	ID                int64              `json:"id"`
+	InstitutionID     int32              `json:"institution_id"`
+	AcademicTermID    int32              `json:"academic_term_id"`
+	GradeID           int32              `json:"grade_id"`
+	SectionID         pgtype.Int8        `json:"section_id"`
+	CourseID          int32              `json:"course_id"`
+	Title             string             `json:"title"`
+	AssessmentType    string             `json:"assessment_type"`
+	TotalMarks        pgtype.Numeric     `json:"total_marks"`
+	PassingMarks      pgtype.Numeric     `json:"passing_marks"`
+	WeightPercentage  pgtype.Numeric     `json:"weight_percentage"`
+	AssessmentDate    pgtype.Date        `json:"assessment_date"`
+	Status            string             `json:"status"`
+	CreatedByUserID   int64              `json:"created_by_user_id"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+	ResultsReleasedAt pgtype.Timestamptz `json:"results_released_at"`
+}
+
+type AssessmentResult struct {
+	ID             int64              `json:"id"`
+	InstitutionID  int32              `json:"institution_id"`
+	AssessmentID   int64              `json:"assessment_id"`
+	StudentID      int64              `json:"student_id"`
+	MarksObtained  pgtype.Numeric     `json:"marks_obtained"`
+	IsAbsent       bool               `json:"is_absent"`
+	Grade          string             `json:"grade"`
+	Remarks        string             `json:"remarks"`
+	GradedByUserID pgtype.Int8        `json:"graded_by_user_id"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+	IsExcused      bool               `json:"is_excused"`
+}
+
 type AttendanceRecord struct {
 	ID             int64              `json:"id"`
 	InstitutionID  int32              `json:"institution_id"`
@@ -83,9 +118,10 @@ type CourseAssignment struct {
 }
 
 type Department struct {
-	ID        int32              `json:"id"`
-	Name      string             `json:"name"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
+	ID            int32              `json:"id"`
+	Name          string             `json:"name"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	InstitutionID int32              `json:"institution_id"`
 }
 
 type Grade struct {
@@ -240,6 +276,7 @@ type User struct {
 	Title         string             `json:"title"`
 	Department    string             `json:"department"`
 	Status        string             `json:"status"`
+	TokenVersion  int32              `json:"token_version"`
 }
 
 type UserRole struct {

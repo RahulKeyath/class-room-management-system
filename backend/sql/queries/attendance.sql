@@ -59,33 +59,49 @@ WHERE s.section_id = sqlc.arg(section_id)
   AND s.enrollment_status = 'active'
 ORDER BY NULLIF(s.roll_number, '') IS NULL, LENGTH(s.roll_number), s.roll_number, u.full_name;
 
--- name: UpsertDailyAttendanceRecord :one
+-- A section's attendance for a day is written in one statement, a row per
+-- student (student_ids, statuses and remarks are parallel arrays, which
+-- unnest side by side in the select list). Batches
+-- never name a student twice, which ON CONFLICT DO UPDATE requires.
+-- name: UpsertDailyAttendanceRecords :execrows
 INSERT INTO attendance_records (
     institution_id, academic_term_id, section_id, student_id, date, period_id, status, marked_by_user_id, remarks, updated_at
-) VALUES (
-    $1, $2, $3, $4, $5, NULL, $6, $7, $8, NOW()
 )
+SELECT
+    sqlc.arg(institution_id)::INT, sqlc.arg(academic_term_id)::INT, sqlc.arg(section_id)::BIGINT, r.student_id,
+    sqlc.arg(date)::DATE, NULL, r.status, sqlc.arg(marked_by_user_id)::BIGINT, r.remarks, NOW()
+FROM (
+    SELECT
+        unnest(sqlc.arg(student_ids)::BIGINT[]) AS student_id,
+        unnest(sqlc.arg(statuses)::TEXT[]) AS status,
+        unnest(sqlc.arg(remarks)::TEXT[]) AS remarks
+) r
 ON CONFLICT (institution_id, section_id, student_id, date) WHERE period_id IS NULL
 DO UPDATE SET
     status = EXCLUDED.status,
     remarks = EXCLUDED.remarks,
     marked_by_user_id = EXCLUDED.marked_by_user_id,
-    updated_at = NOW()
-RETURNING *;
+    updated_at = NOW();
 
--- name: UpsertPeriodAttendanceRecord :one
+-- name: UpsertPeriodAttendanceRecords :execrows
 INSERT INTO attendance_records (
     institution_id, academic_term_id, section_id, student_id, date, period_id, status, marked_by_user_id, remarks, updated_at
-) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, NOW()
 )
+SELECT
+    sqlc.arg(institution_id)::INT, sqlc.arg(academic_term_id)::INT, sqlc.arg(section_id)::BIGINT, r.student_id,
+    sqlc.arg(date)::DATE, sqlc.arg(period_id)::INT, r.status, sqlc.arg(marked_by_user_id)::BIGINT, r.remarks, NOW()
+FROM (
+    SELECT
+        unnest(sqlc.arg(student_ids)::BIGINT[]) AS student_id,
+        unnest(sqlc.arg(statuses)::TEXT[]) AS status,
+        unnest(sqlc.arg(remarks)::TEXT[]) AS remarks
+) r
 ON CONFLICT (institution_id, section_id, student_id, date, period_id) WHERE period_id IS NOT NULL
 DO UPDATE SET
     status = EXCLUDED.status,
     remarks = EXCLUDED.remarks,
     marked_by_user_id = EXCLUDED.marked_by_user_id,
-    updated_at = NOW()
-RETURNING *;
+    updated_at = NOW();
 
 -- School-wide totals for a date; a student is counted once, by their current section's record
 -- name: GetDailyAttendanceMetrics :one

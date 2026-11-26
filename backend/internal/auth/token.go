@@ -17,6 +17,9 @@ type Claims struct {
 	RoleID        int32  `json:"role_id"`
 	RoleSlug      string `json:"role_slug"`
 	Email         string `json:"email"`
+	// TokenVersion is the account's token_version when the token was issued;
+	// a token from before the account's last bump is refused.
+	TokenVersion int32 `json:"tv"`
 	jwt.RegisteredClaims
 }
 

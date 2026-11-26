@@ -4,16 +4,28 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/auth"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/db"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/tenant"
 )
 
 // ErrDuplicate is returned when the code or domain is already registered.
 var ErrDuplicate = errors.New("institution code or domain already registered")
 
+// ErrAdminEmailTaken is returned when the administrator's email already has an account.
+var ErrAdminEmailTaken = errors.New("the administrator email already has an account")
+
 const defaultGradient = "from-blue-500 to-indigo-600"
+
+// maxSearchResults bounds a directory search (?q=).
+const maxSearchResults = 50
 
 const selectColumns = `id, name, short_name, code, type, city, campus, domain, established, COALESCE(motto, ''), gradient`
 
@@ -22,15 +34,32 @@ type RoleSeeder interface {
 	SeedInstitutionRoles(ctx context.Context, tx pgx.Tx, institutionID int32) error
 }
 
+// AcademicSeeder creates the default academic year and grades of a newly registered institution.
+type AcademicSeeder interface {
+	SeedInstitutionDefaults(ctx context.Context, tx pgx.Tx, institutionID int32) error
+}
+
 // Service encapsulates the business logic for institutions.
 type Service struct {
-	pool       *pgxpool.Pool
-	roleSeeder RoleSeeder
+	pool           *pgxpool.Pool
+	q              *db.Queries
+	roleSeeder     RoleSeeder
+	academicSeeder AcademicSeeder
 }
 
 // NewService creates a new institution service.
-func NewService(pool *pgxpool.Pool, roleSeeder RoleSeeder) *Service {
-	return &Service{pool: pool, roleSeeder: roleSeeder}
+func NewService(pool *pgxpool.Pool, roleSeeder RoleSeeder, academicSeeder AcademicSeeder) *Service {
+	return &Service{pool: pool, q: db.New(pool), roleSeeder: roleSeeder, academicSeeder: academicSeeder}
+}
+
+// DemoDomains are the domains of the demo institutions, the only ones demo
+// accounts (whose passwords are public) are ever seeded on.
+func DemoDomains() []string {
+	domains := make([]string, len(defaultInstitutions))
+	for i, inst := range defaultInstitutions {
+		domains[i] = inst.Domain
+	}
+	return domains
 }
 
 type rowQuerier interface {
@@ -48,9 +77,20 @@ func scanInstitution(row rowScanner) (Institution, error) {
 	return i, err
 }
 
-// List retrieves all institutions ordered by name.
-func (s *Service) List(ctx context.Context) ([]Institution, error) {
-	rows, err := s.pool.Query(ctx, `SELECT `+selectColumns+` FROM institutions ORDER BY name ASC`)
+// List retrieves the institution directory ordered by name: all of it, or
+// with a search term at most maxSearchResults matches by name, short name,
+// code, city or domain.
+func (s *Service) List(ctx context.Context, search string) ([]Institution, error) {
+	query := `SELECT ` + selectColumns + ` FROM institutions ORDER BY name ASC`
+	var args []any
+	if search != "" {
+		query = `SELECT ` + selectColumns + ` FROM institutions
+			WHERE name ILIKE $1 OR short_name ILIKE $1 OR code ILIKE $1 OR city ILIKE $1 OR domain ILIKE $1
+			ORDER BY name ASC LIMIT $2`
+		pattern := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(search) + "%"
+		args = []any{pattern, maxSearchResults}
+	}
+	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch institutions: %w", err)
 	}
@@ -84,11 +124,19 @@ func (s *Service) insert(ctx context.Context, q rowQuerier, i Institution) (*Ins
 	return &created, nil
 }
 
-// Create registers a new institution with an auto-incrementing serial ID and its default roles (transactional).
-func (s *Service) Create(ctx context.Context, req CreateInstitutionRequest) (*Institution, error) {
+// Register onboards an institution in one transaction: the institution, its
+// default roles and departments, its default academic year and grades, and
+// its first administrator, who can sign in straight away. Either all of it is
+// created or none of it.
+func (s *Service) Register(ctx context.Context, req CreateInstitutionRequest) (*Institution, error) {
 	gradient := req.Gradient
 	if gradient == "" {
 		gradient = defaultGradient
+	}
+	// Hashed before the transaction starts, so it holds no locks while argon2 runs
+	passwordHash, err := auth.HashPassword(req.AdminPassword)
+	if err != nil {
+		return nil, err
 	}
 
 	tx, err := s.pool.Begin(ctx)
@@ -112,9 +160,39 @@ func (s *Service) Create(ctx context.Context, req CreateInstitutionRequest) (*In
 	if err != nil {
 		return nil, err
 	}
+	// Everything after this belongs to the new institution
+	if err := tenant.SetLocal(ctx, tx, created.ID); err != nil {
+		return nil, err
+	}
 	if err := s.roleSeeder.SeedInstitutionRoles(ctx, tx, created.ID); err != nil {
 		return nil, fmt.Errorf("failed to seed roles for institution %d: %w", created.ID, err)
 	}
+	if err := s.academicSeeder.SeedInstitutionDefaults(ctx, tx, created.ID); err != nil {
+		return nil, fmt.Errorf("failed to seed academic structure for institution %d: %w", created.ID, err)
+	}
+
+	q := s.q.WithTx(tx)
+	adminRoleID, err := q.GetRoleIDByInstitutionAndSlug(ctx, db.GetRoleIDByInstitutionAndSlugParams{
+		InstitutionID: created.ID,
+		Slug:          "admin",
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to find admin role for institution %d: %w", created.ID, err)
+	}
+	if _, err := q.CreateInstitutionAdmin(ctx, db.CreateInstitutionAdminParams{
+		InstitutionID: pgtype.Int4{Int32: created.ID, Valid: true},
+		RoleID:        pgtype.Int4{Int32: adminRoleID, Valid: true},
+		Email:         req.AdminEmail,
+		PasswordHash:  passwordHash,
+		FullName:      req.AdminName,
+	}); err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			return nil, ErrAdminEmailTaken
+		}
+		return nil, fmt.Errorf("failed to create administrator: %w", err)
+	}
+
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("failed to commit institution: %w", err)
 	}

@@ -28,6 +28,9 @@ var (
 	ErrGradeHasSections = errors.New("grade has active class sections")
 	// ErrSectionHasEnrolments is returned when a section with students is deleted without force.
 	ErrSectionHasEnrolments = errors.New("section has enrolled students")
+	// ErrSectionHasAssessments is returned when a section with assessments is deleted, even with
+	// force, so that no student's results are lost with it.
+	ErrSectionHasAssessments = errors.New("section has assessments; delete them from the gradebook first")
 )
 
 // Service encapsulates the business logic for the academic structure. Every
@@ -45,10 +48,24 @@ func NewService(pool *pgxpool.Pool) *Service {
 
 // SeedDefaults gives institutions without terms or grades the standard academic year and Grades 1-12.
 func (s *Service) SeedDefaults(ctx context.Context) error {
-	if err := s.q.SeedDefaultAcademicTerm(ctx, defaultTerm); err != nil {
+	return seedDefaults(ctx, s.q, pgtype.Int4{})
+}
+
+// SeedInstitutionDefaults gives one institution the default academic year and
+// grades within tx, so a newly registered institution is usable at once.
+func (s *Service) SeedInstitutionDefaults(ctx context.Context, tx pgx.Tx, institutionID int32) error {
+	return seedDefaults(ctx, s.q.WithTx(tx), pgtype.Int4{Int32: institutionID, Valid: true})
+}
+
+// seedDefaults seeds the default term and grades into the institution, or
+// into every institution without them when none is given.
+func seedDefaults(ctx context.Context, q *db.Queries, institutionID pgtype.Int4) error {
+	term := defaultTerm
+	term.InstitutionID = institutionID
+	if err := q.SeedDefaultAcademicTerm(ctx, term); err != nil {
 		return fmt.Errorf("failed to seed default term: %w", err)
 	}
-	if err := s.q.SeedDefaultGrades(ctx, defaultGradeCount); err != nil {
+	if err := q.SeedDefaultGrades(ctx, db.SeedDefaultGradesParams{GradeCount: defaultGradeCount, InstitutionID: institutionID}); err != nil {
 		return fmt.Errorf("failed to seed default grades: %w", err)
 	}
 	return nil
@@ -376,6 +393,11 @@ func (s *Service) DeleteSection(ctx context.Context, institutionID int32, sectio
 		}
 	}
 	deleted, err := q.DeleteSection(ctx, db.DeleteSectionParams{InstitutionID: int4(institutionID), ID: sectionID})
+	// Assessments hold on to their section (ON DELETE NO ACTION)
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.ConstraintName == "assessments_section_id_fkey" {
+		return ErrSectionHasAssessments
+	}
 	if err != nil {
 		return fmt.Errorf("failed to delete section: %w", err)
 	}

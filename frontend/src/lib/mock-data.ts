@@ -1,4 +1,10 @@
-export type Role = "admin" | "teacher" | "student" | "parent" | "staff" | string;
+export type Role =
+  | "admin"
+  | "teacher"
+  | "student"
+  | "parent"
+  | "staff"
+  | string;
 
 export const CURRENT_USER: Record<
   string,
@@ -260,59 +266,6 @@ export const TIMETABLE = {
     ],
   ],
 };
-
-export const RESULTS = [
-  {
-    subject: "Mathematics",
-    marks: 92,
-    max: 100,
-    grade: "A",
-    remarks: "Excellent",
-  },
-  {
-    subject: "English Literature",
-    marks: 86,
-    max: 100,
-    grade: "A",
-    remarks: "Very Good",
-  },
-  { subject: "Physics", marks: 88, max: 100, grade: "A", remarks: "Very Good" },
-  { subject: "Chemistry", marks: 79, max: 100, grade: "B+", remarks: "Good" },
-  { subject: "Biology", marks: 91, max: 100, grade: "A", remarks: "Excellent" },
-  {
-    subject: "History",
-    marks: 74,
-    max: 100,
-    grade: "B",
-    remarks: "Satisfactory",
-  },
-  {
-    subject: "Computer Science",
-    marks: 95,
-    max: 100,
-    grade: "A+",
-    remarks: "Outstanding",
-  },
-];
-
-export const PERFORMANCE_TREND = [
-  { term: "Term 1", score: 78 },
-  { term: "Term 2", score: 82 },
-  { term: "Mid-Year", score: 85 },
-  { term: "Term 3", score: 84 },
-  { term: "Term 4", score: 88 },
-  { term: "Final", score: 86.4 },
-];
-
-export const SUBJECT_BREAKDOWN = [
-  { subject: "Math", score: 92, class: 78 },
-  { subject: "English", score: 86, class: 80 },
-  { subject: "Physics", score: 88, class: 75 },
-  { subject: "Chemistry", score: 79, class: 76 },
-  { subject: "Biology", score: 91, class: 82 },
-  { subject: "History", score: 74, class: 79 },
-  { subject: "CS", score: 95, class: 84 },
-];
 
 export const SYLLABUS: Record<
   string,

@@ -9,7 +9,7 @@ import { BookOpen, CheckCircle2, Circle } from "lucide-react";
 export const Route = createFileRoute("/syllabus")({
   head: () => ({
     meta: [
-      { title: "Syllabus — Northgate Academy" },
+      { title: "Syllabus — Classroom Suite" },
       { name: "description", content: "Subject-wise syllabus and curriculum progress." },
     ],
   }),

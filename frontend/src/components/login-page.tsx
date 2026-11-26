@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { api, type DbInstitutionalRole } from "@/lib/api";
+import { api, type PublicRole } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import type { Role } from "@/lib/mock-data";
 import {
@@ -11,6 +11,7 @@ import {
 import {
   type AuthStep,
   type Credentials,
+  DEMO_LOGIN_ENABLED,
   getDemoCredentials,
   notifyAuthResult,
   CredentialsForm,
@@ -24,7 +25,7 @@ import {
   RoleRibbon,
 } from "@/components/auth";
 
-const NO_ROLES: DbInstitutionalRole[] = [];
+const NO_ROLES: PublicRole[] = [];
 
 export function LoginPage() {
   const { login } = useAuth();
@@ -44,9 +45,10 @@ export function LoginPage() {
     queryFn: api.getInstitutions,
   });
 
+  // The role picker reads the public role list: active roles, nothing of what they grant
   const { data: dbRoles, isLoading: isRolesLoading } = useQuery({
-    queryKey: ["institutional-roles", institution?.id],
-    queryFn: () => api.getInstitutionalRoles(institution!.id),
+    queryKey: ["public-roles", institution?.id],
+    queryFn: () => api.getPublicInstitutionalRoles(institution!.id),
     enabled: !!institution?.id,
   });
   const roles = dbRoles ?? NO_ROLES;
@@ -166,12 +168,15 @@ export function LoginPage() {
                 onSubmit={handleSignIn}
                 onForgotPassword={openHelp}
               />
-              {/* <QuickLoginGrid
-                roleOptions={roles}
-                selectedRole={selectedRole}
-                isLoading={isLoading}
-                onQuickLogin={handleQuickLogin}
-              /> */}
+              {/* Hidden for now; when restored it stays behind the demo-login flag:
+              {DEMO_LOGIN_ENABLED && (
+                <QuickLoginGrid
+                  roleOptions={roles}
+                  selectedRole={selectedRole}
+                  isLoading={isLoading}
+                  onQuickLogin={handleQuickLogin}
+                />
+              )} */}
             </div>
           )}
         </div>

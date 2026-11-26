@@ -5,7 +5,7 @@ import { useAuth } from "@/lib/auth-context";
 export const Route = createFileRoute("/academics")({
   head: () => ({
     meta: [
-      { title: "Academic Structure — Northgate Academy" },
+      { title: "Academic Structure — Classroom Suite" },
       {
         name: "description",
         content:

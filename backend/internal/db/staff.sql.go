@@ -315,16 +315,21 @@ func (q *Queries) GetCourseCoverage(ctx context.Context, institutionID int32) (G
 
 const getDepartmentByID = `-- name: GetDepartmentByID :one
 SELECT id, name FROM departments
-WHERE id = $1
+WHERE id = $1 AND institution_id = $2
 `
+
+type GetDepartmentByIDParams struct {
+	ID            int32 `json:"id"`
+	InstitutionID int32 `json:"institution_id"`
+}
 
 type GetDepartmentByIDRow struct {
 	ID   int32  `json:"id"`
 	Name string `json:"name"`
 }
 
-func (q *Queries) GetDepartmentByID(ctx context.Context, id int32) (GetDepartmentByIDRow, error) {
-	row := q.db.QueryRow(ctx, getDepartmentByID, id)
+func (q *Queries) GetDepartmentByID(ctx context.Context, arg GetDepartmentByIDParams) (GetDepartmentByIDRow, error) {
+	row := q.db.QueryRow(ctx, getDepartmentByID, arg.ID, arg.InstitutionID)
 	var i GetDepartmentByIDRow
 	err := row.Scan(&i.ID, &i.Name)
 	return i, err
@@ -332,11 +337,16 @@ func (q *Queries) GetDepartmentByID(ctx context.Context, id int32) (GetDepartmen
 
 const getDepartmentIDByName = `-- name: GetDepartmentIDByName :one
 SELECT id FROM departments
-WHERE name = $1
+WHERE institution_id = $1 AND name = $2
 `
 
-func (q *Queries) GetDepartmentIDByName(ctx context.Context, name string) (int32, error) {
-	row := q.db.QueryRow(ctx, getDepartmentIDByName, name)
+type GetDepartmentIDByNameParams struct {
+	InstitutionID int32  `json:"institution_id"`
+	Name          string `json:"name"`
+}
+
+func (q *Queries) GetDepartmentIDByName(ctx context.Context, arg GetDepartmentIDByNameParams) (int32, error) {
+	row := q.db.QueryRow(ctx, getDepartmentIDByName, arg.InstitutionID, arg.Name)
 	var id int32
 	err := row.Scan(&id)
 	return id, err
@@ -936,7 +946,7 @@ SELECT
 FROM institutions i
 JOIN users u ON u.email = $10::TEXT || '@' || i.domain
     AND u.institution_id = i.id AND u.role = $11::TEXT
-LEFT JOIN departments d ON d.name = $12::TEXT
+LEFT JOIN departments d ON d.institution_id = i.id AND d.name = $12::TEXT
 ON CONFLICT DO NOTHING
 `
 

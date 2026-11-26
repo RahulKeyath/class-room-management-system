@@ -9,9 +9,9 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
-import type { DbInstitutionalRole } from "@/lib/api";
+import type { PublicRole } from "@/lib/api";
 import type { Institution } from "@/lib/institutions";
-import { getDemoCredentials } from "./auth-constants";
+import { DEMO_LOGIN_ENABLED, getDemoCredentials } from "./auth-constants";
 
 export const AuthHelpModal = memo(function AuthHelpModal({
   open,
@@ -23,7 +23,7 @@ export const AuthHelpModal = memo(function AuthHelpModal({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   institution: Institution;
-  roleOptions: DbInstitutionalRole[];
+  roleOptions: PublicRole[];
   isLoading?: boolean;
 }) {
   return (
@@ -56,31 +56,33 @@ export const AuthHelpModal = memo(function AuthHelpModal({
         </DialogHeader>
 
         <div className="space-y-3.5 text-xs py-2">
-          <div className="p-3 rounded-lg bg-muted/60 border border-border">
-            <p className="font-semibold text-foreground mb-1">
-              Demo Access Credentials
-            </p>
-            <p className="text-muted-foreground leading-relaxed">
-              You can use the 1-click Quick Access buttons or enter:
-            </p>
-            <div className="mt-2 space-y-1 font-mono text-[11px]">
-              {isLoading && (
-                <p className="text-muted-foreground">Loading roles…</p>
-              )}
-              {roleOptions.map((opt) => {
-                const creds = getDemoCredentials(opt.slug, institution);
-                if (!creds.email) return null;
-                return (
-                  <div key={opt.id}>
-                    <span className="text-primary font-medium">
-                      {opt.name}:
-                    </span>{" "}
-                    {creds.email} / {creds.password}
-                  </div>
-                );
-              })}
+          {DEMO_LOGIN_ENABLED && (
+            <div className="p-3 rounded-lg bg-muted/60 border border-border">
+              <p className="font-semibold text-foreground mb-1">
+                Demo Access Credentials
+              </p>
+              <p className="text-muted-foreground leading-relaxed">
+                You can use the 1-click Quick Access buttons or enter:
+              </p>
+              <div className="mt-2 space-y-1 font-mono text-[11px]">
+                {isLoading && (
+                  <p className="text-muted-foreground">Loading roles…</p>
+                )}
+                {roleOptions.map((opt) => {
+                  const creds = getDemoCredentials(opt.slug, institution);
+                  if (!creds.email) return null;
+                  return (
+                    <div key={opt.id}>
+                      <span className="text-primary font-medium">
+                        {opt.name}:
+                      </span>{" "}
+                      {creds.email} / {creds.password}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
-          </div>
+          )}
 
           <div className="p-3 rounded-lg border border-border/80 space-y-1.5">
             <div className="flex items-center justify-between font-medium text-foreground">

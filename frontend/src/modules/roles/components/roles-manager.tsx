@@ -53,20 +53,24 @@ import {
 import { toast } from "sonner";
 import { INITIAL_ROLES, AVAILABLE_PERMISSIONS } from "../data/mock-roles";
 import { getRoleIcon, getRoleColorTokens } from "../lib/role-visuals";
-import type { UserRoleItem, RoleFormData, Department, PermissionDefinition } from "../types";
+import type {
+  UserRoleItem,
+  RoleFormData,
+  Department,
+  PermissionDefinition,
+} from "../types";
 import { RoleDialog } from "./role-dialog";
 import { RoleDeleteDialog } from "./role-delete-dialog";
 import { RoleDetailsPanel } from "./role-details-panel";
 import { DepartmentManagerDialog } from "./department-manager-dialog";
 import { useRole } from "@/lib/role-context";
-import { api, type DbInstitutionalRole } from "@/lib/api";
-import { loadLastInstitutionId } from "@/lib/institutions";
+import { api, apiErrorMessage, type DbInstitutionalRole } from "@/lib/api";
 
 const mapDbRoleToItem = (dbRole: DbInstitutionalRole): UserRoleItem => ({
   id: String(dbRole.id),
   name: dbRole.name,
   slug: dbRole.slug,
-  department: dbRole.department || "Academic",
+  department: dbRole.department || "Academics",
   description: dbRole.description || "",
   status: (dbRole.status as "active" | "inactive") || "active",
   isSystem: dbRole.isSystem ?? false,
@@ -84,7 +88,9 @@ export function RolesManager() {
   const [isLoadingDepartments, setIsLoadingDepartments] = useState(true);
 
   // Permissions loaded directly from the database table 'permissions'
-  const [permissions, setPermissions] = useState<PermissionDefinition[]>(AVAILABLE_PERMISSIONS);
+  const [permissions, setPermissions] = useState<PermissionDefinition[]>(
+    AVAILABLE_PERMISSIONS,
+  );
   const [isLoadingPermissions, setIsLoadingPermissions] = useState(false);
 
   // Institutional roles loaded directly from the database tables 'roles' and 'role_permissions'
@@ -121,16 +127,15 @@ export function RolesManager() {
   const loadRoles = async () => {
     try {
       setIsLoadingRoles(true);
-      // The unscoped list keeps inactive roles manageable; narrow it to the signed-in institution
+      // Scoped by the server to the signed-in institution, inactive roles included
       const data = await api.getInstitutionalRoles();
       if (Array.isArray(data)) {
-        const institutionId = loadLastInstitutionId();
-        const mapped = data
-          .filter((r) => institutionId === undefined || r.institutionId === institutionId)
-          .map(mapDbRoleToItem);
+        const mapped = data.map(mapDbRoleToItem);
         setRoles(mapped);
         if (mapped.length > 0) {
-          setSelectedRoleId((prev) => (prev && mapped.some((r) => r.id === prev) ? prev : mapped[0].id));
+          setSelectedRoleId((prev) =>
+            prev && mapped.some((r) => r.id === prev) ? prev : mapped[0].id,
+          );
         }
       }
     } catch (e) {
@@ -148,8 +153,12 @@ export function RolesManager() {
   }, []);
 
   const [searchQuery, setSearchQuery] = useState("");
-  const [selectedDepartment, setSelectedDepartment] = useState<"All" | Department>("All");
-  const [statusFilter, setStatusFilter] = useState<"all" | "active" | "inactive">("all");
+  const [selectedDepartment, setSelectedDepartment] = useState<
+    "All" | Department
+  >("All");
+  const [statusFilter, setStatusFilter] = useState<
+    "all" | "active" | "inactive"
+  >("all");
   const [viewMode, setViewMode] = useState<"grid" | "table">("grid");
 
   // Selected single role for the inspector panel
@@ -158,7 +167,6 @@ export function RolesManager() {
   // Multi-selection for bulk operations
   const [selectedRoleIds, setSelectedRoleIds] = useState<string[]>([]);
 
-
   // Dialog states
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [editingRole, setEditingRole] = useState<UserRoleItem | null>(null);
@@ -166,7 +174,9 @@ export function RolesManager() {
 
   // Department Manager dialog states
   const [isDepartmentManagerOpen, setIsDepartmentManagerOpen] = useState(false);
-  const [departmentToFocus, setDepartmentToFocus] = useState<string | null>(null);
+  const [departmentToFocus, setDepartmentToFocus] = useState<string | null>(
+    null,
+  );
 
   const { role: currentSessionRole, setRole: setSessionRole } = useRole();
 
@@ -190,8 +200,7 @@ export function RolesManager() {
       const matchesDepartment =
         selectedDepartment === "All" || r.department === selectedDepartment;
 
-      const matchesStatus =
-        statusFilter === "all" || r.status === statusFilter;
+      const matchesStatus = statusFilter === "all" || r.status === statusFilter;
 
       return matchesSearch && matchesDepartment && matchesStatus;
     });
@@ -202,7 +211,10 @@ export function RolesManager() {
   }, [roles, selectedRoleId]);
 
   /* ── Handlers: Toggle Status ───────────────────────────── */
-  const handleToggleStatus = async (roleId: string, e?: React.MouseEvent) => {
+  const handleToggleStatus = async (
+    roleId: string,
+    e?: { stopPropagation: () => void },
+  ) => {
     if (e) e.stopPropagation();
     const target = roles.find((r) => r.id === roleId);
     if (!target) return;
@@ -230,11 +242,11 @@ export function RolesManager() {
             nextStatus === "active"
               ? "Members with this role can now sign in and exercise granted permissions."
               : "Authentication and portal access for this role are temporarily suspended.",
-        }
+        },
       );
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error("Failed to update role status:", err);
-      toast.error(`Database error: ${err.message || "Failed to update role status"}`);
+      toast.error(`Failed to update role status: ${apiErrorMessage(err)}`);
     }
   };
 
@@ -243,29 +255,33 @@ export function RolesManager() {
     try {
       if (editingRole) {
         // Update existing role in PostgreSQL database (roles and role_permissions tables)
-        const updatedDbRole = await api.updateInstitutionalRole(editingRole.id, {
-          name: formData.name,
-          slug: formData.slug || String(editingRole.slug),
-          department: formData.department,
-          description: formData.description,
-          status: formData.status,
-          color: formData.color,
-          iconName: formData.iconName,
-          permissions: formData.permissions,
-        });
+        const updatedDbRole = await api.updateInstitutionalRole(
+          editingRole.id,
+          {
+            name: formData.name,
+            slug: formData.slug || String(editingRole.slug),
+            department: formData.department,
+            description: formData.description,
+            status: formData.status,
+            color: formData.color,
+            iconName: formData.iconName,
+            permissions: formData.permissions,
+          },
+        );
 
         const updatedItem = mapDbRoleToItem(updatedDbRole);
         setRoles((prev) =>
-          prev.map((r) => (r.id === editingRole.id ? updatedItem : r))
+          prev.map((r) => (r.id === editingRole.id ? updatedItem : r)),
         );
         toast.success(`Role '${formData.name}' updated in database`);
         setEditingRole(null);
       } else {
         // Create new role in PostgreSQL database (roles and role_permissions tables)
         const createdDbRole = await api.createInstitutionalRole({
-          institutionId: loadLastInstitutionId() ?? 1,
           name: formData.name,
-          slug: formData.slug || formData.name.toLowerCase().replace(/[^a-z0-9]+/g, "_"),
+          slug:
+            formData.slug ||
+            formData.name.toLowerCase().replace(/[^a-z0-9]+/g, "_"),
           department: formData.department,
           description: formData.description,
           status: formData.status,
@@ -279,9 +295,9 @@ export function RolesManager() {
         setSelectedRoleId(newItem.id);
         toast.success(`Role '${formData.name}' created and saved to database`);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error("Failed to save role to database:", err);
-      toast.error(`Database error: ${err.message || "Failed to save role"}`);
+      toast.error(`Failed to save role: ${apiErrorMessage(err)}`);
       throw err; // Re-throw so dialog knows not to prematurely close
     }
   };
@@ -303,17 +319,22 @@ export function RolesManager() {
       }
       toast.success(`Role '${deletingRole.name}' deleted from database`);
       setDeletingRole(null);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error("Failed to delete role:", err);
-      toast.error(`Database error: ${err.message || "Failed to delete role"}`);
+      toast.error(`Failed to delete role: ${apiErrorMessage(err)}`);
     }
   };
 
   /* ── Handlers: Multi Selection ─────────────────────────── */
-  const toggleSelectRole = (roleId: string, e?: React.MouseEvent) => {
+  const toggleSelectRole = (
+    roleId: string,
+    e?: { stopPropagation: () => void },
+  ) => {
     if (e) e.stopPropagation();
     setSelectedRoleIds((prev) =>
-      prev.includes(roleId) ? prev.filter((id) => id !== roleId) : [...prev, roleId]
+      prev.includes(roleId)
+        ? prev.filter((id) => id !== roleId)
+        : [...prev, roleId],
     );
   };
 
@@ -326,37 +347,61 @@ export function RolesManager() {
   };
 
   const handleBatchStatus = async (nextStatus: "active" | "inactive") => {
-    const idsToUpdate = [...selectedRoleIds];
+    // System roles always stay active (the server refuses with 409), so they
+    // are left out of a deactivation rather than failing it
+    const selected = roles.filter((r) => selectedRoleIds.includes(r.id));
+    const targets =
+      nextStatus === "inactive"
+        ? selected.filter((r) => !r.isSystem)
+        : selected;
+    const skipped = selected.length - targets.length;
+    if (targets.length === 0) {
+      toast.info("System roles cannot be deactivated.");
+      return;
+    }
+
+    const updatedIds: string[] = [];
     try {
-      for (const roleId of idsToUpdate) {
-        const target = roles.find((r) => r.id === roleId);
-        if (target) {
-          await api.updateInstitutionalRole(roleId, {
-            name: target.name,
-            slug: String(target.slug),
-            department: target.department,
-            description: target.description,
-            status: nextStatus,
-            color: target.color,
-            iconName: target.iconName,
-            permissions: target.permissions,
-          });
-        }
+      for (const target of targets) {
+        await api.updateInstitutionalRole(target.id, {
+          name: target.name,
+          slug: String(target.slug),
+          department: target.department,
+          description: target.description,
+          status: nextStatus,
+          color: target.color,
+          iconName: target.iconName,
+          permissions: target.permissions,
+        });
+        updatedIds.push(target.id);
       }
-      setRoles((prev) =>
-        prev.map((r) => {
-          if (!idsToUpdate.includes(r.id)) return r;
-          return { ...r, status: nextStatus };
-        })
+      toast.success(
+        `Updated status to ${nextStatus} for ${updatedIds.length} ${
+          updatedIds.length === 1 ? "role" : "roles"
+        }.`,
+        skipped > 0
+          ? {
+              description: `${skipped} system ${
+                skipped === 1 ? "role was" : "roles were"
+              } skipped: system roles cannot be deactivated.`,
+            }
+          : undefined,
       );
-      toast.success(`Updated status to ${nextStatus} for ${idsToUpdate.length} roles in database.`);
       setSelectedRoleIds([]);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error("Batch update error:", err);
-      toast.error(`Failed to update some roles in database: ${err.message || "Database error"}`);
+      toast.error(`Failed to update some roles: ${apiErrorMessage(err)}`);
+    } finally {
+      // Roles saved before a failure keep their new status
+      if (updatedIds.length > 0) {
+        setRoles((prev) =>
+          prev.map((r) =>
+            updatedIds.includes(r.id) ? { ...r, status: nextStatus } : r,
+          ),
+        );
+      }
     }
   };
-
 
   /* ── Handlers: Department Management ──────────────────── */
   const handleAddDepartment = (name: string): boolean => {
@@ -373,7 +418,8 @@ export function RolesManager() {
     setSelectedDepartment(trimmed);
 
     // Save to PostgreSQL database
-    api.createDepartment(trimmed)
+    api
+      .createDepartment(trimmed)
       .then(() => {
         toast.success(`Department "${trimmed}" saved to database!`);
       })
@@ -411,27 +457,36 @@ export function RolesManager() {
           return { ...r, department: trimmed };
         }
         return r;
-      })
+      }),
     );
 
     if (selectedDepartment === oldName) {
       setSelectedDepartment(trimmed);
     }
 
-    // Save new department and delete old in database
-    api.createDepartment(trimmed)
-      .then(() => api.deleteDepartment(oldName))
-      .catch((err) => console.error("Database rename error:", err));
-
-    toast.success(
-      `Renamed department to "${trimmed}".${
-        affectedCount > 0 ? ` Updated ${affectedCount} roles.` : ""
-      }`
-    );
+    // Renamed in place, so its roles keep their department
+    api
+      .renameDepartment(oldName, trimmed)
+      .then(() => {
+        toast.success(
+          `Renamed department to "${trimmed}".${
+            affectedCount > 0 ? ` Updated ${affectedCount} roles.` : ""
+          }`,
+        );
+      })
+      .catch((err) => {
+        console.error("Failed to rename department:", err);
+        toast.error(`Failed to rename department: ${apiErrorMessage(err)}`);
+        void loadDepartments();
+        void loadRoles();
+      });
     return true;
   };
 
-  const handleDeleteDepartment = (deptToDelete: string, reassignTo?: string) => {
+  const handleDeleteDepartment = (
+    deptToDelete: string,
+    reassignTo?: string,
+  ) => {
     setDepartments((prev) => prev.filter((c) => c !== deptToDelete));
 
     // Reassign affected roles
@@ -444,7 +499,7 @@ export function RolesManager() {
             return { ...r, department: reassignTo };
           }
           return r;
-        })
+        }),
       );
     }
 
@@ -452,19 +507,23 @@ export function RolesManager() {
       setSelectedDepartment("All");
     }
 
-    // Delete from PostgreSQL database
-    api.deleteDepartment(deptToDelete)
+    // Deleted on the server, which also moves its roles when reassignTo is given
+    api
+      .deleteDepartment(deptToDelete, reassignTo)
       .then(() => {
         toast.success(
           `Department "${deptToDelete}" deleted from database.${
-            affectedCount > 0 ? ` Reassigned ${affectedCount} roles to "${reassignTo}".` : ""
-          }`
+            affectedCount > 0
+              ? ` Reassigned ${affectedCount} roles to "${reassignTo}".`
+              : ""
+          }`,
         );
       })
       .catch((err) => {
         console.error("Failed to delete department from database:", err);
-        toast.error("Failed to delete department from database.");
-        loadDepartments();
+        toast.error(`Failed to delete department: ${apiErrorMessage(err)}`);
+        void loadDepartments();
+        void loadRoles();
       });
   };
 
@@ -490,7 +549,8 @@ export function RolesManager() {
 
           {/* Responsive Description */}
           <p className="text-xs sm:text-sm text-muted-foreground max-w-2xl leading-relaxed">
-            Configure authorization tiers, activate user access scopes, and enforce permission boundaries.
+            Configure authorization tiers, activate user access scopes, and
+            enforce permission boundaries.
           </p>
         </div>
 
@@ -520,8 +580,12 @@ export function RolesManager() {
               <Layers className="h-4 w-4" />
             </div>
           </div>
-          <div className="text-2xl font-bold text-foreground tabular-nums">{stats.total}</div>
-          <p className="text-[11px] text-muted-foreground mt-1">Across {departments.length} institutional departments</p>
+          <div className="text-2xl font-bold text-foreground tabular-nums">
+            {stats.total}
+          </div>
+          <p className="text-[11px] text-muted-foreground mt-1">
+            Across {departments.length} institutional departments
+          </p>
         </div>
 
         {/* Active Roles */}
@@ -537,7 +601,9 @@ export function RolesManager() {
           <div className="text-2xl font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
             {stats.active}
           </div>
-          <p className="text-[11px] text-muted-foreground mt-1">Available for user authentication</p>
+          <p className="text-[11px] text-muted-foreground mt-1">
+            Available for user authentication
+          </p>
         </div>
 
         {/* Inactive Roles */}
@@ -553,7 +619,9 @@ export function RolesManager() {
           <div className="text-2xl font-bold text-amber-600 dark:text-amber-400 tabular-nums">
             {stats.inactive}
           </div>
-          <p className="text-[11px] text-muted-foreground mt-1">Access restricted by admin policy</p>
+          <p className="text-[11px] text-muted-foreground mt-1">
+            Access restricted by admin policy
+          </p>
         </div>
 
         {/* Total Assigned Users */}
@@ -569,7 +637,9 @@ export function RolesManager() {
           <div className="text-2xl font-bold text-foreground tabular-nums">
             {stats.totalPersonnel.toLocaleString()}
           </div>
-          <p className="text-[11px] text-muted-foreground mt-1">Staff, students, and faculty members</p>
+          <p className="text-[11px] text-muted-foreground mt-1">
+            Staff, students, and faculty members
+          </p>
         </div>
       </div>
 
@@ -604,7 +674,11 @@ export function RolesManager() {
               {/* Status Filter */}
               <select
                 value={statusFilter}
-                onChange={(e) => setStatusFilter(e.target.value as any)}
+                onChange={(e) =>
+                  setStatusFilter(
+                    e.target.value as "all" | "active" | "inactive",
+                  )
+                }
                 className="h-8.5 sm:h-9 text-xs font-medium bg-muted/30 border border-border/60 rounded-xl px-2.5 sm:px-3 text-foreground cursor-pointer focus:outline-none hover:bg-muted/50 transition-colors shadow-2xs shrink-0"
               >
                 <option value="all">All Statuses</option>
@@ -699,9 +773,15 @@ export function RolesManager() {
           {/* Live Result Counter & Reset Button (visible on wide screens) */}
           <div className="hidden xl:flex items-center gap-2 text-xs text-muted-foreground font-medium shrink-0 pl-2">
             <span>
-              Showing <strong className="text-foreground font-semibold">{filteredRoles.length}</strong> of {roles.length} roles
+              Showing{" "}
+              <strong className="text-foreground font-semibold">
+                {filteredRoles.length}
+              </strong>{" "}
+              of {roles.length} roles
             </span>
-            {(selectedDepartment !== "All" || searchQuery || statusFilter !== "all") && (
+            {(selectedDepartment !== "All" ||
+              searchQuery ||
+              statusFilter !== "all") && (
               <button
                 type="button"
                 onClick={() => {
@@ -757,13 +837,22 @@ export function RolesManager() {
       {/* ── Main Workspace: Content Grid & Details Panel ────────── */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Left Side: Roles List / Grid */}
-        <div className={currentlyInspectedRole ? "lg:col-span-7 xl:col-span-8" : "lg:col-span-12"}>
+        <div
+          className={
+            currentlyInspectedRole
+              ? "lg:col-span-7 xl:col-span-8"
+              : "lg:col-span-12"
+          }
+        >
           {filteredRoles.length === 0 ? (
             <div className="p-12 text-center rounded-2xl border border-dashed border-border/80 bg-card/40">
               <Shield className="h-10 w-10 text-muted-foreground/50 mx-auto mb-3" />
-              <h3 className="text-base font-semibold text-foreground">No matching roles found</h3>
+              <h3 className="text-base font-semibold text-foreground">
+                No matching roles found
+              </h3>
               <p className="text-xs text-muted-foreground mt-1 max-w-sm mx-auto">
-                No institutional roles match your current query or department filter. Try clearing filters or create a new role.
+                No institutional roles match your current query or department
+                filter. Try clearing filters or create a new role.
               </p>
               <Button
                 variant="outline"
@@ -803,8 +892,14 @@ export function RolesManager() {
                       <div className="flex items-start justify-between gap-3 mb-3.5">
                         <div className="flex items-center gap-3">
                           {/* Selection Checkbox */}
-                          <div onClick={(e) => toggleSelectRole(role.id, e)} className="p-1 -ml-1">
-                            <Checkbox checked={isChecked} aria-label={`Select ${role.name}`} />
+                          <div
+                            onClick={(e) => toggleSelectRole(role.id, e)}
+                            className="p-1 -ml-1"
+                          >
+                            <Checkbox
+                              checked={isChecked}
+                              aria-label={`Select ${role.name}`}
+                            />
                           </div>
 
                           {/* Role Icon */}
@@ -840,14 +935,18 @@ export function RolesManager() {
                           >
                             <MoreVertical className="h-4 w-4" />
                           </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end" className="w-44 text-xs">
+                          <DropdownMenuContent
+                            align="end"
+                            className="w-44 text-xs"
+                          >
                             <DropdownMenuItem
                               onClick={(e) => {
                                 e.stopPropagation();
                                 setSelectedRoleId(role.id);
                               }}
                             >
-                              <Shield className="h-3.5 w-3.5 mr-2" /> Inspect Details
+                              <Shield className="h-3.5 w-3.5 mr-2" /> Inspect
+                              Details
                             </DropdownMenuItem>
                             <DropdownMenuItem
                               onClick={(e) => {
@@ -856,10 +955,11 @@ export function RolesManager() {
                                 setIsCreateOpen(true);
                               }}
                             >
-                              <Edit2 className="h-3.5 w-3.5 mr-2" /> Edit Configuration
+                              <Edit2 className="h-3.5 w-3.5 mr-2" /> Edit
+                              Configuration
                             </DropdownMenuItem>
                             <DropdownMenuItem
-                              onClick={(e) => handleToggleStatus(role.id, e as any)}
+                              onClick={(e) => handleToggleStatus(role.id, e)}
                             >
                               <Power className="h-3.5 w-3.5 mr-2" />
                               {isActive ? "Deactivate Role" : "Activate Role"}
@@ -874,7 +974,8 @@ export function RolesManager() {
                                   }}
                                   className="text-destructive focus:text-destructive"
                                 >
-                                  <Trash2 className="h-3.5 w-3.5 mr-2" /> Delete Role
+                                  <Trash2 className="h-3.5 w-3.5 mr-2" /> Delete
+                                  Role
                                 </DropdownMenuItem>
                               </>
                             )}
@@ -892,7 +993,8 @@ export function RolesManager() {
                     <div className="pt-3 border-t border-border/60 flex items-center justify-between text-xs gap-2">
                       <div className="flex items-center gap-2">
                         <span className="text-[11px] text-muted-foreground tabular-nums">
-                          {role.userCount} {role.userCount === 1 ? "user" : "users"}
+                          {role.userCount}{" "}
+                          {role.userCount === 1 ? "user" : "users"}
                         </span>
                       </div>
 
@@ -903,12 +1005,16 @@ export function RolesManager() {
                       >
                         <span
                           className={`text-[10px] font-semibold flex items-center gap-1 ${
-                            isActive ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground"
+                            isActive
+                              ? "text-emerald-600 dark:text-emerald-400"
+                              : "text-muted-foreground"
                           }`}
                         >
                           <span
                             className={`h-1.5 w-1.5 rounded-full ${
-                              isActive ? "bg-emerald-500 animate-pulse" : "bg-muted-foreground"
+                              isActive
+                                ? "bg-emerald-500 animate-pulse"
+                                : "bg-muted-foreground"
                             }`}
                           />
                           {isActive ? "Active" : "Inactive"}
@@ -959,10 +1065,14 @@ export function RolesManager() {
                         key={role.id}
                         onClick={() => setSelectedRoleId(role.id)}
                         className={`cursor-pointer transition-colors ${
-                          isSelected ? "bg-accent/10 hover:bg-accent/15" : "hover:bg-muted/40"
+                          isSelected
+                            ? "bg-accent/10 hover:bg-accent/15"
+                            : "hover:bg-muted/40"
                         }`}
                       >
-                        <TableCell onClick={(e) => toggleSelectRole(role.id, e as any)}>
+                        <TableCell
+                          onClick={(e) => toggleSelectRole(role.id, e)}
+                        >
                           <Checkbox checked={isChecked} />
                         </TableCell>
                         <TableCell>
@@ -988,7 +1098,9 @@ export function RolesManager() {
                             </div>
                           </div>
                         </TableCell>
-                        <TableCell className="text-xs text-muted-foreground">{role.department}</TableCell>
+                        <TableCell className="text-xs text-muted-foreground">
+                          {role.department}
+                        </TableCell>
                         <TableCell className="text-xs font-mono tabular-nums">
                           {role.userCount}
                         </TableCell>
@@ -996,18 +1108,25 @@ export function RolesManager() {
                           <div className="flex items-center gap-2">
                             <Switch
                               checked={isActive}
-                              onCheckedChange={() => handleToggleStatus(role.id)}
+                              onCheckedChange={() =>
+                                handleToggleStatus(role.id)
+                              }
                             />
                             <span
                               className={`text-[11px] font-medium ${
-                                isActive ? "text-emerald-600" : "text-muted-foreground"
+                                isActive
+                                  ? "text-emerald-600"
+                                  : "text-muted-foreground"
                               }`}
                             >
                               {isActive ? "Active" : "Inactive"}
                             </span>
                           </div>
                         </TableCell>
-                        <TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
+                        <TableCell
+                          className="text-right"
+                          onClick={(e) => e.stopPropagation()}
+                        >
                           <div className="flex items-center justify-end gap-1">
                             <Button
                               variant="ghost"
@@ -1068,7 +1187,6 @@ export function RolesManager() {
         permissions={permissions}
         isLoadingPermissions={isLoadingPermissions}
       />
-
 
       <RoleDeleteDialog
         open={Boolean(deletingRole)}

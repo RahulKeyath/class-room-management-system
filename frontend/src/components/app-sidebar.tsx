@@ -27,7 +27,8 @@ import {
 } from "@/components/ui/sidebar";
 import { useRole } from "@/lib/role-context";
 import { useAuth } from "@/lib/auth-context";
-import { getCurrentUser, type Role } from "@/lib/mock-data";
+import type { Role } from "@/lib/mock-data";
+import { PLATFORM_NAME } from "@/components/auth/auth-constants";
 
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import {
@@ -39,6 +40,10 @@ import {
 } from "@/components/ui/select";
 
 type NavItem = { title: string; url: string; icon: typeof LayoutDashboard };
+
+// Previewing another role's portal is a development aid. The server enforces
+// every permission regardless, but production builds leave the switcher out.
+const ROLE_SWITCHER_ENABLED = import.meta.env.DEV;
 
 const NAV_BY_ROLE: Record<Role, { label: string; items: NavItem[] }[]> = {
   admin: [
@@ -57,14 +62,13 @@ const NAV_BY_ROLE: Record<Role, { label: string; items: NavItem[] }[]> = {
         { title: "Timetable", url: "/timetable", icon: CalendarDays },
       ],
     },
-    // {
-    //   label: "Academics",
-    //   items: [
-    //     { title: "Results", url: "/results", icon: Trophy },
-    //     { title: "Performance", url: "/performance", icon: TrendingUp },
-    //     { title: "Syllabus", url: "/syllabus", icon: BookOpen },
-    //   ],
-    // },
+    {
+      label: "Academics",
+      items: [
+        { title: "Results", url: "/results", icon: Trophy },
+        { title: "Performance", url: "/performance", icon: TrendingUp },
+      ],
+    },
   ],
   teacher: [
     {
@@ -134,16 +138,22 @@ const NAV_BY_ROLE: Record<Role, { label: string; items: NavItem[] }[]> = {
         { title: "Academics", url: "/academics", icon: School },
       ],
     },
+    {
+      label: "Academics",
+      items: [
+        { title: "Results", url: "/results", icon: Trophy },
+        { title: "Performance", url: "/performance", icon: TrendingUp },
+      ],
+    },
   ],
 };
 
 export function AppSidebar() {
   const { role, setRole } = useRole();
-  const { logout } = useAuth();
+  const { logout, user } = useAuth();
   const currentPath = useRouterState({ select: (r) => r.location.pathname });
   const isActive = (url: string) =>
     url === "/" ? currentPath === "/" : currentPath.startsWith(url);
-  const user = getCurrentUser(role);
 
   return (
     <Sidebar collapsible="icon">
@@ -153,11 +163,11 @@ export function AppSidebar() {
             <School className="h-5 w-5" />
           </div>
           <div className="flex flex-col group-data-[collapsible=icon]:hidden">
-            <span className="text-sm font-semibold text-sidebar-foreground">
-              Northgate Academy
+            <span className="text-sm font-semibold text-sidebar-foreground truncate">
+              {user.institution?.name ?? PLATFORM_NAME}
             </span>
             <span className="text-xs text-sidebar-foreground/60">
-              Classroom Suite
+              {user.institution ? PLATFORM_NAME : "Institutional Portal"}
             </span>
           </div>
         </div>
@@ -190,23 +200,25 @@ export function AppSidebar() {
       </SidebarContent>
 
       <SidebarFooter className="border-t border-sidebar-border gap-2">
-        <div className="px-2 group-data-[collapsible=icon]:hidden">
-          <label className="text-xs text-sidebar-foreground/60 mb-1 block">
-            View as
-          </label>
-          <Select value={role} onValueChange={(v) => setRole(v as Role)}>
-            <SelectTrigger className="h-8 bg-sidebar-accent border-sidebar-border text-sidebar-foreground">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="admin">Administrator</SelectItem>
-              <SelectItem value="teacher">Teacher</SelectItem>
-              <SelectItem value="student">Student</SelectItem>
-              <SelectItem value="parent">Parent</SelectItem>
-              <SelectItem value="staff">Staff</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
+        {ROLE_SWITCHER_ENABLED && (
+          <div className="px-2 group-data-[collapsible=icon]:hidden">
+            <label className="text-xs text-sidebar-foreground/60 mb-1 block">
+              View as (development)
+            </label>
+            <Select value={role} onValueChange={(v) => setRole(v as Role)}>
+              <SelectTrigger className="h-8 bg-sidebar-accent border-sidebar-border text-sidebar-foreground">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="admin">Administrator</SelectItem>
+                <SelectItem value="teacher">Teacher</SelectItem>
+                <SelectItem value="student">Student</SelectItem>
+                <SelectItem value="parent">Parent</SelectItem>
+                <SelectItem value="staff">Staff</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+        )}
 
         <div className="flex items-center justify-between px-2 py-2">
           <div className="flex items-center gap-2 min-w-0">

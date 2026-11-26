@@ -3,7 +3,7 @@ import { ChevronLeft, ChevronRight, Search, X } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Skeleton } from "@/components/ui/skeleton";
-import type { DbInstitutionalRole } from "@/lib/api";
+import type { PublicRole } from "@/lib/api";
 import { getRoleIcon } from "@/modules/roles/lib/role-visuals";
 
 /** Role selector carousel; owns its own scroll state so scrolling never re-renders the page. */
@@ -13,7 +13,7 @@ export const RoleRibbon = memo(function RoleRibbon({
   onRoleChange,
   isLoading = false,
 }: {
-  roles: DbInstitutionalRole[];
+  roles: PublicRole[];
   selectedRole: string;
   onRoleChange: (slug: string) => void;
   isLoading?: boolean;

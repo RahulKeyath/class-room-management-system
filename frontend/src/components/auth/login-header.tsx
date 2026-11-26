@@ -1,7 +1,7 @@
 import { memo } from "react";
 import { ArrowLeftRight, Building2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import type { DbInstitutionalRole } from "@/lib/api";
+import type { PublicRole } from "@/lib/api";
 import type { Institution } from "@/lib/institutions";
 import { AuthHelpModal } from "./auth-help-modal";
 import { InstitutionAvatar } from "./institution-step";
@@ -16,7 +16,7 @@ export const LoginHeader = memo(function LoginHeader({
   onSwitchInstitution,
 }: {
   institution: Institution;
-  roleOptions: DbInstitutionalRole[];
+  roleOptions: PublicRole[];
   isLoading?: boolean;
   helpOpen: boolean;
   onHelpOpenChange: (open: boolean) => void;

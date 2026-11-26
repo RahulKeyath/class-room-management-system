@@ -11,31 +11,39 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const addRolePermission = `-- name: AddRolePermission :exec
-INSERT INTO role_permissions (role_id, permission_id) VALUES ($1, $2) ON CONFLICT DO NOTHING
+const addRolePermissions = `-- name: AddRolePermissions :exec
+INSERT INTO role_permissions (role_id, permission_id)
+SELECT $1::INT, unnest($2::TEXT[])
+ON CONFLICT DO NOTHING
 `
 
-type AddRolePermissionParams struct {
-	RoleID       int32  `json:"role_id"`
-	PermissionID string `json:"permission_id"`
+type AddRolePermissionsParams struct {
+	RoleID        int32    `json:"role_id"`
+	PermissionIds []string `json:"permission_ids"`
 }
 
-func (q *Queries) AddRolePermission(ctx context.Context, arg AddRolePermissionParams) error {
-	_, err := q.db.Exec(ctx, addRolePermission, arg.RoleID, arg.PermissionID)
+func (q *Queries) AddRolePermissions(ctx context.Context, arg AddRolePermissionsParams) error {
+	_, err := q.db.Exec(ctx, addRolePermissions, arg.RoleID, arg.PermissionIds)
 	return err
 }
 
 const createDepartment = `-- name: CreateDepartment :one
-INSERT INTO departments (name) VALUES ($1) RETURNING id, name
+INSERT INTO departments (institution_id, name) VALUES ($1, $2)
+RETURNING id, name
 `
+
+type CreateDepartmentParams struct {
+	InstitutionID int32  `json:"institution_id"`
+	Name          string `json:"name"`
+}
 
 type CreateDepartmentRow struct {
 	ID   int32  `json:"id"`
 	Name string `json:"name"`
 }
 
-func (q *Queries) CreateDepartment(ctx context.Context, name string) (CreateDepartmentRow, error) {
-	row := q.db.QueryRow(ctx, createDepartment, name)
+func (q *Queries) CreateDepartment(ctx context.Context, arg CreateDepartmentParams) (CreateDepartmentRow, error) {
+	row := q.db.QueryRow(ctx, createDepartment, arg.InstitutionID, arg.Name)
 	var i CreateDepartmentRow
 	err := row.Scan(&i.ID, &i.Name)
 	return i, err
@@ -89,22 +97,39 @@ func (q *Queries) CreateRole(ctx context.Context, arg CreateRoleParams) (Role, e
 	return i, err
 }
 
-const deleteDepartment = `-- name: DeleteDepartment :exec
-DELETE FROM departments WHERE name = $1
+const deleteDepartment = `-- name: DeleteDepartment :execrows
+DELETE FROM departments WHERE institution_id = $1 AND name = $2
 `
 
-func (q *Queries) DeleteDepartment(ctx context.Context, name string) error {
-	_, err := q.db.Exec(ctx, deleteDepartment, name)
-	return err
+type DeleteDepartmentParams struct {
+	InstitutionID int32  `json:"institution_id"`
+	Name          string `json:"name"`
 }
 
-const deleteRole = `-- name: DeleteRole :exec
-DELETE FROM roles WHERE id = $1
+func (q *Queries) DeleteDepartment(ctx context.Context, arg DeleteDepartmentParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteDepartment, arg.InstitutionID, arg.Name)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteRole = `-- name: DeleteRole :execrows
+DELETE FROM roles WHERE id = $1 AND institution_id = $2 AND is_system = FALSE
 `
 
-func (q *Queries) DeleteRole(ctx context.Context, id int32) error {
-	_, err := q.db.Exec(ctx, deleteRole, id)
-	return err
+type DeleteRoleParams struct {
+	ID            int32 `json:"id"`
+	InstitutionID int32 `json:"institution_id"`
+}
+
+// System roles are never deleted
+func (q *Queries) DeleteRole(ctx context.Context, arg DeleteRoleParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteRole, arg.ID, arg.InstitutionID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteRolePermissions = `-- name: DeleteRolePermissions :exec
@@ -116,30 +141,36 @@ func (q *Queries) DeleteRolePermissions(ctx context.Context, roleID int32) error
 	return err
 }
 
-const getPermissionByID = `-- name: GetPermissionByID :one
-SELECT id, name, description, category FROM permissions WHERE id = $1
+const ensureDepartment = `-- name: EnsureDepartment :exec
+INSERT INTO departments (institution_id, name) VALUES ($1, $2)
+ON CONFLICT (institution_id, name) DO NOTHING
 `
 
-func (q *Queries) GetPermissionByID(ctx context.Context, id string) (Permission, error) {
-	row := q.db.QueryRow(ctx, getPermissionByID, id)
-	var i Permission
-	err := row.Scan(
-		&i.ID,
-		&i.Name,
-		&i.Description,
-		&i.Category,
-	)
-	return i, err
+type EnsureDepartmentParams struct {
+	InstitutionID int32  `json:"institution_id"`
+	Name          string `json:"name"`
 }
 
-const getRoleByID = `-- name: GetRoleByID :one
+// Seeding and role writes make sure a department exists before naming it
+func (q *Queries) EnsureDepartment(ctx context.Context, arg EnsureDepartmentParams) error {
+	_, err := q.db.Exec(ctx, ensureDepartment, arg.InstitutionID, arg.Name)
+	return err
+}
+
+const getRoleForUpdate = `-- name: GetRoleForUpdate :one
 SELECT id, name, slug, department_name, description, status, is_system, color, icon_name, created_at, updated_at, institution_id
 FROM roles
-WHERE id = $1
+WHERE id = $1 AND institution_id = $2
+FOR UPDATE
 `
 
-func (q *Queries) GetRoleByID(ctx context.Context, id int32) (Role, error) {
-	row := q.db.QueryRow(ctx, getRoleByID, id)
+type GetRoleForUpdateParams struct {
+	ID            int32 `json:"id"`
+	InstitutionID int32 `json:"institution_id"`
+}
+
+func (q *Queries) GetRoleForUpdate(ctx context.Context, arg GetRoleForUpdateParams) (Role, error) {
+	row := q.db.QueryRow(ctx, getRoleForUpdate, arg.ID, arg.InstitutionID)
 	var i Role
 	err := row.Scan(
 		&i.ID,
@@ -158,95 +189,11 @@ func (q *Queries) GetRoleByID(ctx context.Context, id int32) (Role, error) {
 	return i, err
 }
 
-const listActiveRoles = `-- name: ListActiveRoles :many
-SELECT id, role, status FROM user_roles WHERE status = 'active' ORDER BY id ASC
-`
-
-func (q *Queries) ListActiveRoles(ctx context.Context) ([]UserRole, error) {
-	rows, err := q.db.Query(ctx, listActiveRoles)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []UserRole
-	for rows.Next() {
-		var i UserRole
-		if err := rows.Scan(&i.ID, &i.Role, &i.Status); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listAllRolePermissions = `-- name: ListAllRolePermissions :many
-SELECT role_id, permission_id FROM role_permissions
-`
-
-func (q *Queries) ListAllRolePermissions(ctx context.Context) ([]RolePermission, error) {
-	rows, err := q.db.Query(ctx, listAllRolePermissions)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []RolePermission
-	for rows.Next() {
-		var i RolePermission
-		if err := rows.Scan(&i.RoleID, &i.PermissionID); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listAllRoles = `-- name: ListAllRoles :many
-SELECT id, name, slug, department_name, description, status, is_system, color, icon_name, created_at, updated_at, institution_id
-FROM roles
-ORDER BY created_at DESC
-`
-
-func (q *Queries) ListAllRoles(ctx context.Context) ([]Role, error) {
-	rows, err := q.db.Query(ctx, listAllRoles)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []Role
-	for rows.Next() {
-		var i Role
-		if err := rows.Scan(
-			&i.ID,
-			&i.Name,
-			&i.Slug,
-			&i.DepartmentName,
-			&i.Description,
-			&i.Status,
-			&i.IsSystem,
-			&i.Color,
-			&i.IconName,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.InstitutionID,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listDepartments = `-- name: ListDepartments :many
-SELECT id, name FROM departments ORDER BY id ASC
+
+SELECT id, name FROM departments
+WHERE institution_id = $1
+ORDER BY id ASC
 `
 
 type ListDepartmentsRow struct {
@@ -254,8 +201,10 @@ type ListDepartmentsRow struct {
 	Name string `json:"name"`
 }
 
-func (q *Queries) ListDepartments(ctx context.Context) ([]ListDepartmentsRow, error) {
-	rows, err := q.db.Query(ctx, listDepartments)
+// Every role and department query names its institution, which handlers take
+// from the signed-in token and never from the request.
+func (q *Queries) ListDepartments(ctx context.Context, institutionID int32) ([]ListDepartmentsRow, error) {
+	rows, err := q.db.Query(ctx, listDepartments, institutionID)
 	if err != nil {
 		return nil, err
 	}
@@ -300,6 +249,30 @@ func (q *Queries) ListInstitutionsWithoutRoles(ctx context.Context) ([]int32, er
 	return items, nil
 }
 
+const listPermissionIDs = `-- name: ListPermissionIDs :many
+SELECT id FROM permissions WHERE id = ANY($1::TEXT[])
+`
+
+func (q *Queries) ListPermissionIDs(ctx context.Context, ids []string) ([]string, error) {
+	rows, err := q.db.Query(ctx, listPermissionIDs, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPermissions = `-- name: ListPermissions :many
 SELECT id, name, description, category FROM permissions ORDER BY category ASC, id ASC
 `
@@ -329,23 +302,27 @@ func (q *Queries) ListPermissions(ctx context.Context) ([]Permission, error) {
 	return items, nil
 }
 
-const listRolePermissions = `-- name: ListRolePermissions :many
-SELECT permission_id FROM role_permissions WHERE role_id = $1
+const listRolePermissionsByInstitution = `-- name: ListRolePermissionsByInstitution :many
+SELECT rp.role_id, rp.permission_id
+FROM role_permissions rp
+JOIN roles r ON rp.role_id = r.id
+WHERE r.institution_id = $1
+ORDER BY rp.role_id, rp.permission_id
 `
 
-func (q *Queries) ListRolePermissions(ctx context.Context, roleID int32) ([]string, error) {
-	rows, err := q.db.Query(ctx, listRolePermissions, roleID)
+func (q *Queries) ListRolePermissionsByInstitution(ctx context.Context, institutionID int32) ([]RolePermission, error) {
+	rows, err := q.db.Query(ctx, listRolePermissionsByInstitution, institutionID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []string
+	var items []RolePermission
 	for rows.Next() {
-		var permission_id string
-		if err := rows.Scan(&permission_id); err != nil {
+		var i RolePermission
+		if err := rows.Scan(&i.RoleID, &i.PermissionID); err != nil {
 			return nil, err
 		}
-		items = append(items, permission_id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -360,6 +337,7 @@ WHERE institution_id = $1 AND status = 'active'
 ORDER BY is_system DESC, id ASC
 `
 
+// The sign-in screen's role picker: active roles only
 func (q *Queries) ListRolesByInstitution(ctx context.Context, institutionID int32) ([]Role, error) {
 	rows, err := q.db.Query(ctx, listRolesByInstitution, institutionID)
 	if err != nil {
@@ -393,22 +371,127 @@ func (q *Queries) ListRolesByInstitution(ctx context.Context, institutionID int3
 	return items, nil
 }
 
+const listRolesByInstitutionAllStatuses = `-- name: ListRolesByInstitutionAllStatuses :many
+SELECT id, name, slug, department_name, description, status, is_system, color, icon_name, created_at, updated_at, institution_id
+FROM roles
+WHERE institution_id = $1
+ORDER BY is_system DESC, id ASC
+`
+
+// Role management: inactive roles too
+func (q *Queries) ListRolesByInstitutionAllStatuses(ctx context.Context, institutionID int32) ([]Role, error) {
+	rows, err := q.db.Query(ctx, listRolesByInstitutionAllStatuses, institutionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Role
+	for rows.Next() {
+		var i Role
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Slug,
+			&i.DepartmentName,
+			&i.Description,
+			&i.Status,
+			&i.IsSystem,
+			&i.Color,
+			&i.IconName,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.InstitutionID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const reassignRolesDepartment = `-- name: ReassignRolesDepartment :execrows
+UPDATE roles SET department_name = $1, updated_at = NOW()
+WHERE institution_id = $2 AND department_name = $3
+`
+
+type ReassignRolesDepartmentParams struct {
+	NewName       pgtype.Text `json:"new_name"`
+	InstitutionID int32       `json:"institution_id"`
+	OldName       pgtype.Text `json:"old_name"`
+}
+
+func (q *Queries) ReassignRolesDepartment(ctx context.Context, arg ReassignRolesDepartmentParams) (int64, error) {
+	result, err := q.db.Exec(ctx, reassignRolesDepartment, arg.NewName, arg.InstitutionID, arg.OldName)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const renameDepartment = `-- name: RenameDepartment :one
+UPDATE departments SET name = $1
+WHERE institution_id = $2 AND name = $3
+RETURNING id, name
+`
+
+type RenameDepartmentParams struct {
+	NewName       string `json:"new_name"`
+	InstitutionID int32  `json:"institution_id"`
+	OldName       string `json:"old_name"`
+}
+
+type RenameDepartmentRow struct {
+	ID   int32  `json:"id"`
+	Name string `json:"name"`
+}
+
+// Roles follow through ON UPDATE CASCADE
+func (q *Queries) RenameDepartment(ctx context.Context, arg RenameDepartmentParams) (RenameDepartmentRow, error) {
+	row := q.db.QueryRow(ctx, renameDepartment, arg.NewName, arg.InstitutionID, arg.OldName)
+	var i RenameDepartmentRow
+	err := row.Scan(&i.ID, &i.Name)
+	return i, err
+}
+
+const renameStaffAccountDepartment = `-- name: RenameStaffAccountDepartment :exec
+UPDATE users u SET department = $1
+FROM staff_profiles sp
+WHERE sp.user_id = u.id
+  AND sp.institution_id = $2
+  AND sp.department_id = $3
+  AND u.institution_id = $2
+`
+
+type RenameStaffAccountDepartmentParams struct {
+	NewName       string      `json:"new_name"`
+	InstitutionID int32       `json:"institution_id"`
+	DepartmentID  pgtype.Int4 `json:"department_id"`
+}
+
+// Staff accounts show their department's name, which is kept in step on a rename
+func (q *Queries) RenameStaffAccountDepartment(ctx context.Context, arg RenameStaffAccountDepartmentParams) error {
+	_, err := q.db.Exec(ctx, renameStaffAccountDepartment, arg.NewName, arg.InstitutionID, arg.DepartmentID)
+	return err
+}
+
 const updateRole = `-- name: UpdateRole :one
 UPDATE roles SET
-    name = $2,
-    slug = $3,
-    department_name = $4,
-    description = $5,
-    status = $6,
-    color = $7,
-    icon_name = $8,
+    name = $1,
+    slug = $2,
+    department_name = $3,
+    description = $4,
+    status = $5,
+    color = $6,
+    icon_name = $7,
     updated_at = NOW()
-WHERE id = $1
+WHERE id = $8 AND institution_id = $9
 RETURNING id, name, slug, department_name, description, status, is_system, color, icon_name, created_at, updated_at, institution_id
 `
 
 type UpdateRoleParams struct {
-	ID             int32       `json:"id"`
 	Name           string      `json:"name"`
 	Slug           string      `json:"slug"`
 	DepartmentName pgtype.Text `json:"department_name"`
@@ -416,11 +499,12 @@ type UpdateRoleParams struct {
 	Status         string      `json:"status"`
 	Color          string      `json:"color"`
 	IconName       string      `json:"icon_name"`
+	ID             int32       `json:"id"`
+	InstitutionID  int32       `json:"institution_id"`
 }
 
 func (q *Queries) UpdateRole(ctx context.Context, arg UpdateRoleParams) (Role, error) {
 	row := q.db.QueryRow(ctx, updateRole,
-		arg.ID,
 		arg.Name,
 		arg.Slug,
 		arg.DepartmentName,
@@ -428,6 +512,8 @@ func (q *Queries) UpdateRole(ctx context.Context, arg UpdateRoleParams) (Role, e
 		arg.Status,
 		arg.Color,
 		arg.IconName,
+		arg.ID,
+		arg.InstitutionID,
 	)
 	var i Role
 	err := row.Scan(

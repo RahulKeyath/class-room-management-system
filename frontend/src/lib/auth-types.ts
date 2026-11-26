@@ -9,6 +9,7 @@ export interface AuthUser {
   email: string;
   department?: string;
   institution_id?: number;
+  institution?: { id: number; name: string; shortName: string };
 }
 
 export const ROLE_CREDENTIALS: Record<

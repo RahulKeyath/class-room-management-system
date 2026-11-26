@@ -3,7 +3,10 @@ package auth
 import (
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
+	"strconv"
+	"strings"
 )
 
 // maxLoginBodyBytes bounds the only request body accepted from unauthenticated callers.
@@ -11,35 +14,46 @@ const maxLoginBodyBytes = 4 << 10
 
 // Handler exposes HTTP endpoints for the auth domain.
 type Handler struct {
-	service *Service
+	service  *Service
+	throttle *LoginThrottle
 }
 
 // NewHandler creates a new auth HTTP handler.
 func NewHandler(service *Service) *Handler {
-	return &Handler{service: service}
+	return &Handler{service: service, throttle: NewLoginThrottle()}
 }
 
 // Login handles POST /api/v1/auth/login
 func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	var req LoginRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxLoginBodyBytes)).Decode(&req); err != nil {
-		http.Error(w, `{"error":"invalid request body"}`, http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
 	if req.Email == "" || req.Password == "" {
-		http.Error(w, `{"error":"email and password are required"}`, http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, "email and password are required")
 		return
 	}
 
-	resp, err := h.service.Login(r.Context(), req.Email, req.Password)
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	if wait := h.throttle.Wait(email); wait > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Seconds())+1))
+		writeJSONError(w, http.StatusTooManyRequests, "too many failed sign-in attempts; please try again later")
+		return
+	}
+
+	resp, err := h.service.Login(r.Context(), email, req.Password)
 	if errors.Is(err, ErrInvalidCredentials) {
-		http.Error(w, `{"error":"invalid email or password"}`, http.StatusUnauthorized)
+		h.throttle.Fail(email)
+		writeJSONError(w, http.StatusUnauthorized, "invalid email or password")
 		return
 	}
 	if err != nil {
-		http.Error(w, `{"error":"failed to log in"}`, http.StatusInternalServerError)
+		slog.ErrorContext(r.Context(), "failed to log in", "error", err)
+		writeJSONError(w, http.StatusInternalServerError, "failed to log in")
 		return
 	}
+	h.throttle.Succeed(email)
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(resp)
@@ -49,20 +63,27 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
 	userID, ok := UserIDFromContext(r.Context())
 	if !ok {
-		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+		writeUnauthorized(w)
 		return
 	}
 
 	user, err := h.service.GetProfile(r.Context(), userID)
 	if errors.Is(err, ErrUserNotFound) {
-		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+		writeUnauthorized(w)
 		return
 	}
 	if err != nil {
-		http.Error(w, `{"error":"failed to load profile"}`, http.StatusInternalServerError)
+		slog.ErrorContext(r.Context(), "failed to load profile", "error", err)
+		writeJSONError(w, http.StatusInternalServerError, "failed to load profile")
 		return
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(user)
+}
+
+func writeJSONError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(map[string]string{"error": msg})
 }

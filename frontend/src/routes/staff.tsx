@@ -9,7 +9,7 @@ import { StaffDirectory } from "@/modules/staff/components/staff-directory";
 export const Route = createFileRoute("/staff")({
   head: () => ({
     meta: [
-      { title: "Staff — Northgate Academy" },
+      { title: "Staff — Classroom Suite" },
       {
         name: "description",
         content:

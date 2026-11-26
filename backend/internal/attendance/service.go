@@ -191,37 +191,47 @@ func (s *Service) SaveBatch(ctx context.Context, actor Actor, req BatchAttendanc
 		enrolled[id] = true
 	}
 
-	termID := section.AcademicTermID.Int32
-	for _, rec := range req.Records {
+	// Checked up front so a stray student is named, then written in one statement
+	studentIDs := make([]int64, len(req.Records))
+	statuses := make([]string, len(req.Records))
+	remarks := make([]string, len(req.Records))
+	for i, rec := range req.Records {
 		if !enrolled[rec.StudentID] {
 			return nil, fmt.Errorf("%w: student %d", ErrStudentNotInSection, rec.StudentID)
 		}
+		studentIDs[i] = rec.StudentID
+		statuses[i] = string(rec.Status)
+		remarks[i] = rec.Remarks
+	}
+
+	termID := section.AcademicTermID.Int32
+	if len(req.Records) > 0 {
 		if req.PeriodID == nil {
-			_, err = q.UpsertDailyAttendanceRecord(ctx, db.UpsertDailyAttendanceRecordParams{
+			_, err = q.UpsertDailyAttendanceRecords(ctx, db.UpsertDailyAttendanceRecordsParams{
 				InstitutionID:  actor.InstitutionID,
 				AcademicTermID: termID,
 				SectionID:      req.SectionID,
-				StudentID:      rec.StudentID,
 				Date:           pgDate(date),
-				Status:         string(rec.Status),
 				MarkedByUserID: actor.UserID,
-				Remarks:        rec.Remarks,
+				StudentIds:     studentIDs,
+				Statuses:       statuses,
+				Remarks:        remarks,
 			})
 		} else {
-			_, err = q.UpsertPeriodAttendanceRecord(ctx, db.UpsertPeriodAttendanceRecordParams{
+			_, err = q.UpsertPeriodAttendanceRecords(ctx, db.UpsertPeriodAttendanceRecordsParams{
 				InstitutionID:  actor.InstitutionID,
 				AcademicTermID: termID,
 				SectionID:      req.SectionID,
-				StudentID:      rec.StudentID,
 				Date:           pgDate(date),
-				PeriodID:       optInt4(req.PeriodID),
-				Status:         string(rec.Status),
+				PeriodID:       *req.PeriodID,
 				MarkedByUserID: actor.UserID,
-				Remarks:        rec.Remarks,
+				StudentIds:     studentIDs,
+				Statuses:       statuses,
+				Remarks:        remarks,
 			})
 		}
 		if err != nil {
-			return nil, fmt.Errorf("failed to save attendance for student %d: %w", rec.StudentID, err)
+			return nil, fmt.Errorf("failed to save attendance: %w", err)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {

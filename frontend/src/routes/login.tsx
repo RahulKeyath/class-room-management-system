@@ -4,7 +4,7 @@ import { LoginPage } from "@/components/login-page";
 export const Route = createFileRoute("/login")({
   head: () => ({
     meta: [
-      { title: "Sign In — Northgate Academy Portal" },
+      { title: "Sign In — Classroom Suite" },
       {
         name: "description",
         content:

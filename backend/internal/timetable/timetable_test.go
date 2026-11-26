@@ -138,7 +138,7 @@ func TestWriteServiceErrorConflict(t *testing.T) {
 	}
 
 	rec := httptest.NewRecorder()
-	writeServiceError(rec, err, "fallback")
+	writeServiceError(rec, httptest.NewRequest(http.MethodGet, "/", nil), err, "fallback")
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("got status %d, want 409", rec.Code)
 	}
@@ -155,7 +155,7 @@ func TestWriteServiceErrorConflict(t *testing.T) {
 
 	for _, sentinel := range []error{ErrSectionBusy, ErrTeacherBusy, ErrRoomBusy} {
 		rec := httptest.NewRecorder()
-		writeServiceError(rec, sentinel, "fallback")
+		writeServiceError(rec, httptest.NewRequest(http.MethodGet, "/", nil), sentinel, "fallback")
 		if rec.Code != http.StatusConflict {
 			t.Errorf("%v: got status %d, want 409", sentinel, rec.Code)
 		}
@@ -209,7 +209,7 @@ func TestWriteServiceErrorPeriod(t *testing.T) {
 		t.Fatal("PeriodInUseError does not unwrap to ErrPeriodInUse")
 	}
 	rec := httptest.NewRecorder()
-	writeServiceError(rec, err, "fallback")
+	writeServiceError(rec, httptest.NewRequest(http.MethodGet, "/", nil), err, "fallback")
 	var body struct {
 		Error            string `json:"error"`
 		ScheduledClasses int64  `json:"scheduled_classes"`
@@ -226,7 +226,7 @@ func TestWriteServiceErrorPeriod(t *testing.T) {
 		ErrPeriodNotFound: http.StatusNotFound,
 	} {
 		rec := httptest.NewRecorder()
-		writeServiceError(rec, sentinel, "fallback")
+		writeServiceError(rec, httptest.NewRequest(http.MethodGet, "/", nil), sentinel, "fallback")
 		if rec.Code != want {
 			t.Errorf("%v: got status %d, want %d", sentinel, rec.Code, want)
 		}

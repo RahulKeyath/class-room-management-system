@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/db"
 )
@@ -105,21 +106,34 @@ func (s *Service) ListStudents(ctx context.Context, institutionID int32, f ListF
 		count.Search = pgtype.Text{String: *f.Search, Valid: true}
 	}
 
-	total, err := s.q.CountStudents(ctx, count)
-	if err != nil {
-		return nil, fmt.Errorf("failed to count students: %w", err)
-	}
-	rows, err := s.q.ListStudents(ctx, db.ListStudentsParams{
-		InstitutionID: count.InstitutionID,
-		GradeID:       count.GradeID,
-		SectionID:     count.SectionID,
-		Status:        count.Status,
-		Search:        count.Search,
-		PageLimit:     f.Limit,
-		PageOffset:    (f.Page - 1) * f.Limit,
+	// The total and the page are independent reads, fetched side by side
+	var (
+		total int64
+		rows  []db.ListStudentsRow
+	)
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() (err error) {
+		if total, err = s.q.CountStudents(gctx, count); err != nil {
+			return fmt.Errorf("failed to count students: %w", err)
+		}
+		return nil
 	})
-	if err != nil {
-		return nil, fmt.Errorf("failed to list students: %w", err)
+	g.Go(func() (err error) {
+		if rows, err = s.q.ListStudents(gctx, db.ListStudentsParams{
+			InstitutionID: count.InstitutionID,
+			GradeID:       count.GradeID,
+			SectionID:     count.SectionID,
+			Status:        count.Status,
+			Search:        count.Search,
+			PageLimit:     f.Limit,
+			PageOffset:    (f.Page - 1) * f.Limit,
+		}); err != nil {
+			return fmt.Errorf("failed to list students: %w", err)
+		}
+		return nil
+	})
+	if err := g.Wait(); err != nil {
+		return nil, err
 	}
 
 	items := make([]StudentListItem, 0, len(rows))
@@ -131,13 +145,25 @@ func (s *Service) ListStudents(ctx context.Context, institutionID int32, f ListF
 
 // Stats summarizes the institution's students by status and active students by grade.
 func (s *Service) Stats(ctx context.Context, institutionID int32) (*StudentStatsResponse, error) {
-	byStatus, err := s.q.CountStudentsByStatus(ctx, institutionID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to count students by status: %w", err)
-	}
-	byGrade, err := s.q.CountActiveStudentsByGrade(ctx, institutionID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to count students by grade: %w", err)
+	var (
+		byStatus []db.CountStudentsByStatusRow
+		byGrade  []db.CountActiveStudentsByGradeRow
+	)
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() (err error) {
+		if byStatus, err = s.q.CountStudentsByStatus(gctx, institutionID); err != nil {
+			return fmt.Errorf("failed to count students by status: %w", err)
+		}
+		return nil
+	})
+	g.Go(func() (err error) {
+		if byGrade, err = s.q.CountActiveStudentsByGrade(gctx, institutionID); err != nil {
+			return fmt.Errorf("failed to count students by grade: %w", err)
+		}
+		return nil
+	})
+	if err := g.Wait(); err != nil {
+		return nil, err
 	}
 
 	stats := &StudentStatsResponse{ByGrade: make([]GradeCount, 0, len(byGrade))}

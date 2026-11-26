@@ -8,7 +8,7 @@ import {
   Users,
 } from "lucide-react";
 import type { Institution } from "@/lib/institutions";
-import { getBrandName } from "./auth-constants";
+import { PLATFORM_NAME, getBrandName } from "./auth-constants";
 import { InstitutionAvatar } from "./institution-step";
 
 /** Left-column desktop branding. Memoized so form typing never re-renders it. */
@@ -18,7 +18,7 @@ export const LoginShowcase = memo(function LoginShowcase({
   institution?: Institution;
 }) {
   const brandName = getBrandName(institution);
-  const brandShort = institution?.shortName ?? "Northgate";
+  const brandShort = institution?.shortName ?? PLATFORM_NAME;
 
   return (
     <div className="hidden lg:flex lg:w-[40%] xl:w-[38%] relative flex-col justify-between p-10 xl:p-12 bg-sidebar text-sidebar-foreground overflow-hidden border-r border-sidebar-border">

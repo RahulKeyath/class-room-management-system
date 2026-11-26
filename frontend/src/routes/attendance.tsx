@@ -6,7 +6,7 @@ import { AttendanceManager } from "@/modules/attendance/components/attendance-ma
 export const Route = createFileRoute("/attendance")({
   head: () => ({
     meta: [
-      { title: "Attendance — Northgate Academy" },
+      { title: "Attendance — Classroom Suite" },
       {
         name: "description",
         content:

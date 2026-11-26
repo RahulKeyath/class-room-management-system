@@ -11,7 +11,7 @@ const DIRECTORY_ROLES = ["admin", "staff", "teacher"];
 export const Route = createFileRoute("/students")({
   head: () => ({
     meta: [
-      { title: "Students — Northgate Academy" },
+      { title: "Students — Classroom Suite" },
       {
         name: "description",
         content:

@@ -5,7 +5,8 @@ export const AVAILABLE_PERMISSIONS: PermissionDefinition[] = [
   {
     id: "attendance.view",
     name: "View Attendance Records",
-    description: "Inspect daily class attendance rolls, statistics, and trends.",
+    description:
+      "Inspect daily class attendance rolls, statistics, and trends.",
     category: "Attendance",
   },
   {
@@ -31,7 +32,8 @@ export const AVAILABLE_PERMISSIONS: PermissionDefinition[] = [
   {
     id: "academics.courses",
     name: "Course & Curriculum Management",
-    description: "Create course sections, syllabi, and assign teaching faculty.",
+    description:
+      "Create course sections, syllabi, and assign teaching faculty.",
     category: "Academics",
   },
   {
@@ -43,7 +45,8 @@ export const AVAILABLE_PERMISSIONS: PermissionDefinition[] = [
   {
     id: "academics.timetable",
     name: "Timetable & Room Scheduling",
-    description: "Schedule class periods, labs, and allocate classroom facilities.",
+    description:
+      "Schedule class periods, labs, and allocate classroom facilities.",
     category: "Academics",
   },
 
@@ -57,7 +60,8 @@ export const AVAILABLE_PERMISSIONS: PermissionDefinition[] = [
   {
     id: "students.edit",
     name: "Manage Student Profiles",
-    description: "Enroll new students, update contact details, and transfer classes.",
+    description:
+      "Enroll new students, update contact details, and transfer classes.",
     category: "Students",
   },
   {
@@ -83,7 +87,8 @@ export const AVAILABLE_PERMISSIONS: PermissionDefinition[] = [
   {
     id: "system.audit",
     name: "Security Audit Logs",
-    description: "Inspect detailed logs of user actions and sensitive overrides.",
+    description:
+      "Inspect detailed logs of user actions and sensitive overrides.",
     category: "System",
   },
 ];
@@ -119,8 +124,16 @@ export const INITIAL_ROLES: UserRoleItem[] = [
     createdAt: "2025-01-10",
     updatedAt: "2026-10-12",
     sampleUsers: [
-      { name: "Dr. Evelyn Vance", email: "vance.e@northgate.edu", avatar: "EV" },
-      { name: "Dean Robert Sterling", email: "sterling.r@northgate.edu", avatar: "RS" },
+      {
+        name: "Dr. Evelyn Vance",
+        email: "vance.e@northgate.edu",
+        avatar: "EV",
+      },
+      {
+        name: "Dean Robert Sterling",
+        email: "sterling.r@northgate.edu",
+        avatar: "RS",
+      },
     ],
   },
   {
@@ -147,9 +160,17 @@ export const INITIAL_ROLES: UserRoleItem[] = [
     createdAt: "2025-01-10",
     updatedAt: "2026-09-28",
     sampleUsers: [
-      { name: "Mr. Marcus Carter", email: "carter.m@northgate.edu", avatar: "MC" },
+      {
+        name: "Mr. Marcus Carter",
+        email: "carter.m@northgate.edu",
+        avatar: "MC",
+      },
       { name: "Dr. Sarah Lin", email: "lin.s@northgate.edu", avatar: "SL" },
-      { name: "Prof. Alan Turing", email: "turing.a@northgate.edu", avatar: "AT" },
+      {
+        name: "Prof. Alan Turing",
+        email: "turing.a@northgate.edu",
+        avatar: "AT",
+      },
     ],
   },
   {
@@ -195,7 +216,11 @@ export const INITIAL_ROLES: UserRoleItem[] = [
     createdAt: "2025-01-15",
     updatedAt: "2026-08-14",
     sampleUsers: [
-      { name: "Mr. Arthur Wilson", email: "wilson.a@northgate.edu", avatar: "AW" },
+      {
+        name: "Mr. Arthur Wilson",
+        email: "wilson.a@northgate.edu",
+        avatar: "AW",
+      },
       { name: "Elena Gomez", email: "gomez.e@northgate.edu", avatar: "EG" },
     ],
   },
@@ -206,8 +231,8 @@ export const INITIAL_ROLES: UserRoleItem[] = [
     department: "Student Affairs",
     description:
       "Parents and sponsors accessing academic performance, attendance alerts, and institutional announcements.",
-    status: "inactive",
-    isSystem: false,
+    status: "active",
+    isSystem: true,
     userCount: 480,
     color: "amber",
     iconName: "HeartHandshake",
@@ -215,7 +240,11 @@ export const INITIAL_ROLES: UserRoleItem[] = [
     createdAt: "2025-02-01",
     updatedAt: "2026-10-13",
     sampleUsers: [
-      { name: "Mrs. Sunita Sharma", email: "sunita.sharma@example.com", avatar: "SS" },
+      {
+        name: "Mrs. Sunita Sharma",
+        email: "sunita.sharma@example.com",
+        avatar: "SS",
+      },
       { name: "Vikram Reddy", email: "v.reddy@example.com", avatar: "VR" },
     ],
   },
@@ -240,7 +269,11 @@ export const INITIAL_ROLES: UserRoleItem[] = [
     createdAt: "2026-04-12",
     updatedAt: "2026-09-15",
     sampleUsers: [
-      { name: "Dr. Miriam O'Connor", email: "oconnor.m@northgate.edu", avatar: "MO" },
+      {
+        name: "Dr. Miriam O'Connor",
+        email: "oconnor.m@northgate.edu",
+        avatar: "MO",
+      },
     ],
   },
 ];

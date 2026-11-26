@@ -1,20 +1,17 @@
 package staff
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"net/mail"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/RahulKeyath/class-room-management-system/backend/internal/auth"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/httpx"
 )
 
 const (
@@ -32,9 +29,10 @@ var (
 	employmentTypes = []string{"full_time", "part_time", "contract", "visiting"}
 	staffRoles      = []string{roleTeacher, roleStaff}
 	courseStatuses  = []string{"active", "archived"}
-
-	likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 )
+
+// RequireRole restricts a route to the given role slugs.
+var RequireRole = httpx.RequireRole
 
 // Handler exposes HTTP endpoints for the staff and course domain.
 type Handler struct {
@@ -46,176 +44,163 @@ func NewHandler(service *Service) *Handler {
 	return &Handler{service: service}
 }
 
-// RequireRole restricts a route to the given role slugs.
-func RequireRole(slugs ...string) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if slug, _ := auth.RoleSlugFromContext(r.Context()); !slices.Contains(slugs, slug) {
-				writeError(w, http.StatusForbidden, "you do not have access to this resource")
-				return
-			}
-			next.ServeHTTP(w, r)
-		})
-	}
-}
-
 // List handles GET /api/v1/staff?q=&department_id=&status=&employment_type=&page=&limit=
 func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
-	institutionID, ok := institutionIDFrom(w, r)
+	institutionID, ok := httpx.InstitutionIDFrom(w, r)
 	if !ok {
 		return
 	}
 	filter, msg := parseListFilter(r)
 	if msg != "" {
-		writeError(w, http.StatusBadRequest, msg)
+		httpx.WriteError(w, http.StatusBadRequest, msg)
 		return
 	}
 	staff, err := h.service.ListStaff(r.Context(), institutionID, filter)
 	if err != nil {
-		writeServiceError(w, err, "failed to list staff")
+		writeServiceError(w, r, err, "failed to list staff")
 		return
 	}
-	writeJSON(w, http.StatusOK, staff)
+	httpx.WriteJSON(w, http.StatusOK, staff)
 }
 
 // Stats handles GET /api/v1/staff/stats
 func (h *Handler) Stats(w http.ResponseWriter, r *http.Request) {
-	institutionID, ok := institutionIDFrom(w, r)
+	institutionID, ok := httpx.InstitutionIDFrom(w, r)
 	if !ok {
 		return
 	}
 	stats, err := h.service.Stats(r.Context(), institutionID)
 	if err != nil {
-		writeServiceError(w, err, "failed to load staff statistics")
+		writeServiceError(w, r, err, "failed to load staff statistics")
 		return
 	}
-	writeJSON(w, http.StatusOK, stats)
+	httpx.WriteJSON(w, http.StatusOK, stats)
 }
 
 // Get handles GET /api/v1/staff/{id}
 func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
-	institutionID, ok := institutionIDFrom(w, r)
+	institutionID, ok := httpx.InstitutionIDFrom(w, r)
 	if !ok {
 		return
 	}
-	staffID, ok := pathID(w, r, "id", "invalid staff id")
+	staffID, ok := httpx.PathID(w, r, "id", 64, "invalid staff id")
 	if !ok {
 		return
 	}
 	profile, err := h.service.GetProfile(r.Context(), institutionID, staffID)
 	if err != nil {
-		writeServiceError(w, err, "failed to load staff member")
+		writeServiceError(w, r, err, "failed to load staff member")
 		return
 	}
-	writeJSON(w, http.StatusOK, profile)
+	httpx.WriteJSON(w, http.StatusOK, profile)
 }
 
 // Create handles POST /api/v1/staff
 func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
-	institutionID, ok := institutionIDFrom(w, r)
+	institutionID, ok := httpx.InstitutionIDFrom(w, r)
 	if !ok {
 		return
 	}
 	var req CreateStaffRequest
-	if !decodeBody(w, r, &req) {
+	if !httpx.DecodeBody(w, r, maxBodyBytes, &req) {
 		return
 	}
 	joiningDate, msg := normalizeCreate(&req, today())
 	if msg != "" {
-		writeError(w, http.StatusBadRequest, msg)
+		httpx.WriteError(w, http.StatusBadRequest, msg)
 		return
 	}
 	profile, err := h.service.CreateStaff(r.Context(), institutionID, req, joiningDate)
 	if err != nil {
-		writeServiceError(w, err, "failed to onboard staff member")
+		writeServiceError(w, r, err, "failed to onboard staff member")
 		return
 	}
-	writeJSON(w, http.StatusCreated, profile)
+	httpx.WriteJSON(w, http.StatusCreated, profile)
 }
 
 // Update handles PUT /api/v1/staff/{id}
 func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
-	institutionID, ok := institutionIDFrom(w, r)
+	institutionID, ok := httpx.InstitutionIDFrom(w, r)
 	if !ok {
 		return
 	}
-	staffID, ok := pathID(w, r, "id", "invalid staff id")
+	staffID, ok := httpx.PathID(w, r, "id", 64, "invalid staff id")
 	if !ok {
 		return
 	}
 	var req UpdateStaffRequest
-	if !decodeBody(w, r, &req) {
+	if !httpx.DecodeBody(w, r, maxBodyBytes, &req) {
 		return
 	}
 	joiningDate, msg := normalizeStaff(&req, today())
 	if msg != "" {
-		writeError(w, http.StatusBadRequest, msg)
+		httpx.WriteError(w, http.StatusBadRequest, msg)
 		return
 	}
 	profile, err := h.service.UpdateStaff(r.Context(), institutionID, staffID, req, joiningDate)
 	if err != nil {
-		writeServiceError(w, err, "failed to update staff member")
+		writeServiceError(w, r, err, "failed to update staff member")
 		return
 	}
-	writeJSON(w, http.StatusOK, profile)
+	httpx.WriteJSON(w, http.StatusOK, profile)
 }
 
 // ListCourses handles GET /api/v1/staff/{id}/courses
 func (h *Handler) ListCourses(w http.ResponseWriter, r *http.Request) {
-	institutionID, ok := institutionIDFrom(w, r)
+	institutionID, ok := httpx.InstitutionIDFrom(w, r)
 	if !ok {
 		return
 	}
-	staffID, ok := pathID(w, r, "id", "invalid staff id")
+	staffID, ok := httpx.PathID(w, r, "id", 64, "invalid staff id")
 	if !ok {
 		return
 	}
 	courses, err := h.service.ListTeacherCourses(r.Context(), institutionID, staffID)
 	if err != nil {
-		writeServiceError(w, err, "failed to list courses")
+		writeServiceError(w, r, err, "failed to list courses")
 		return
 	}
-	writeJSON(w, http.StatusOK, courses)
+	httpx.WriteJSON(w, http.StatusOK, courses)
 }
 
 // AssignCourse handles POST /api/v1/staff/{id}/courses
 func (h *Handler) AssignCourse(w http.ResponseWriter, r *http.Request) {
-	institutionID, ok := institutionIDFrom(w, r)
+	institutionID, ok := httpx.InstitutionIDFrom(w, r)
 	if !ok {
 		return
 	}
-	staffID, ok := pathID(w, r, "id", "invalid staff id")
+	staffID, ok := httpx.PathID(w, r, "id", 64, "invalid staff id")
 	if !ok {
 		return
 	}
 	var req AssignCourseRequest
-	if !decodeBody(w, r, &req) {
+	if !httpx.DecodeBody(w, r, maxBodyBytes, &req) {
 		return
 	}
 	if msg := normalizeAssignment(&req); msg != "" {
-		writeError(w, http.StatusBadRequest, msg)
+		httpx.WriteError(w, http.StatusBadRequest, msg)
 		return
 	}
 	assignment, err := h.service.AssignCourse(r.Context(), institutionID, staffID, req)
 	if err != nil {
-		writeServiceError(w, err, "failed to assign course")
+		writeServiceError(w, r, err, "failed to assign course")
 		return
 	}
-	writeJSON(w, http.StatusCreated, assignment)
+	httpx.WriteJSON(w, http.StatusCreated, assignment)
 }
 
 // RemoveCourse handles DELETE /api/v1/staff/courses/{assignment_id}
 func (h *Handler) RemoveCourse(w http.ResponseWriter, r *http.Request) {
-	institutionID, ok := institutionIDFrom(w, r)
+	institutionID, ok := httpx.InstitutionIDFrom(w, r)
 	if !ok {
 		return
 	}
-	assignmentID, ok := pathID(w, r, "assignment_id", "invalid assignment id")
+	assignmentID, ok := httpx.PathID(w, r, "assignment_id", 64, "invalid assignment id")
 	if !ok {
 		return
 	}
 	if err := h.service.RemoveCourseAssignment(r.Context(), institutionID, assignmentID); err != nil {
-		writeServiceError(w, err, "failed to remove course assignment")
+		writeServiceError(w, r, err, "failed to remove course assignment")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -223,38 +208,38 @@ func (h *Handler) RemoveCourse(w http.ResponseWriter, r *http.Request) {
 
 // ListCatalog handles GET /api/v1/courses
 func (h *Handler) ListCatalog(w http.ResponseWriter, r *http.Request) {
-	institutionID, ok := institutionIDFrom(w, r)
+	institutionID, ok := httpx.InstitutionIDFrom(w, r)
 	if !ok {
 		return
 	}
 	courses, err := h.service.ListCourses(r.Context(), institutionID)
 	if err != nil {
-		writeServiceError(w, err, "failed to list courses")
+		writeServiceError(w, r, err, "failed to list courses")
 		return
 	}
-	writeJSON(w, http.StatusOK, courses)
+	httpx.WriteJSON(w, http.StatusOK, courses)
 }
 
 // CreateCatalogCourse handles POST /api/v1/courses
 func (h *Handler) CreateCatalogCourse(w http.ResponseWriter, r *http.Request) {
-	institutionID, ok := institutionIDFrom(w, r)
+	institutionID, ok := httpx.InstitutionIDFrom(w, r)
 	if !ok {
 		return
 	}
 	var req CreateCourseRequest
-	if !decodeBody(w, r, &req) {
+	if !httpx.DecodeBody(w, r, maxBodyBytes, &req) {
 		return
 	}
 	if msg := normalizeCourse(&req); msg != "" {
-		writeError(w, http.StatusBadRequest, msg)
+		httpx.WriteError(w, http.StatusBadRequest, msg)
 		return
 	}
 	course, err := h.service.CreateCourse(r.Context(), institutionID, req)
 	if err != nil {
-		writeServiceError(w, err, "failed to create course")
+		writeServiceError(w, r, err, "failed to create course")
 		return
 	}
-	writeJSON(w, http.StatusCreated, course)
+	httpx.WriteJSON(w, http.StatusCreated, course)
 }
 
 // parseListFilter reads the directory filters and pagination from the query string.
@@ -286,7 +271,7 @@ func parseListFilter(r *http.Request) (ListFilter, string) {
 		if len(raw) > 100 {
 			return filter, "search must be at most 100 characters"
 		}
-		search := likeEscaper.Replace(raw)
+		search := httpx.LikeEscaper.Replace(raw)
 		filter.Search = &search
 	}
 	if raw := query.Get("page"); raw != "" {
@@ -346,9 +331,9 @@ func normalizeStaff(req *StaffFields, now time.Time) (joiningDate pgtype.Date, m
 		return joiningDate, "department_id is invalid"
 	case !slices.Contains(employmentTypes, req.EmploymentType):
 		return joiningDate, "employment_type must be one of " + strings.Join(employmentTypes, ", ")
-	case req.Phone != "" && !validPhone(req.Phone):
+	case req.Phone != "" && !httpx.ValidPhone(req.Phone):
 		return joiningDate, "phone must be a valid phone number"
-	case req.EmergencyContact != "" && !validPhone(req.EmergencyContact):
+	case req.EmergencyContact != "" && !httpx.ValidPhone(req.EmergencyContact):
 		return joiningDate, "emergency_contact must be a valid phone number"
 	case len(req.Address) > 500:
 		return joiningDate, "address must be at most 500 characters"
@@ -383,7 +368,7 @@ func normalizeCreate(req *CreateStaffRequest, now time.Time) (pgtype.Date, strin
 	switch {
 	case msg != "":
 		return joiningDate, msg
-	case !validEmail(req.Email):
+	case !httpx.ValidEmail(req.Email):
 		return joiningDate, "a valid email is required"
 	case !slices.Contains(staffRoles, req.Role):
 		return joiningDate, "role must be teacher or staff"
@@ -443,87 +428,25 @@ func normalizeCourse(req *CreateCourseRequest) string {
 	return ""
 }
 
-func validEmail(email string) bool {
-	if email == "" || len(email) > 255 {
-		return false
-	}
-	addr, err := mail.ParseAddress(email)
-	return err == nil && addr.Address == email
-}
-
-// validPhone accepts common phone formatting with between 6 and 15 digits.
-func validPhone(phone string) bool {
-	if len(phone) > 50 {
-		return false
-	}
-	digits := 0
-	for i, c := range phone {
-		switch {
-		case c >= '0' && c <= '9':
-			digits++
-		case c == '+' && i == 0:
-		case c == ' ' || c == '-' || c == '(' || c == ')' || c == '.':
-		default:
-			return false
-		}
-	}
-	return digits >= 6 && digits <= 15
-}
-
 // today is the current calendar date in UTC, matching how dates are stored.
 func today() time.Time {
 	return time.Now().UTC().Truncate(24 * time.Hour)
 }
 
-func institutionIDFrom(w http.ResponseWriter, r *http.Request) (int32, bool) {
-	id, ok := auth.InstitutionIDFromContext(r.Context())
-	if !ok {
-		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
-	}
-	return id, ok
-}
-
-func pathID(w http.ResponseWriter, r *http.Request, param, invalidMsg string) (int64, bool) {
-	id, err := strconv.ParseInt(chi.URLParam(r, param), 10, 64)
-	if err != nil || id <= 0 {
-		writeError(w, http.StatusBadRequest, invalidMsg)
-		return 0, false
-	}
-	return id, true
-}
-
-func decodeBody(w http.ResponseWriter, r *http.Request, dest any) bool {
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes)).Decode(dest); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
-		return false
-	}
-	return true
-}
-
-func writeJSON(w http.ResponseWriter, status int, body any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(body)
-}
-
-func writeError(w http.ResponseWriter, status int, msg string) {
-	http.Error(w, fmt.Sprintf(`{"error":%q}`, msg), status)
-}
-
 // writeServiceError maps domain errors to responses; anything else stays internal.
-func writeServiceError(w http.ResponseWriter, err error, fallback string) {
+func writeServiceError(w http.ResponseWriter, r *http.Request, err error, fallback string) {
 	switch {
 	case errors.Is(err, ErrNotFound):
-		writeError(w, http.StatusNotFound, "staff member not found")
+		httpx.WriteError(w, http.StatusNotFound, "staff member not found")
 	case errors.Is(err, ErrAssignmentNotFound):
-		writeError(w, http.StatusNotFound, err.Error())
+		httpx.WriteError(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, ErrInvalidReference):
-		writeError(w, http.StatusBadRequest, err.Error())
+		httpx.WriteError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, ErrEmployeeIDTaken), errors.Is(err, ErrAlreadyOnboarded), errors.Is(err, ErrEmailInUse),
 		errors.Is(err, ErrCourseCodeTaken), errors.Is(err, ErrAlreadyAssigned), errors.Is(err, ErrSectionClosed),
 		errors.Is(err, ErrCourseArchived), errors.Is(err, ErrStaffInactive):
-		writeError(w, http.StatusConflict, err.Error())
+		httpx.WriteError(w, http.StatusConflict, err.Error())
 	default:
-		writeError(w, http.StatusInternalServerError, fallback)
+		httpx.ServerError(w, r, err, fallback)
 	}
 }

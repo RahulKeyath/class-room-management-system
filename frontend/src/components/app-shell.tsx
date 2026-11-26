@@ -13,8 +13,9 @@ function HeaderBar() {
   const { user, logout } = useAuth();
 
   const handleLogout = () => {
+    const portal = user.institution?.shortName ?? "the";
     logout();
-    toast.info("Signed out of Northgate Portal", {
+    toast.info(`Signed out of ${portal} portal`, {
       description: "You have returned to the login screen.",
     });
   };

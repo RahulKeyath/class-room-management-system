@@ -5,7 +5,14 @@ import {
   useEffect,
   type ReactNode,
 } from "react";
-import { api, clearAuthToken, getAuthToken, setAuthToken, type ApiUser } from "./api";
+import {
+  api,
+  clearAuthToken,
+  getAuthToken,
+  setAuthToken,
+  UNAUTHORIZED_EVENT,
+  type ApiUser,
+} from "./api";
 import type { Role } from "./mock-data";
 import type { AuthUser } from "./auth-types";
 
@@ -70,6 +77,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setIsAuthenticated(false);
   };
 
+  // A request that finds the session expired or revoked signs out everywhere
+  useEffect(() => {
+    const onUnauthorized = () => logout();
+    window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+    return () => window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+  }, []);
+
   useEffect(() => {
     if (!getAuthToken()) {
       setIsInitializing(false);
@@ -127,6 +141,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   );
 }
 
+// The provider and its hook live together; fast refresh reloads the module whole
+// eslint-disable-next-line react-refresh/only-export-components
 export function useAuth() {
   const ctx = useContext(AuthContext);
   if (!ctx) throw new Error("useAuth must be used within AuthProvider");

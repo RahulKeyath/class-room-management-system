@@ -175,7 +175,7 @@ func TestWriteServiceError(t *testing.T) {
 		errors.New("db down"): http.StatusInternalServerError,
 	} {
 		rec := httptest.NewRecorder()
-		writeServiceError(rec, err, "fallback")
+		writeServiceError(rec, httptest.NewRequest(http.MethodGet, "/", nil), err, "fallback")
 		if rec.Code != want {
 			t.Errorf("%v: got status %d, want %d", err, rec.Code, want)
 		}

@@ -11,6 +11,49 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const bumpUserTokenVersion = `-- name: BumpUserTokenVersion :exec
+UPDATE users SET token_version = token_version + 1
+WHERE id = $1
+`
+
+// Invalidates every token issued to the account so far
+func (q *Queries) BumpUserTokenVersion(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, bumpUserTokenVersion, id)
+	return err
+}
+
+const createInstitutionAdmin = `-- name: CreateInstitutionAdmin :one
+INSERT INTO users (
+    institution_id, role_id, email, password_hash, full_name, title, department, status, role
+) VALUES (
+    $1, $2, $3, $4, $5, 'Institution Administrator', 'Administration', 'active', 'admin'
+)
+RETURNING id
+`
+
+type CreateInstitutionAdminParams struct {
+	InstitutionID pgtype.Int4 `json:"institution_id"`
+	RoleID        pgtype.Int4 `json:"role_id"`
+	Email         string      `json:"email"`
+	PasswordHash  string      `json:"password_hash"`
+	FullName      string      `json:"full_name"`
+}
+
+// A registering institution's first administrator. Never an upsert: an email
+// that is already taken fails, rather than handing its account over.
+func (q *Queries) CreateInstitutionAdmin(ctx context.Context, arg CreateInstitutionAdminParams) (int64, error) {
+	row := q.db.QueryRow(ctx, createInstitutionAdmin,
+		arg.InstitutionID,
+		arg.RoleID,
+		arg.Email,
+		arg.PasswordHash,
+		arg.FullName,
+	)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
 const createUser = `-- name: CreateUser :one
 INSERT INTO users (
     institution_id, role_id, email, password_hash, full_name, title, department, status, role
@@ -53,6 +96,7 @@ type CreateUserRow struct {
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 }
 
+// Demo seeding only: an existing account is overwritten
 func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (CreateUserRow, error) {
 	row := q.db.QueryRow(ctx, createUser,
 		arg.InstitutionID,
@@ -81,6 +125,63 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (CreateU
 	return i, err
 }
 
+const getInstitutionBrief = `-- name: GetInstitutionBrief :one
+SELECT id, name, short_name FROM institutions WHERE id = $1
+`
+
+type GetInstitutionBriefRow struct {
+	ID        int32  `json:"id"`
+	Name      string `json:"name"`
+	ShortName string `json:"short_name"`
+}
+
+func (q *Queries) GetInstitutionBrief(ctx context.Context, id int32) (GetInstitutionBriefRow, error) {
+	row := q.db.QueryRow(ctx, getInstitutionBrief, id)
+	var i GetInstitutionBriefRow
+	err := row.Scan(&i.ID, &i.Name, &i.ShortName)
+	return i, err
+}
+
+const getLoginUserByEmail = `-- name: GetLoginUserByEmail :one
+SELECT id, institution_id, role_id, role, email, password_hash, full_name, title, department, status, token_version
+FROM auth_lookup_user_by_email($1::TEXT)
+`
+
+type GetLoginUserByEmailRow struct {
+	ID            int64       `json:"id"`
+	InstitutionID pgtype.Int4 `json:"institution_id"`
+	RoleID        pgtype.Int4 `json:"role_id"`
+	Role          string      `json:"role"`
+	Email         string      `json:"email"`
+	PasswordHash  string      `json:"password_hash"`
+	FullName      string      `json:"full_name"`
+	Title         string      `json:"title"`
+	Department    string      `json:"department"`
+	Status        string      `json:"status"`
+	TokenVersion  int32       `json:"token_version"`
+}
+
+// Signing in happens before the account's institution is known, so it goes
+// through auth_lookup_user_by_email, the one lookup allowed past row-level security
+func (q *Queries) GetLoginUserByEmail(ctx context.Context, email string) (GetLoginUserByEmailRow, error) {
+	row := q.db.QueryRow(ctx, getLoginUserByEmail, email)
+	var i GetLoginUserByEmailRow
+	err := row.Scan(
+		&i.ID,
+		&i.InstitutionID,
+		&i.RoleID,
+		&i.Role,
+		&i.Email,
+		&i.PasswordHash,
+		&i.FullName,
+		&i.Title,
+		&i.Department,
+		&i.Status,
+		&i.TokenVersion,
+	)
+	return i, err
+}
+
 const getRoleIDByInstitutionAndSlug = `-- name: GetRoleIDByInstitutionAndSlug :one
 SELECT id FROM roles WHERE institution_id = $1 AND slug = $2
 `
@@ -98,7 +199,7 @@ func (q *Queries) GetRoleIDByInstitutionAndSlug(ctx context.Context, arg GetRole
 }
 
 const getUserByEmail = `-- name: GetUserByEmail :one
-SELECT id, institution_id, role_id, role, email, password_hash, full_name, title, department, status, created_at
+SELECT id, institution_id, role_id, role, email, password_hash, full_name, title, department, status, token_version, created_at
 FROM users
 WHERE email = $1 LIMIT 1
 `
@@ -114,6 +215,7 @@ type GetUserByEmailRow struct {
 	Title         string             `json:"title"`
 	Department    string             `json:"department"`
 	Status        string             `json:"status"`
+	TokenVersion  int32              `json:"token_version"`
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 }
 
@@ -131,13 +233,14 @@ func (q *Queries) GetUserByEmail(ctx context.Context, email string) (GetUserByEm
 		&i.Title,
 		&i.Department,
 		&i.Status,
+		&i.TokenVersion,
 		&i.CreatedAt,
 	)
 	return i, err
 }
 
 const getUserByID = `-- name: GetUserByID :one
-SELECT id, institution_id, role_id, role, email, password_hash, full_name, title, department, status, created_at
+SELECT id, institution_id, role_id, role, email, password_hash, full_name, title, department, status, token_version, created_at
 FROM users
 WHERE id = $1 LIMIT 1
 `
@@ -153,6 +256,7 @@ type GetUserByIDRow struct {
 	Title         string             `json:"title"`
 	Department    string             `json:"department"`
 	Status        string             `json:"status"`
+	TokenVersion  int32              `json:"token_version"`
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 }
 
@@ -170,29 +274,59 @@ func (q *Queries) GetUserByID(ctx context.Context, id int64) (GetUserByIDRow, er
 		&i.Title,
 		&i.Department,
 		&i.Status,
+		&i.TokenVersion,
 		&i.CreatedAt,
 	)
 	return i, err
 }
 
-const listInstitutionDomains = `-- name: ListInstitutionDomains :many
-SELECT id, domain FROM institutions ORDER BY id ASC
+const getUserSession = `-- name: GetUserSession :one
+SELECT institution_id, role, status, token_version
+FROM users
+WHERE id = $1
 `
 
-type ListInstitutionDomainsRow struct {
+type GetUserSessionRow struct {
+	InstitutionID pgtype.Int4 `json:"institution_id"`
+	Role          string      `json:"role"`
+	Status        string      `json:"status"`
+	TokenVersion  int32       `json:"token_version"`
+}
+
+// What every authenticated request is checked against
+func (q *Queries) GetUserSession(ctx context.Context, id int64) (GetUserSessionRow, error) {
+	row := q.db.QueryRow(ctx, getUserSession, id)
+	var i GetUserSessionRow
+	err := row.Scan(
+		&i.InstitutionID,
+		&i.Role,
+		&i.Status,
+		&i.TokenVersion,
+	)
+	return i, err
+}
+
+const listDemoInstitutionDomains = `-- name: ListDemoInstitutionDomains :many
+SELECT id, domain FROM institutions
+WHERE domain = ANY($1::TEXT[])
+ORDER BY id ASC
+`
+
+type ListDemoInstitutionDomainsRow struct {
 	ID     int32  `json:"id"`
 	Domain string `json:"domain"`
 }
 
-func (q *Queries) ListInstitutionDomains(ctx context.Context) ([]ListInstitutionDomainsRow, error) {
-	rows, err := q.db.Query(ctx, listInstitutionDomains)
+// Demo accounts are only ever seeded on the demo institutions' domains
+func (q *Queries) ListDemoInstitutionDomains(ctx context.Context, domains []string) ([]ListDemoInstitutionDomainsRow, error) {
+	rows, err := q.db.Query(ctx, listDemoInstitutionDomains, domains)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListInstitutionDomainsRow
+	var items []ListDemoInstitutionDomainsRow
 	for rows.Next() {
-		var i ListInstitutionDomainsRow
+		var i ListDemoInstitutionDomainsRow
 		if err := rows.Scan(&i.ID, &i.Domain); err != nil {
 			return nil, err
 		}

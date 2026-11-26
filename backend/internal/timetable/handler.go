@@ -1,19 +1,17 @@
 package timetable
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/auth"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/httpx"
 )
 
 // nowFunc is the clock days are placed against; tests replace it.
@@ -25,6 +23,9 @@ const (
 	maxSortOrder    = 1000
 )
 
+// RequireRole restricts a route to the given role slugs.
+var RequireRole = httpx.RequireRole
+
 // Handler exposes HTTP endpoints for the timetable domain.
 type Handler struct {
 	service *Service
@@ -35,59 +36,46 @@ func NewHandler(service *Service) *Handler {
 	return &Handler{service: service}
 }
 
-// RequireRole restricts a route to the given role slugs.
-func RequireRole(slugs ...string) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if slug, _ := auth.RoleSlugFromContext(r.Context()); !slices.Contains(slugs, slug) {
-				writeError(w, http.StatusForbidden, "you do not have access to this resource")
-				return
-			}
-			next.ServeHTTP(w, r)
-		})
-	}
-}
-
 // ListPeriods handles GET /api/v1/timetable/periods
 func (h *Handler) ListPeriods(w http.ResponseWriter, r *http.Request) {
-	institutionID, ok := institutionIDFrom(w, r)
+	institutionID, ok := httpx.InstitutionIDFrom(w, r)
 	if !ok {
 		return
 	}
 	periods, err := h.service.ListBellSchedule(r.Context(), institutionID)
 	if err != nil {
-		writeServiceError(w, err, "failed to list periods")
+		writeServiceError(w, r, err, "failed to list periods")
 		return
 	}
-	writeJSON(w, http.StatusOK, periods)
+	httpx.WriteJSON(w, http.StatusOK, periods)
 }
 
 // CreatePeriod handles POST /api/v1/timetable/periods
 func (h *Handler) CreatePeriod(w http.ResponseWriter, r *http.Request) {
-	institutionID, ok := institutionIDFrom(w, r)
+	institutionID, ok := httpx.InstitutionIDFrom(w, r)
 	if !ok {
 		return
 	}
 	var req CreatePeriodRequest
-	if !decodeBody(w, r, &req) {
+	if !httpx.DecodeBody(w, r, maxBodyBytes, &req) {
 		return
 	}
 	start, end, msg := normalizePeriod(&req)
 	if msg != "" {
-		writeError(w, http.StatusBadRequest, msg)
+		httpx.WriteError(w, http.StatusBadRequest, msg)
 		return
 	}
 	period, err := h.service.CreatePeriod(r.Context(), institutionID, req, start, end)
 	if err != nil {
-		writeServiceError(w, err, "failed to create period")
+		writeServiceError(w, r, err, "failed to create period")
 		return
 	}
-	writeJSON(w, http.StatusCreated, period)
+	httpx.WriteJSON(w, http.StatusCreated, period)
 }
 
 // UpdatePeriod handles PUT /api/v1/timetable/periods/{id}
 func (h *Handler) UpdatePeriod(w http.ResponseWriter, r *http.Request) {
-	institutionID, ok := institutionIDFrom(w, r)
+	institutionID, ok := httpx.InstitutionIDFrom(w, r)
 	if !ok {
 		return
 	}
@@ -96,25 +84,25 @@ func (h *Handler) UpdatePeriod(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req CreatePeriodRequest
-	if !decodeBody(w, r, &req) {
+	if !httpx.DecodeBody(w, r, maxBodyBytes, &req) {
 		return
 	}
 	start, end, msg := normalizePeriod(&req)
 	if msg != "" {
-		writeError(w, http.StatusBadRequest, msg)
+		httpx.WriteError(w, http.StatusBadRequest, msg)
 		return
 	}
 	period, err := h.service.UpdatePeriod(r.Context(), institutionID, periodID, req, start, end)
 	if err != nil {
-		writeServiceError(w, err, "failed to update period")
+		writeServiceError(w, r, err, "failed to update period")
 		return
 	}
-	writeJSON(w, http.StatusOK, period)
+	httpx.WriteJSON(w, http.StatusOK, period)
 }
 
 // DeletePeriod handles DELETE /api/v1/timetable/periods/{id}?force=true
 func (h *Handler) DeletePeriod(w http.ResponseWriter, r *http.Request) {
-	institutionID, ok := institutionIDFrom(w, r)
+	institutionID, ok := httpx.InstitutionIDFrom(w, r)
 	if !ok {
 		return
 	}
@@ -126,12 +114,12 @@ func (h *Handler) DeletePeriod(w http.ResponseWriter, r *http.Request) {
 	if raw := r.URL.Query().Get("force"); raw != "" {
 		var err error
 		if force, err = strconv.ParseBool(raw); err != nil {
-			writeError(w, http.StatusBadRequest, "invalid force parameter")
+			httpx.WriteError(w, http.StatusBadRequest, "invalid force parameter")
 			return
 		}
 	}
 	if err := h.service.DeletePeriod(r.Context(), institutionID, periodID, force); err != nil {
-		writeServiceError(w, err, "failed to delete period")
+		writeServiceError(w, r, err, "failed to delete period")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -139,218 +127,218 @@ func (h *Handler) DeletePeriod(w http.ResponseWriter, r *http.Request) {
 
 // DayTimetable handles GET /api/v1/timetable/day?date=&section_id=&teacher_id=
 func (h *Handler) DayTimetable(w http.ResponseWriter, r *http.Request) {
-	institutionID, ok := institutionIDFrom(w, r)
+	institutionID, ok := httpx.InstitutionIDFrom(w, r)
 	if !ok {
 		return
 	}
 	now := nowFunc()
-	date, ok := queryDate(w, r, now)
+	date, ok := httpx.QueryDate(w, r, now)
 	if !ok {
 		return
 	}
-	sectionID, ok := queryID(w, r, "section_id")
+	sectionID, ok := httpx.QueryID(w, r, "section_id")
 	if !ok {
 		return
 	}
-	teacherID, ok := queryID(w, r, "teacher_id")
+	teacherID, ok := httpx.QueryID(w, r, "teacher_id")
 	if !ok {
 		return
 	}
 	if (sectionID == nil) == (teacherID == nil) {
-		writeError(w, http.StatusBadRequest, "exactly one of section_id and teacher_id is required")
+		httpx.WriteError(w, http.StatusBadRequest, "exactly one of section_id and teacher_id is required")
 		return
 	}
 	day, err := h.service.DayTimetable(r.Context(), institutionID, date, sectionID, teacherID, now)
 	if err != nil {
-		writeServiceError(w, err, "failed to load day timetable")
+		writeServiceError(w, r, err, "failed to load day timetable")
 		return
 	}
-	writeJSON(w, http.StatusOK, day)
+	httpx.WriteJSON(w, http.StatusOK, day)
 }
 
 // MyDayTimetable handles GET /api/v1/timetable/my/day?date=&student_id=
 func (h *Handler) MyDayTimetable(w http.ResponseWriter, r *http.Request) {
-	institutionID, ok := institutionIDFrom(w, r)
+	institutionID, ok := httpx.InstitutionIDFrom(w, r)
 	if !ok {
 		return
 	}
 	userID, ok := auth.UserIDFromContext(r.Context())
 	if !ok {
-		writeError(w, http.StatusUnauthorized, "unauthorized")
+		httpx.WriteError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 	role, _ := auth.RoleSlugFromContext(r.Context())
 	now := nowFunc()
-	date, ok := queryDate(w, r, now)
+	date, ok := httpx.QueryDate(w, r, now)
 	if !ok {
 		return
 	}
-	studentID, ok := queryID(w, r, "student_id")
+	studentID, ok := httpx.QueryID(w, r, "student_id")
 	if !ok {
 		return
 	}
 	day, err := h.service.MyDayTimetable(r.Context(), institutionID, userID, role, date, studentID, now)
 	if err != nil {
-		writeServiceError(w, err, "failed to load your day")
+		writeServiceError(w, r, err, "failed to load your day")
 		return
 	}
-	writeJSON(w, http.StatusOK, day)
+	httpx.WriteJSON(w, http.StatusOK, day)
 }
 
 // SectionTimetable handles GET /api/v1/timetable/section/{section_id}?term_id=
 func (h *Handler) SectionTimetable(w http.ResponseWriter, r *http.Request) {
-	institutionID, ok := institutionIDFrom(w, r)
+	institutionID, ok := httpx.InstitutionIDFrom(w, r)
 	if !ok {
 		return
 	}
-	sectionID, ok := pathID(w, r, "section_id", "invalid section id")
+	sectionID, ok := httpx.PathID(w, r, "section_id", 64, "invalid section id")
 	if !ok {
 		return
 	}
-	termID, ok := queryTermID(w, r)
+	termID, ok := httpx.QueryID32(w, r, "term_id")
 	if !ok {
 		return
 	}
 	grid, err := h.service.SectionTimetable(r.Context(), institutionID, sectionID, termID)
 	if err != nil {
-		writeServiceError(w, err, "failed to load section timetable")
+		writeServiceError(w, r, err, "failed to load section timetable")
 		return
 	}
-	writeJSON(w, http.StatusOK, grid)
+	httpx.WriteJSON(w, http.StatusOK, grid)
 }
 
 // TeacherTimetable handles GET /api/v1/timetable/teacher/{teacher_id}?term_id=
 func (h *Handler) TeacherTimetable(w http.ResponseWriter, r *http.Request) {
-	institutionID, ok := institutionIDFrom(w, r)
+	institutionID, ok := httpx.InstitutionIDFrom(w, r)
 	if !ok {
 		return
 	}
-	teacherID, ok := pathID(w, r, "teacher_id", "invalid teacher id")
+	teacherID, ok := httpx.PathID(w, r, "teacher_id", 64, "invalid teacher id")
 	if !ok {
 		return
 	}
-	termID, ok := queryTermID(w, r)
+	termID, ok := httpx.QueryID32(w, r, "term_id")
 	if !ok {
 		return
 	}
 	grid, err := h.service.TeacherTimetable(r.Context(), institutionID, teacherID, termID)
 	if err != nil {
-		writeServiceError(w, err, "failed to load teacher timetable")
+		writeServiceError(w, r, err, "failed to load teacher timetable")
 		return
 	}
-	writeJSON(w, http.StatusOK, grid)
+	httpx.WriteJSON(w, http.StatusOK, grid)
 }
 
 // MyTimetable handles GET /api/v1/timetable/my?term_id=&student_id=
 func (h *Handler) MyTimetable(w http.ResponseWriter, r *http.Request) {
-	institutionID, ok := institutionIDFrom(w, r)
+	institutionID, ok := httpx.InstitutionIDFrom(w, r)
 	if !ok {
 		return
 	}
 	userID, ok := auth.UserIDFromContext(r.Context())
 	if !ok {
-		writeError(w, http.StatusUnauthorized, "unauthorized")
+		httpx.WriteError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 	role, _ := auth.RoleSlugFromContext(r.Context())
-	termID, ok := queryTermID(w, r)
+	termID, ok := httpx.QueryID32(w, r, "term_id")
 	if !ok {
 		return
 	}
-	studentID, ok := queryID(w, r, "student_id")
+	studentID, ok := httpx.QueryID(w, r, "student_id")
 	if !ok {
 		return
 	}
 	grid, err := h.service.MyTimetable(r.Context(), institutionID, userID, role, termID, studentID)
 	if err != nil {
-		writeServiceError(w, err, "failed to load your timetable")
+		writeServiceError(w, r, err, "failed to load your timetable")
 		return
 	}
-	writeJSON(w, http.StatusOK, grid)
+	httpx.WriteJSON(w, http.StatusOK, grid)
 }
 
 // CheckConflict handles POST /api/v1/timetable/check-conflict
 func (h *Handler) CheckConflict(w http.ResponseWriter, r *http.Request) {
-	institutionID, ok := institutionIDFrom(w, r)
+	institutionID, ok := httpx.InstitutionIDFrom(w, r)
 	if !ok {
 		return
 	}
 	var req CheckConflictRequest
-	if !decodeBody(w, r, &req) {
+	if !httpx.DecodeBody(w, r, maxBodyBytes, &req) {
 		return
 	}
 	if msg := normalizeConflictCheck(&req); msg != "" {
-		writeError(w, http.StatusBadRequest, msg)
+		httpx.WriteError(w, http.StatusBadRequest, msg)
 		return
 	}
 	result, err := h.service.CheckConflict(r.Context(), institutionID, req)
 	if err != nil {
-		writeServiceError(w, err, "failed to check conflicts")
+		writeServiceError(w, r, err, "failed to check conflicts")
 		return
 	}
-	writeJSON(w, http.StatusOK, result)
+	httpx.WriteJSON(w, http.StatusOK, result)
 }
 
 // CreateSlot handles POST /api/v1/timetable/slots
 func (h *Handler) CreateSlot(w http.ResponseWriter, r *http.Request) {
-	institutionID, ok := institutionIDFrom(w, r)
+	institutionID, ok := httpx.InstitutionIDFrom(w, r)
 	if !ok {
 		return
 	}
 	var req CreateSlotRequest
-	if !decodeBody(w, r, &req) {
+	if !httpx.DecodeBody(w, r, maxBodyBytes, &req) {
 		return
 	}
 	if msg := normalizeSlot(&req); msg != "" {
-		writeError(w, http.StatusBadRequest, msg)
+		httpx.WriteError(w, http.StatusBadRequest, msg)
 		return
 	}
 	slot, err := h.service.CreateSlot(r.Context(), institutionID, req)
 	if err != nil {
-		writeServiceError(w, err, "failed to schedule class")
+		writeServiceError(w, r, err, "failed to schedule class")
 		return
 	}
-	writeJSON(w, http.StatusCreated, slot)
+	httpx.WriteJSON(w, http.StatusCreated, slot)
 }
 
 // UpdateSlot handles PUT /api/v1/timetable/slots/{id}
 func (h *Handler) UpdateSlot(w http.ResponseWriter, r *http.Request) {
-	institutionID, ok := institutionIDFrom(w, r)
+	institutionID, ok := httpx.InstitutionIDFrom(w, r)
 	if !ok {
 		return
 	}
-	slotID, ok := pathID(w, r, "id", "invalid slot id")
+	slotID, ok := httpx.PathID(w, r, "id", 64, "invalid slot id")
 	if !ok {
 		return
 	}
 	var req CreateSlotRequest
-	if !decodeBody(w, r, &req) {
+	if !httpx.DecodeBody(w, r, maxBodyBytes, &req) {
 		return
 	}
 	if msg := normalizeSlot(&req); msg != "" {
-		writeError(w, http.StatusBadRequest, msg)
+		httpx.WriteError(w, http.StatusBadRequest, msg)
 		return
 	}
 	slot, err := h.service.UpdateSlot(r.Context(), institutionID, slotID, req)
 	if err != nil {
-		writeServiceError(w, err, "failed to reschedule class")
+		writeServiceError(w, r, err, "failed to reschedule class")
 		return
 	}
-	writeJSON(w, http.StatusOK, slot)
+	httpx.WriteJSON(w, http.StatusOK, slot)
 }
 
 // DeleteSlot handles DELETE /api/v1/timetable/slots/{id}
 func (h *Handler) DeleteSlot(w http.ResponseWriter, r *http.Request) {
-	institutionID, ok := institutionIDFrom(w, r)
+	institutionID, ok := httpx.InstitutionIDFrom(w, r)
 	if !ok {
 		return
 	}
-	slotID, ok := pathID(w, r, "id", "invalid slot id")
+	slotID, ok := httpx.PathID(w, r, "id", 64, "invalid slot id")
 	if !ok {
 		return
 	}
 	if err := h.service.DeleteSlot(r.Context(), institutionID, slotID); err != nil {
-		writeServiceError(w, err, "failed to delete slot")
+		writeServiceError(w, r, err, "failed to delete slot")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -432,119 +420,36 @@ func normalizeConflictCheck(req *CheckConflictRequest) string {
 	return ""
 }
 
-// queryTermID reads the optional term_id parameter.
-func queryTermID(w http.ResponseWriter, r *http.Request) (*int32, bool) {
-	raw := r.URL.Query().Get("term_id")
-	if raw == "" {
-		return nil, true
-	}
-	id, err := strconv.ParseInt(raw, 10, 32)
-	if err != nil || id <= 0 {
-		writeError(w, http.StatusBadRequest, "invalid term_id parameter")
-		return nil, false
-	}
-	termID := int32(id)
-	return &termID, true
-}
-
-// queryID reads an optional positive id parameter.
-func queryID(w http.ResponseWriter, r *http.Request, param string) (*int64, bool) {
-	raw := r.URL.Query().Get(param)
-	if raw == "" {
-		return nil, true
-	}
-	id, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || id <= 0 {
-		writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid %s parameter", param))
-		return nil, false
-	}
-	return &id, true
-}
-
-// queryDate reads the optional date parameter as a calendar day, defaulting
-// to the day it is now.
-func queryDate(w http.ResponseWriter, r *http.Request, now time.Time) (time.Time, bool) {
-	raw := r.URL.Query().Get("date")
-	if raw == "" {
-		raw = now.Format(dateLayout)
-	}
-	date, err := time.Parse(dateLayout, raw)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "date must be YYYY-MM-DD")
-		return time.Time{}, false
-	}
-	return date, true
-}
-
-func institutionIDFrom(w http.ResponseWriter, r *http.Request) (int32, bool) {
-	id, ok := auth.InstitutionIDFromContext(r.Context())
-	if !ok {
-		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
-	}
-	return id, ok
-}
-
-func pathID(w http.ResponseWriter, r *http.Request, param, invalidMsg string) (int64, bool) {
-	id, err := strconv.ParseInt(chi.URLParam(r, param), 10, 64)
-	if err != nil || id <= 0 {
-		writeError(w, http.StatusBadRequest, invalidMsg)
-		return 0, false
-	}
-	return id, true
-}
-
 func pathID32(w http.ResponseWriter, r *http.Request, param, invalidMsg string) (int32, bool) {
-	id, err := strconv.ParseInt(chi.URLParam(r, param), 10, 32)
-	if err != nil || id <= 0 {
-		writeError(w, http.StatusBadRequest, invalidMsg)
-		return 0, false
-	}
-	return int32(id), true
-}
-
-func decodeBody(w http.ResponseWriter, r *http.Request, dest any) bool {
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes)).Decode(dest); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
-		return false
-	}
-	return true
-}
-
-func writeJSON(w http.ResponseWriter, status int, body any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(body)
-}
-
-func writeError(w http.ResponseWriter, status int, msg string) {
-	http.Error(w, fmt.Sprintf(`{"error":%q}`, msg), status)
+	id, ok := httpx.PathID(w, r, param, 32, invalidMsg)
+	return int32(id), ok
 }
 
 // writeServiceError maps domain errors to responses; anything else stays internal.
 // Double bookings found up front carry the slots they collide with, and
 // refused period changes the number of classes in the way.
-func writeServiceError(w http.ResponseWriter, err error, fallback string) {
+func writeServiceError(w http.ResponseWriter, r *http.Request, err error, fallback string) {
 	var conflict *ConflictError
 	if errors.As(err, &conflict) {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": conflict.Error(), "conflicts": conflict.Conflicts})
+		httpx.WriteJSON(w, http.StatusConflict, map[string]any{"error": conflict.Error(), "conflicts": conflict.Conflicts})
 		return
 	}
 	var inUse *PeriodInUseError
 	if errors.As(err, &inUse) {
-		writeJSON(w, http.StatusConflict, map[string]any{"error": inUse.Error(), "scheduled_classes": inUse.ScheduledClasses})
+		httpx.WriteJSON(w, http.StatusConflict, map[string]any{"error": inUse.Error(), "scheduled_classes": inUse.ScheduledClasses})
 		return
 	}
 	switch {
 	case errors.Is(err, ErrSlotNotFound), errors.Is(err, ErrPeriodNotFound), errors.Is(err, ErrSectionNotFound), errors.Is(err, ErrTeacherNotFound),
 		errors.Is(err, ErrTermNotFound), errors.Is(err, ErrNoTimetable):
-		writeError(w, http.StatusNotFound, err.Error())
+		httpx.WriteError(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, ErrInvalidReference), errors.Is(err, ErrBreakPeriod):
-		writeError(w, http.StatusBadRequest, err.Error())
+		httpx.WriteError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, ErrSectionBusy), errors.Is(err, ErrTeacherBusy), errors.Is(err, ErrRoomBusy),
 		errors.Is(err, ErrSectionClosed), errors.Is(err, ErrCourseArchived),
 		errors.Is(err, ErrPeriodNumberTaken), errors.Is(err, ErrPeriodOverlap):
-		writeError(w, http.StatusConflict, err.Error())
+		httpx.WriteError(w, http.StatusConflict, err.Error())
 	default:
-		writeError(w, http.StatusInternalServerError, fallback)
+		httpx.ServerError(w, r, err, fallback)
 	}
 }

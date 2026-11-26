@@ -21,4 +21,13 @@ type UserResponse struct {
 	Title         string `json:"title"`
 	Department    string `json:"department"`
 	InstitutionID int32  `json:"institution_id"`
+	// Institution names the account's institution, for the portal's branding
+	Institution *InstitutionBrief `json:"institution,omitempty"`
+}
+
+// InstitutionBrief is the part of an institution the portal brands itself with.
+type InstitutionBrief struct {
+	ID        int32  `json:"id"`
+	Name      string `json:"name"`
+	ShortName string `json:"shortName"`
 }

@@ -4,7 +4,7 @@ import { RolesManager } from "@/modules/roles/components/roles-manager";
 export const Route = createFileRoute("/roles")({
   head: () => ({
     meta: [
-      { title: "Roles & Access Control — Northgate Academy" },
+      { title: "Roles & Access Control — Classroom Suite" },
       {
         name: "description",
         content:

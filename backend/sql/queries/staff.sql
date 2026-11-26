@@ -140,7 +140,7 @@ WHERE id = $1;
 
 -- name: GetDepartmentByID :one
 SELECT id, name FROM departments
-WHERE id = $1;
+WHERE id = $1 AND institution_id = $2;
 
 -- name: ListTeacherHomerooms :many
 SELECT
@@ -225,7 +225,7 @@ ORDER BY i.id;
 
 -- name: GetDepartmentIDByName :one
 SELECT id FROM departments
-WHERE name = $1;
+WHERE institution_id = $1 AND name = $2;
 
 -- name: SeedDemoStaffProfiles :exec
 INSERT INTO staff_profiles (
@@ -240,7 +240,7 @@ SELECT
 FROM institutions i
 JOIN users u ON u.email = sqlc.arg(local_part)::TEXT || '@' || i.domain
     AND u.institution_id = i.id AND u.role = sqlc.arg(role)::TEXT
-LEFT JOIN departments d ON d.name = sqlc.arg(department_name)::TEXT
+LEFT JOIN departments d ON d.institution_id = i.id AND d.name = sqlc.arg(department_name)::TEXT
 ON CONFLICT DO NOTHING;
 
 -- Only teachers without any assignment are seeded, so removed demo assignments stay removed

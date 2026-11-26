@@ -11,7 +11,9 @@ import (
 )
 
 type Querier interface {
-	AddRolePermission(ctx context.Context, arg AddRolePermissionParams) error
+	AddRolePermissions(ctx context.Context, arg AddRolePermissionsParams) error
+	// Invalidates every token issued to the account so far
+	BumpUserTokenVersion(ctx context.Context, id int64) error
 	// The unique index on the current term is checked row by row, so the old term must
 	// be cleared in its own statement before the new one is set.
 	ClearCurrentAcademicTerm(ctx context.Context, institutionID int32) error
@@ -19,11 +21,15 @@ type Querier interface {
 	// must be cleared in its own statement before the new one is linked.
 	ClearPrimaryGuardian(ctx context.Context, arg ClearPrimaryGuardianParams) error
 	CountActiveStudentsByGrade(ctx context.Context, institutionID int32) ([]CountActiveStudentsByGradeRow, error)
+	// How many active students the institution (or a grade) has.
+	CountCohortStudents(ctx context.Context, arg CountCohortStudentsParams) (int64, error)
 	CountEnrolmentsForSection(ctx context.Context, classID int64) (int64, error)
 	// Periods that share any time with the given range; touching ends do not overlap
 	CountOverlappingPeriods(ctx context.Context, arg CountOverlappingPeriodsParams) (int64, error)
 	// Same as CountOverlappingPeriods, leaving out the period being edited
 	CountOverlappingPeriodsExcluding(ctx context.Context, arg CountOverlappingPeriodsExcludingParams) (int64, error)
+	// How many students have a result (marks or an absence) recorded
+	CountRecordedResults(ctx context.Context, arg CountRecordedResultsParams) (int64, error)
 	CountSectionsForGrade(ctx context.Context, arg CountSectionsForGradeParams) (int64, error)
 	// Slots of every term, since a period is shared by all of them
 	CountSlotsByPeriodID(ctx context.Context, arg CountSlotsByPeriodIDParams) (int64, error)
@@ -32,12 +38,19 @@ type Querier interface {
 	CountStaffProfiles(ctx context.Context, arg CountStaffProfilesParams) (int64, error)
 	CountStudents(ctx context.Context, arg CountStudentsParams) (int64, error)
 	CountStudentsByStatus(ctx context.Context, institutionID int32) ([]CountStudentsByStatusRow, error)
+	// How many of the students an assessment is for (its whole roster, whoever
+	// asks) have no result recorded yet, by section
+	CountUnrecordedResultsBySection(ctx context.Context, arg CountUnrecordedResultsBySectionParams) ([]CountUnrecordedResultsBySectionRow, error)
 	CreateAcademicTerm(ctx context.Context, arg CreateAcademicTermParams) (CreateAcademicTermRow, error)
+	CreateAssessment(ctx context.Context, arg CreateAssessmentParams) (int64, error)
 	CreateCourse(ctx context.Context, arg CreateCourseParams) (Course, error)
 	CreateCourseAssignment(ctx context.Context, arg CreateCourseAssignmentParams) (CourseAssignment, error)
-	CreateDepartment(ctx context.Context, name string) (CreateDepartmentRow, error)
+	CreateDepartment(ctx context.Context, arg CreateDepartmentParams) (CreateDepartmentRow, error)
 	CreateGrade(ctx context.Context, arg CreateGradeParams) (Grade, error)
 	CreateGuardianProfile(ctx context.Context, arg CreateGuardianProfileParams) (Guardian, error)
+	// A registering institution's first administrator. Never an upsert: an email
+	// that is already taken fails, rather than handing its account over.
+	CreateInstitutionAdmin(ctx context.Context, arg CreateInstitutionAdminParams) (int64, error)
 	// Accounts made at enrolment have no password, so they cannot sign in until one is set
 	CreateMemberAccount(ctx context.Context, arg CreateMemberAccountParams) (CreateMemberAccountRow, error)
 	CreateRole(ctx context.Context, arg CreateRoleParams) (Role, error)
@@ -46,21 +59,34 @@ type Querier interface {
 	CreateStudentProfile(ctx context.Context, arg CreateStudentProfileParams) (Student, error)
 	CreateTimetablePeriod(ctx context.Context, arg CreateTimetablePeriodParams) (TimetablePeriod, error)
 	CreateTimetableSlot(ctx context.Context, arg CreateTimetableSlotParams) (TimetableSlot, error)
+	// Demo seeding only: an existing account is overwritten
 	CreateUser(ctx context.Context, arg CreateUserParams) (CreateUserRow, error)
+	// Its results go with it through ON DELETE CASCADE
+	DeleteAssessment(ctx context.Context, arg DeleteAssessmentParams) (int64, error)
+	// Clearing a result removes it, rather than leaving an empty row behind
+	DeleteAssessmentResult(ctx context.Context, arg DeleteAssessmentResultParams) error
+	DeleteAssessmentResults(ctx context.Context, arg DeleteAssessmentResultsParams) error
 	DeleteCourseAssignment(ctx context.Context, arg DeleteCourseAssignmentParams) (int64, error)
-	DeleteDepartment(ctx context.Context, name string) error
+	DeleteDepartment(ctx context.Context, arg DeleteDepartmentParams) (int64, error)
 	// Sections and their enrolments go with the grade through ON DELETE CASCADE
 	DeleteGrade(ctx context.Context, arg DeleteGradeParams) (int64, error)
-	DeleteRole(ctx context.Context, id int32) error
+	// System roles are never deleted
+	DeleteRole(ctx context.Context, arg DeleteRoleParams) (int64, error)
 	DeleteRolePermissions(ctx context.Context, roleID int32) error
 	DeleteSection(ctx context.Context, arg DeleteSectionParams) (int64, error)
 	// The period's slots go with it through ON DELETE CASCADE
 	DeleteTimetablePeriod(ctx context.Context, arg DeleteTimetablePeriodParams) (int64, error)
 	DeleteTimetableSlot(ctx context.Context, arg DeleteTimetableSlotParams) (int64, error)
 	EnrollInClass(ctx context.Context, arg EnrollInClassParams) error
+	// Seeding and role writes make sure a department exists before naming it
+	EnsureDepartment(ctx context.Context, arg EnsureDepartmentParams) error
 	GetAcademicTerm(ctx context.Context, arg GetAcademicTermParams) (GetAcademicTermRow, error)
 	// The term whose dates cover the day; the current term wins when terms overlap
 	GetAcademicTermForDate(ctx context.Context, arg GetAcademicTermForDateParams) (GetAcademicTermForDateRow, error)
+	GetAssessment(ctx context.Context, arg GetAssessmentParams) (GetAssessmentRow, error)
+	// The students an assessment is for, with their result when one is recorded.
+	// A teacher (teacher_id set) only gets the sections where they teach the course.
+	GetAssessmentRoster(ctx context.Context, arg GetAssessmentRosterParams) ([]GetAssessmentRosterRow, error)
 	GetAttendancePeriod(ctx context.Context, arg GetAttendancePeriodParams) (GetAttendancePeriodRow, error)
 	// ============================================================
 	// attendance.sql — sqlc queries for the attendance domain
@@ -71,20 +97,36 @@ type Querier interface {
 	GetAttendanceSection(ctx context.Context, arg GetAttendanceSectionParams) (GetAttendanceSectionRow, error)
 	GetAttendanceStudent(ctx context.Context, arg GetAttendanceStudentParams) (GetAttendanceStudentRow, error)
 	GetAttendanceStudentByUser(ctx context.Context, arg GetAttendanceStudentByUserParams) (GetAttendanceStudentByUserRow, error)
+	// Active students' released results in each kind of assessment: the weighted
+	// percentage (an absence counting as zero, an excused one left out) and the
+	// best single result, as GetStudentModalityBreakdown works it out for one.
+	GetCohortModalityBreakdown(ctx context.Context, arg GetCohortModalityBreakdownParams) ([]GetCohortModalityBreakdownRow, error)
+	// Month by month, each active student's weighted percentage of their released
+	// results that month (as GetStudentPersonalProgression works it out), then the
+	// mean of those across students and the score the top tenth reached.
+	GetCohortProgression(ctx context.Context, arg GetCohortProgressionParams) ([]GetCohortProgressionRow, error)
 	GetCourse(ctx context.Context, arg GetCourseParams) (GetCourseRow, error)
 	// Coverage is the share of the current term's active sections with at least one subject taught
 	GetCourseCoverage(ctx context.Context, institutionID int32) (GetCourseCoverageRow, error)
 	GetCurrentAcademicTerm(ctx context.Context, institutionID int32) (GetCurrentAcademicTermRow, error)
 	// School-wide totals for a date; a student is counted once, by their current section's record
 	GetDailyAttendanceMetrics(ctx context.Context, arg GetDailyAttendanceMetricsParams) (GetDailyAttendanceMetricsRow, error)
-	GetDepartmentByID(ctx context.Context, id int32) (GetDepartmentByIDRow, error)
-	GetDepartmentIDByName(ctx context.Context, name string) (int32, error)
+	GetDepartmentByID(ctx context.Context, arg GetDepartmentByIDParams) (GetDepartmentByIDRow, error)
+	GetDepartmentIDByName(ctx context.Context, arg GetDepartmentIDByNameParams) (int32, error)
 	GetGrade(ctx context.Context, arg GetGradeParams) (Grade, error)
+	GetGradebookCourse(ctx context.Context, arg GetGradebookCourseParams) (GetGradebookCourseRow, error)
+	GetGradebookGrade(ctx context.Context, arg GetGradebookGradeParams) (GetGradebookGradeRow, error)
+	GetGradebookSection(ctx context.Context, arg GetGradebookSectionParams) (GetGradebookSectionRow, error)
+	// Lookups that check a new assessment's references belong to the institution
+	GetGradebookTerm(ctx context.Context, arg GetGradebookTermParams) (GetGradebookTermRow, error)
 	GetGuardian(ctx context.Context, arg GetGuardianParams) (Guardian, error)
 	GetGuardianByUserID(ctx context.Context, userID int64) (Guardian, error)
+	GetInstitutionBrief(ctx context.Context, id int32) (GetInstitutionBriefRow, error)
 	GetInstitutionTeacher(ctx context.Context, arg GetInstitutionTeacherParams) (GetInstitutionTeacherRow, error)
-	GetPermissionByID(ctx context.Context, id string) (Permission, error)
-	GetRoleByID(ctx context.Context, id int32) (Role, error)
+	// Signing in happens before the account's institution is known, so it goes
+	// through auth_lookup_user_by_email, the one lookup allowed past row-level security
+	GetLoginUserByEmail(ctx context.Context, email string) (GetLoginUserByEmailRow, error)
+	GetRoleForUpdate(ctx context.Context, arg GetRoleForUpdateParams) (Role, error)
 	GetRoleIDByInstitutionAndSlug(ctx context.Context, arg GetRoleIDByInstitutionAndSlugParams) (int32, error)
 	// Section roster with each student's attendance for the date and period (or homeroom)
 	GetSectionAttendanceRoster(ctx context.Context, arg GetSectionAttendanceRosterParams) ([]GetSectionAttendanceRosterRow, error)
@@ -101,19 +143,75 @@ type Querier interface {
 	GetStaffProfileByUserID(ctx context.Context, userID int64) (StaffProfile, error)
 	// Teachers count by account role; departments by those still on the payroll
 	GetStaffWorkforce(ctx context.Context, institutionID int32) (GetStaffWorkforceRow, error)
+	// A student's assessments in a term (or every term), newest first: every one
+	// with a result recorded for them, and every one they are on the roster of as
+	// GetAssessmentRoster draws it (their section's, or their grade's when set for
+	// the whole grade), optionally only of the courses in course_ids. Drafts are
+	// never included.
+	//
+	// A result is shown once its assessment's results are released (completed),
+	// or to faculty (include_unreleased) as soon as it is recorded; until then it
+	// reads as nothing recorded, so a student cannot tell whether their own paper
+	// has been marked. An excused absence is excused, not absent. Without a result
+	// shown, an assessment held by today is pending and a later one upcoming. A
+	// result is recent only when its assessment's results were published (status =
+	// 'completed') since recent_since (the last day); grading, or editing marks
+	// after publication, never makes it recent.
+	// The result again, only where it may be shown
+	GetStudentAssessmentFeed(ctx context.Context, arg GetStudentAssessmentFeedParams) ([]GetStudentAssessmentFeedRow, error)
 	// A student's records, newest first. The course comes from the section's slot
 	// in the record's term, which the timetable keeps unique, so rows never fan out.
 	GetStudentAttendanceHistory(ctx context.Context, arg GetStudentAttendanceHistoryParams) ([]GetStudentAttendanceHistoryRow, error)
 	GetStudentByID(ctx context.Context, arg GetStudentByIDParams) (GetStudentByIDRow, error)
+	// A student's rank in their section by overall percentage, worked out as the
+	// report card does from released results: each course's percentage weighs its
+	// assessments by weight (an absence counting as zero, an excused one left out)
+	// and is rounded to one place, and the overall percentage weighs the courses
+	// by credits (1 when none are set). Students tied on the rounded percentage
+	// share a rank, and rank_tied says so.
+	//
+	// Only students who sat (or missed unexcused) at least half the weight of the
+	// released assessments set for the section in the term are ranked: one
+	// excused from most of them would otherwise be ranked on the little they took.
+	// Such a student is unranked (class_rank 0) with rank_withheld set. The cohort
+	// is every active student of the section. One row, always.
+	GetStudentClassRank(ctx context.Context, arg GetStudentClassRankParams) (GetStudentClassRankRow, error)
+	// A student's attendance in each course they have period records for. A record
+	// is matched to its course through the section's slot on that weekday, as in
+	// GetStudentAttendanceHistory. Late arrivals count as attended; excused
+	// absences do not.
+	GetStudentCourseAttendanceRate(ctx context.Context, arg GetStudentCourseAttendanceRateParams) ([]GetStudentCourseAttendanceRateRow, error)
+	// A student's homeroom attendance, which stands in for a course's when the
+	// course has no period records. Counted as GetStudentCourseAttendanceRate does.
+	GetStudentDailyAttendanceRate(ctx context.Context, arg GetStudentDailyAttendanceRateParams) (GetStudentDailyAttendanceRateRow, error)
 	// Locks the student so concurrent updates cannot both move its enrolment
 	GetStudentForUpdate(ctx context.Context, arg GetStudentForUpdateParams) (Student, error)
 	GetStudentGuardians(ctx context.Context, studentID int64) ([]GetStudentGuardiansRow, error)
+	// A student's weighted percentage in each kind of assessment, with their best
+	// single result in it, from released results. An absence counts as zero and an
+	// excused one is left out.
+	GetStudentModalityBreakdown(ctx context.Context, arg GetStudentModalityBreakdownParams) ([]GetStudentModalityBreakdownRow, error)
+	// A student's own weighted percentage month by month in a term (or every
+	// term), with their best single result of the month, from released results.
+	// An absence counts as zero and an excused one is left out.
+	GetStudentPersonalProgression(ctx context.Context, arg GetStudentPersonalProgressionParams) ([]GetStudentPersonalProgressionRow, error)
+	// A student's results in assessments whose results are released (completed),
+	// by course and newest first.
+	GetStudentReportCard(ctx context.Context, arg GetStudentReportCardParams) ([]GetStudentReportCardRow, error)
 	GetStudentSectionByUser(ctx context.Context, arg GetStudentSectionByUserParams) (GetStudentSectionByUserRow, error)
+	// How far a student's percentages spread across each course's assessments, as
+	// their population standard deviation, from released results. An absence
+	// counts as zero and an excused one is left out.
+	GetStudentSubjectConsistency(ctx context.Context, arg GetStudentSubjectConsistencyParams) ([]GetStudentSubjectConsistencyRow, error)
 	// The class a teacher is teaching at a time of day, in the term covering the date.
 	// A period runs from its start up to, but not including, its end.
 	GetTeacherCurrentSession(ctx context.Context, arg GetTeacherCurrentSessionParams) (GetTeacherCurrentSessionRow, error)
 	// The current-term section a teacher is class teacher of
 	GetTeacherHomeroomSection(ctx context.Context, arg GetTeacherHomeroomSectionParams) (GetTeacherHomeroomSectionRow, error)
+	// How much of a student's results a teacher may see: all of them as the class
+	// teacher of the student's section, else those of the courses they teach in
+	// it. No row when the student has no section.
+	GetTeacherStudentAccess(ctx context.Context, arg GetTeacherStudentAccessParams) (GetTeacherStudentAccessRow, error)
 	// Shares the row lock so a period cannot become a break while a class is booked into it
 	GetTimetablePeriod(ctx context.Context, arg GetTimetablePeriodParams) (GetTimetablePeriodRow, error)
 	// Locks the period so no class is booked into it while it is edited or deleted;
@@ -125,34 +223,72 @@ type Querier interface {
 	GetTimetableTeacher(ctx context.Context, arg GetTimetableTeacherParams) (GetTimetableTeacherRow, error)
 	GetUserByEmail(ctx context.Context, email string) (GetUserByEmailRow, error)
 	GetUserByID(ctx context.Context, id int64) (GetUserByIDRow, error)
+	// What every authenticated request is checked against
+	GetUserSession(ctx context.Context, id int64) (GetUserSessionRow, error)
 	LinkStudentGuardian(ctx context.Context, arg LinkStudentGuardianParams) (StudentGuardian, error)
 	ListAcademicTerms(ctx context.Context, institutionID int32) ([]ListAcademicTermsRow, error)
-	ListActiveRoles(ctx context.Context) ([]UserRole, error)
 	// The students attendance may be recorded for in a section
 	ListActiveSectionStudentIDs(ctx context.Context, arg ListActiveSectionStudentIDsParams) ([]int64, error)
-	ListAllRolePermissions(ctx context.Context) ([]RolePermission, error)
-	ListAllRoles(ctx context.Context) ([]Role, error)
+	// A term's assessments, newest first. A section filter keeps the section's own
+	// assessments and those set for its whole grade.
+	ListAssessments(ctx context.Context, arg ListAssessmentsParams) ([]ListAssessmentsRow, error)
 	// Students attending under 90% of their marked homeroom days, once at least three
 	// days are marked. Late arrivals count as attended; excused absences do not.
 	ListAtRiskStudents(ctx context.Context, arg ListAtRiskStudentsParams) ([]ListAtRiskStudentsRow, error)
+	// The courses with released assessments in a term (or every term), optionally
+	// set for one grade, and how many.
+	ListCohortCourses(ctx context.Context, arg ListCohortCoursesParams) ([]ListCohortCoursesRow, error)
+	// The institution's grades (or one) with their active students by section,
+	// as they are placed now; a grade without students has one row of none, and
+	// students in no section a row with no section.
+	ListCohortPlacements(ctx context.Context, arg ListCohortPlacementsParams) ([]ListCohortPlacementsRow, error)
+	// ── School-wide reports ─────────────────────────────────────────────
+	// Every active student's standing in each course of a term (or every term),
+	// optionally of one grade, worked out from released results as the report
+	// card does: the course percentage weighs its assessments by weight (an
+	// absence counting as zero, an excused one left out), its pass mark is
+	// weighed the same way, and its spread is the population standard deviation
+	// of the percentages. Credits are 1 when none are set.
+	ListCohortStandings(ctx context.Context, arg ListCohortStandingsParams) ([]ListCohortStandingsRow, error)
 	ListCourseAssignmentsByTeacher(ctx context.Context, arg ListCourseAssignmentsByTeacherParams) ([]ListCourseAssignmentsByTeacherRow, error)
 	ListCourses(ctx context.Context, institutionID int32) ([]ListCoursesRow, error)
+	// Demo accounts are only ever seeded on the demo institutions' domains
+	ListDemoInstitutionDomains(ctx context.Context, domains []string) ([]ListDemoInstitutionDomainsRow, error)
 	// Current-term sections the demo timetable goes into; only sections without any
 	// slot are returned, so a cleared demo timetable stays cleared
 	ListDemoTimetableSections(ctx context.Context, arg ListDemoTimetableSectionsParams) ([]ListDemoTimetableSectionsRow, error)
-	ListDepartments(ctx context.Context) ([]ListDepartmentsRow, error)
+	// Every role and department query names its institution, which handlers take
+	// from the signed-in token and never from the request.
+	ListDepartments(ctx context.Context, institutionID int32) ([]ListDepartmentsRow, error)
+	// ============================================================
+	// gradebook.sql — sqlc queries for assessments and results
+	// ============================================================
+	// A teacher teaches a course in a section through an active course assignment
+	// or a slot on the timetable. Queries that take a nullable teacher_id apply
+	// that rule when it is set and see everything when it is NULL.
+	// The sections of a term with the courses that may be assessed in each: every
+	// active course, or for a teacher only the courses they teach there. A
+	// teacher also gets the sections they are class teacher of, whose students'
+	// results they may see, with the courses they teach there, if any (a row with
+	// no course when none).
+	ListGradebookClasses(ctx context.Context, arg ListGradebookClassesParams) ([]ListGradebookClassesRow, error)
 	ListGrades(ctx context.Context, institutionID int32) ([]Grade, error)
 	ListGuardianWards(ctx context.Context, arg ListGuardianWardsParams) ([]ListGuardianWardsRow, error)
-	ListInstitutionDomains(ctx context.Context) ([]ListInstitutionDomainsRow, error)
 	ListInstitutionTeachers(ctx context.Context, institutionID pgtype.Int4) ([]ListInstitutionTeachersRow, error)
 	// Demo seeding: like the student seeds, statements match accounts by local part on each
 	// institution's own domain and skip rows that already exist.
 	ListInstitutionsWithoutCourses(ctx context.Context) ([]int32, error)
 	ListInstitutionsWithoutPeriods(ctx context.Context) ([]int32, error)
 	ListInstitutionsWithoutRoles(ctx context.Context) ([]int32, error)
+	ListPermissionIDs(ctx context.Context, ids []string) ([]string, error)
 	ListPermissions(ctx context.Context) ([]Permission, error)
-	ListRolePermissions(ctx context.Context, roleID int32) ([]string, error)
+	// The marks recorded for an assessment, to re-derive grades when its total changes
+	ListRecordedMarks(ctx context.Context, arg ListRecordedMarksParams) ([]ListRecordedMarksRow, error)
+	ListRolePermissionsByInstitution(ctx context.Context, institutionID int32) ([]RolePermission, error)
+	// The sign-in screen's role picker: active roles only
 	ListRolesByInstitution(ctx context.Context, institutionID int32) ([]Role, error)
+	// Role management: inactive roles too
+	ListRolesByInstitutionAllStatuses(ctx context.Context, institutionID int32) ([]Role, error)
 	ListSectionsWithDetails(ctx context.Context, arg ListSectionsWithDetailsParams) ([]ListSectionsWithDetailsRow, error)
 	// Workload counts only the current term, which is what the directory reports on
 	ListStaffProfiles(ctx context.Context, arg ListStaffProfilesParams) ([]ListStaffProfilesRow, error)
@@ -174,12 +310,25 @@ type Querier interface {
 	// Serialises bell schedule changes within one institution, so two concurrent
 	// writes cannot both pass the overlap check
 	LockInstitutionPeriods(ctx context.Context, institutionID int32) error
+	ReassignRolesDepartment(ctx context.Context, arg ReassignRolesDepartmentParams) (int64, error)
 	RemoveClassEnrolment(ctx context.Context, arg RemoveClassEnrolmentParams) error
+	// Roles follow through ON UPDATE CASCADE
+	RenameDepartment(ctx context.Context, arg RenameDepartmentParams) (RenameDepartmentRow, error)
+	// Staff accounts show their department's name, which is kept in step on a rename
+	RenameStaffAccountDepartment(ctx context.Context, arg RenameStaffAccountDepartmentParams) error
 	// Periods never overlap, so ordering by start time is unambiguous; only rows
 	// out of place are written
 	ResequenceTimetablePeriods(ctx context.Context, institutionID int32) error
+	// Seeds institutions without terms: just institution_id when it is given
+	// (registration, under row-level security), else every one (startup).
 	SeedDefaultAcademicTerm(ctx context.Context, arg SeedDefaultAcademicTermParams) error
-	SeedDefaultGrades(ctx context.Context, gradeCount int32) error
+	SeedDefaultGrades(ctx context.Context, arg SeedDefaultGradesParams) error
+	// Sets the demo assessments of every course named in every current-term section
+	// of the demo institutions that has students, as the course's teacher there, else
+	// the class teacher, else the first administrator, with their results released
+	// the day after each was held (every student is marked as they are set). Sections that already have
+	// assessments are skipped, so the seed only ever runs once.
+	SeedDemoAssessments(ctx context.Context, arg SeedDemoAssessmentsParams) ([]SeedDemoAssessmentsRow, error)
 	// Marks the given days' homeroom attendance for the active students of the demo
 	// institutions' sections, about 93% present, 5% absent and 2% late, as their
 	// class teacher or else the institution's first administrator. Sections that
@@ -198,6 +347,18 @@ type Querier interface {
 	// Skipped when the period or course is missing or the slot would double-book
 	SeedDemoTimetableSlot(ctx context.Context, arg SeedDemoTimetableSlotParams) error
 	SetCurrentAcademicTerm(ctx context.Context, arg SetCurrentAcademicTermParams) (SetCurrentAcademicTermRow, error)
+	SetResultGrade(ctx context.Context, arg SetResultGradeParams) error
+	// Whether a teacher teaches a course in a section, or (section_id NULL) in any
+	// section of a grade in a term
+	TeacherTeachesCourse(ctx context.Context, arg TeacherTeachesCourseParams) (bool, error)
+	// Whether a teacher teaches a course in every active section of a grade in a
+	// term, so may manage an assessment set for the whole grade
+	TeacherTeachesWholeGrade(ctx context.Context, arg TeacherTeachesWholeGradeParams) (bool, error)
+	// Its term, grade, section and course stay fixed, as its results depend on them
+	UpdateAssessment(ctx context.Context, arg UpdateAssessmentParams) error
+	// Completing an assessment releases its results, dated now unless they already
+	// were; any other status withdraws them.
+	UpdateAssessmentStatus(ctx context.Context, arg UpdateAssessmentStatusParams) error
 	UpdateGrade(ctx context.Context, arg UpdateGradeParams) (Grade, error)
 	UpdateRole(ctx context.Context, arg UpdateRoleParams) (Role, error)
 	UpdateSection(ctx context.Context, arg UpdateSectionParams) (UpdateSectionRow, error)
@@ -208,8 +369,17 @@ type Querier interface {
 	UpdateTimetablePeriod(ctx context.Context, arg UpdateTimetablePeriodParams) (TimetablePeriod, error)
 	UpdateTimetableSlot(ctx context.Context, arg UpdateTimetableSlotParams) (TimetableSlot, error)
 	UpdateUserFullName(ctx context.Context, arg UpdateUserFullNameParams) error
-	UpsertDailyAttendanceRecord(ctx context.Context, arg UpsertDailyAttendanceRecordParams) (AttendanceRecord, error)
-	UpsertPeriodAttendanceRecord(ctx context.Context, arg UpsertPeriodAttendanceRecordParams) (AttendanceRecord, error)
+	UpsertAssessmentResult(ctx context.Context, arg UpsertAssessmentResultParams) error
+	// A marking session's results in one statement, a row per student (the
+	// arrays run in parallel). An absent student's marks are ignored and stored
+	// as NULL. Sessions never name a student twice.
+	UpsertAssessmentResults(ctx context.Context, arg UpsertAssessmentResultsParams) error
+	// A section's attendance for a day is written in one statement, a row per
+	// student (student_ids, statuses and remarks are parallel arrays, which
+	// unnest side by side in the select list). Batches
+	// never name a student twice, which ON CONFLICT DO UPDATE requires.
+	UpsertDailyAttendanceRecords(ctx context.Context, arg UpsertDailyAttendanceRecordsParams) (int64, error)
+	UpsertPeriodAttendanceRecords(ctx context.Context, arg UpsertPeriodAttendanceRecordsParams) (int64, error)
 	UpsertPermission(ctx context.Context, arg UpsertPermissionParams) (Permission, error)
 }
 

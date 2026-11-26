@@ -19,7 +19,7 @@ export const Route = createFileRoute("/timetable")({
   }),
   head: () => ({
     meta: [
-      { title: "Timetable — Northgate Academy" },
+      { title: "Timetable — Classroom Suite" },
       {
         name: "description",
         content:

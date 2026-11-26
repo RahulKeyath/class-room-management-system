@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/db"
 )
@@ -76,13 +77,17 @@ func (s *Service) SeedDemoStaff(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("failed to list institutions without courses: %w", err)
 	}
-	var departmentID pgtype.Int4
-	if id, err := q.GetDepartmentIDByName(ctx, defaultCourseDepartment); err == nil {
-		departmentID = pgtype.Int4{Int32: id, Valid: true}
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return fmt.Errorf("failed to look up course department: %w", err)
-	}
 	for _, institutionID := range institutionIDs {
+		// Each institution has its own departments; the catalog joins its Academics one
+		var departmentID pgtype.Int4
+		if id, err := q.GetDepartmentIDByName(ctx, db.GetDepartmentIDByNameParams{
+			InstitutionID: institutionID,
+			Name:          defaultCourseDepartment,
+		}); err == nil {
+			departmentID = pgtype.Int4{Int32: id, Valid: true}
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("failed to look up course department: %w", err)
+		}
 		for _, c := range defaultCourses {
 			if _, err := q.CreateCourse(ctx, db.CreateCourseParams{
 				InstitutionID: institutionID,
@@ -135,21 +140,34 @@ func (s *Service) ListStaff(ctx context.Context, institutionID int32, f ListFilt
 		count.Search = pgtype.Text{String: *f.Search, Valid: true}
 	}
 
-	total, err := s.q.CountStaffProfiles(ctx, count)
-	if err != nil {
-		return nil, fmt.Errorf("failed to count staff: %w", err)
-	}
-	rows, err := s.q.ListStaffProfiles(ctx, db.ListStaffProfilesParams{
-		InstitutionID:  count.InstitutionID,
-		DepartmentID:   count.DepartmentID,
-		Status:         count.Status,
-		EmploymentType: count.EmploymentType,
-		Search:         count.Search,
-		PageLimit:      f.Limit,
-		PageOffset:     (f.Page - 1) * f.Limit,
+	// The total and the page are independent reads, fetched side by side
+	var (
+		total int64
+		rows  []db.ListStaffProfilesRow
+	)
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() (err error) {
+		if total, err = s.q.CountStaffProfiles(gctx, count); err != nil {
+			return fmt.Errorf("failed to count staff: %w", err)
+		}
+		return nil
 	})
-	if err != nil {
-		return nil, fmt.Errorf("failed to list staff: %w", err)
+	g.Go(func() (err error) {
+		if rows, err = s.q.ListStaffProfiles(gctx, db.ListStaffProfilesParams{
+			InstitutionID:  count.InstitutionID,
+			DepartmentID:   count.DepartmentID,
+			Status:         count.Status,
+			EmploymentType: count.EmploymentType,
+			Search:         count.Search,
+			PageLimit:      f.Limit,
+			PageOffset:     (f.Page - 1) * f.Limit,
+		}); err != nil {
+			return fmt.Errorf("failed to list staff: %w", err)
+		}
+		return nil
+	})
+	if err := g.Wait(); err != nil {
+		return nil, err
 	}
 
 	items := make([]StaffListItem, 0, len(rows))
@@ -161,17 +179,32 @@ func (s *Service) ListStaff(ctx context.Context, institutionID int32, f ListFilt
 
 // Stats summarizes the institution's staff by status and the current term's subject coverage.
 func (s *Service) Stats(ctx context.Context, institutionID int32) (*StaffStatsResponse, error) {
-	byStatus, err := s.q.CountStaffByStatus(ctx, institutionID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to count staff by status: %w", err)
-	}
-	workforce, err := s.q.GetStaffWorkforce(ctx, institutionID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to summarize workforce: %w", err)
-	}
-	coverage, err := s.q.GetCourseCoverage(ctx, institutionID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to summarize course coverage: %w", err)
+	var (
+		byStatus  []db.CountStaffByStatusRow
+		workforce db.GetStaffWorkforceRow
+		coverage  db.GetCourseCoverageRow
+	)
+	g, gctx := errgroup.WithContext(ctx)
+	g.Go(func() (err error) {
+		if byStatus, err = s.q.CountStaffByStatus(gctx, institutionID); err != nil {
+			return fmt.Errorf("failed to count staff by status: %w", err)
+		}
+		return nil
+	})
+	g.Go(func() (err error) {
+		if workforce, err = s.q.GetStaffWorkforce(gctx, institutionID); err != nil {
+			return fmt.Errorf("failed to summarize workforce: %w", err)
+		}
+		return nil
+	})
+	g.Go(func() (err error) {
+		if coverage, err = s.q.GetCourseCoverage(gctx, institutionID); err != nil {
+			return fmt.Errorf("failed to summarize course coverage: %w", err)
+		}
+		return nil
+	})
+	if err := g.Wait(); err != nil {
+		return nil, err
 	}
 
 	stats := &StaffStatsResponse{
@@ -248,7 +281,7 @@ func (s *Service) CreateStaff(ctx context.Context, institutionID int32, req Crea
 	defer tx.Rollback(ctx)
 	q := s.q.WithTx(tx)
 
-	departmentID, departmentName, err := resolveDepartment(ctx, q, req.DepartmentID)
+	departmentID, departmentName, err := resolveDepartment(ctx, q, institutionID, req.DepartmentID)
 	if err != nil {
 		return nil, err
 	}
@@ -311,7 +344,7 @@ func (s *Service) UpdateStaff(ctx context.Context, institutionID int32, staffID 
 		joiningDate = existing.JoiningDate
 	}
 
-	departmentID, departmentName, err := resolveDepartment(ctx, q, req.DepartmentID)
+	departmentID, departmentName, err := resolveDepartment(ctx, q, institutionID, req.DepartmentID)
 	if err != nil {
 		return nil, err
 	}
@@ -474,7 +507,7 @@ func (s *Service) ListCourses(ctx context.Context, institutionID int32) ([]Cours
 
 // CreateCourse adds a subject to the institution's course catalog.
 func (s *Service) CreateCourse(ctx context.Context, institutionID int32, req CreateCourseRequest) (*CourseResponse, error) {
-	departmentID, departmentName, err := resolveDepartment(ctx, s.q, req.DepartmentID)
+	departmentID, departmentName, err := resolveDepartment(ctx, s.q, institutionID, req.DepartmentID)
 	if err != nil {
 		return nil, err
 	}
@@ -540,11 +573,11 @@ func (s *Service) listAssignments(ctx context.Context, institutionID int32, teac
 
 // resolveDepartment checks the department exists and returns it with its name,
 // which is mirrored onto the account. Departments are shared by all institutions.
-func resolveDepartment(ctx context.Context, q *db.Queries, departmentID *int32) (pgtype.Int4, string, error) {
+func resolveDepartment(ctx context.Context, q *db.Queries, institutionID int32, departmentID *int32) (pgtype.Int4, string, error) {
 	if departmentID == nil {
 		return pgtype.Int4{}, "", nil
 	}
-	department, err := q.GetDepartmentByID(ctx, *departmentID)
+	department, err := q.GetDepartmentByID(ctx, db.GetDepartmentByIDParams{ID: *departmentID, InstitutionID: institutionID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return pgtype.Int4{}, "", fmt.Errorf("%w: department_id does not exist", ErrInvalidReference)
 	}

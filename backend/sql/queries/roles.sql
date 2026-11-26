@@ -1,21 +1,47 @@
--- name: ListActiveRoles :many
-SELECT id, role, status FROM user_roles WHERE status = 'active' ORDER BY id ASC;
-
+-- Every role and department query names its institution, which handlers take
+-- from the signed-in token and never from the request.
 
 -- name: ListDepartments :many
-SELECT id, name FROM departments ORDER BY id ASC;
+SELECT id, name FROM departments
+WHERE institution_id = $1
+ORDER BY id ASC;
 
 -- name: CreateDepartment :one
-INSERT INTO departments (name) VALUES ($1) RETURNING id, name;
+INSERT INTO departments (institution_id, name) VALUES ($1, $2)
+RETURNING id, name;
 
--- name: DeleteDepartment :exec
-DELETE FROM departments WHERE name = $1;
+-- Seeding and role writes make sure a department exists before naming it
+-- name: EnsureDepartment :exec
+INSERT INTO departments (institution_id, name) VALUES ($1, $2)
+ON CONFLICT (institution_id, name) DO NOTHING;
+
+-- Roles follow through ON UPDATE CASCADE
+-- name: RenameDepartment :one
+UPDATE departments SET name = sqlc.arg(new_name)
+WHERE institution_id = sqlc.arg(institution_id) AND name = sqlc.arg(old_name)
+RETURNING id, name;
+
+-- Staff accounts show their department's name, which is kept in step on a rename
+-- name: RenameStaffAccountDepartment :exec
+UPDATE users u SET department = sqlc.arg(new_name)
+FROM staff_profiles sp
+WHERE sp.user_id = u.id
+  AND sp.institution_id = sqlc.arg(institution_id)
+  AND sp.department_id = sqlc.arg(department_id)
+  AND u.institution_id = sqlc.arg(institution_id);
+
+-- name: ReassignRolesDepartment :execrows
+UPDATE roles SET department_name = sqlc.arg(new_name), updated_at = NOW()
+WHERE institution_id = sqlc.arg(institution_id) AND department_name = sqlc.arg(old_name);
+
+-- name: DeleteDepartment :execrows
+DELETE FROM departments WHERE institution_id = $1 AND name = $2;
 
 -- name: ListPermissions :many
 SELECT id, name, description, category FROM permissions ORDER BY category ASC, id ASC;
 
--- name: GetPermissionByID :one
-SELECT id, name, description, category FROM permissions WHERE id = $1;
+-- name: ListPermissionIDs :many
+SELECT id FROM permissions WHERE id = ANY(sqlc.arg(ids)::TEXT[]);
 
 -- name: UpsertPermission :one
 INSERT INTO permissions (id, name, description, category)
@@ -31,49 +57,57 @@ INSERT INTO roles (name, slug, department_name, description, status, is_system, 
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 RETURNING id, name, slug, department_name, description, status, is_system, color, icon_name, created_at, updated_at, institution_id;
 
--- name: ListAllRoles :many
-SELECT id, name, slug, department_name, description, status, is_system, color, icon_name, created_at, updated_at, institution_id
-FROM roles
-ORDER BY created_at DESC;
-
+-- The sign-in screen's role picker: active roles only
 -- name: ListRolesByInstitution :many
 SELECT id, name, slug, department_name, description, status, is_system, color, icon_name, created_at, updated_at, institution_id
 FROM roles
 WHERE institution_id = $1 AND status = 'active'
 ORDER BY is_system DESC, id ASC;
 
--- name: GetRoleByID :one
+-- Role management: inactive roles too
+-- name: ListRolesByInstitutionAllStatuses :many
 SELECT id, name, slug, department_name, description, status, is_system, color, icon_name, created_at, updated_at, institution_id
 FROM roles
-WHERE id = $1;
+WHERE institution_id = $1
+ORDER BY is_system DESC, id ASC;
+
+-- name: GetRoleForUpdate :one
+SELECT id, name, slug, department_name, description, status, is_system, color, icon_name, created_at, updated_at, institution_id
+FROM roles
+WHERE id = $1 AND institution_id = $2
+FOR UPDATE;
 
 -- name: UpdateRole :one
 UPDATE roles SET
-    name = $2,
-    slug = $3,
-    department_name = $4,
-    description = $5,
-    status = $6,
-    color = $7,
-    icon_name = $8,
+    name = sqlc.arg(name),
+    slug = sqlc.arg(slug),
+    department_name = sqlc.arg(department_name),
+    description = sqlc.arg(description),
+    status = sqlc.arg(status),
+    color = sqlc.arg(color),
+    icon_name = sqlc.arg(icon_name),
     updated_at = NOW()
-WHERE id = $1
+WHERE id = sqlc.arg(id) AND institution_id = sqlc.arg(institution_id)
 RETURNING id, name, slug, department_name, description, status, is_system, color, icon_name, created_at, updated_at, institution_id;
 
--- name: DeleteRole :exec
-DELETE FROM roles WHERE id = $1;
+-- System roles are never deleted
+-- name: DeleteRole :execrows
+DELETE FROM roles WHERE id = $1 AND institution_id = $2 AND is_system = FALSE;
 
--- name: AddRolePermission :exec
-INSERT INTO role_permissions (role_id, permission_id) VALUES ($1, $2) ON CONFLICT DO NOTHING;
+-- name: AddRolePermissions :exec
+INSERT INTO role_permissions (role_id, permission_id)
+SELECT sqlc.arg(role_id)::INT, unnest(sqlc.arg(permission_ids)::TEXT[])
+ON CONFLICT DO NOTHING;
 
 -- name: DeleteRolePermissions :exec
 DELETE FROM role_permissions WHERE role_id = $1;
 
--- name: ListRolePermissions :many
-SELECT permission_id FROM role_permissions WHERE role_id = $1;
-
--- name: ListAllRolePermissions :many
-SELECT role_id, permission_id FROM role_permissions;
+-- name: ListRolePermissionsByInstitution :many
+SELECT rp.role_id, rp.permission_id
+FROM role_permissions rp
+JOIN roles r ON rp.role_id = r.id
+WHERE r.institution_id = $1
+ORDER BY rp.role_id, rp.permission_id;
 
 -- name: ListInstitutionsWithoutRoles :many
 SELECT i.id FROM institutions i

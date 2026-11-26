@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import {
   Dialog,
   DialogContent,
@@ -40,12 +40,18 @@ import {
   type IconOption,
   type IconCategoryFilter,
 } from "../lib/role-visuals";
-import type { UserRoleItem, RoleFormData, Department, PermissionDefinition } from "../types";
+import type {
+  UserRoleItem,
+  RoleFormData,
+  Department,
+  PermissionDefinition,
+} from "../types";
 import { toast } from "sonner";
 
-export const DEFAULT_DEPARTMENTS = [
+// The departments institutions are seeded with (see the API's default roles)
+const DEFAULT_DEPARTMENTS = [
   "Administration",
-  "Academic",
+  "Academics",
   "Student Affairs",
   "Operations",
   "Support",
@@ -72,13 +78,17 @@ export function RoleDialog({
   permissions = AVAILABLE_PERMISSIONS,
   isLoadingPermissions = false,
 }: RoleDialogProps) {
-
   const isEditing = Boolean(roleToEdit);
+
+  // Read when the form resets, without resetting it whenever the list changes
+  // (adding a department from inside the dialog would wipe the form otherwise)
+  const departmentsRef = useRef(departments);
+  departmentsRef.current = departments;
 
   const [formData, setFormData] = useState<RoleFormData>({
     name: "",
     slug: "",
-    department: "Academic",
+    department: departments[0] || "Academics",
     description: "",
     color: "#6366f1",
     status: "active",
@@ -86,7 +96,9 @@ export function RoleDialog({
     permissions: ["attendance.view"],
   });
 
-  const [activeTab, setActiveTab] = useState<"general" | "visuals" | "permissions">("general");
+  const [activeTab, setActiveTab] = useState<
+    "general" | "visuals" | "permissions"
+  >("general");
 
   // Icon search & category filters
   const [iconSearch, setIconSearch] = useState("");
@@ -141,7 +153,7 @@ export function RoleDialog({
       setFormData({
         name: "",
         slug: "",
-        department: "Academic",
+        department: departmentsRef.current[0] || "Academics",
         description: "",
         color: "#6366f1",
         status: "active",
@@ -177,7 +189,8 @@ export function RoleDialog({
         item.name.toLowerCase().includes(iconSearch.toLowerCase()) ||
         item.label.toLowerCase().includes(iconSearch.toLowerCase());
       const matchesCategory =
-        selectedIconCategory === "All" || item.category === selectedIconCategory;
+        selectedIconCategory === "All" ||
+        item.category === selectedIconCategory;
       return matchesSearch && matchesCategory;
     });
   }, [iconSearch, selectedIconCategory]);
@@ -238,7 +251,6 @@ export function RoleDialog({
     }
   };
 
-
   const CurrentIconComponent = getRoleIcon(formData.iconName);
   const colorTokens = getRoleColorTokens(formData.color);
 
@@ -255,7 +267,6 @@ export function RoleDialog({
     return groups;
   }, [permissions]);
 
-
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-2xl max-h-[92vh] flex flex-col p-0 overflow-hidden sm:rounded-2xl">
@@ -269,7 +280,9 @@ export function RoleDialog({
             </div>
             <div>
               <DialogTitle className="text-xl font-bold tracking-tight">
-                {isEditing ? `Edit Role: ${roleToEdit?.name}` : "Create Institutional Role"}
+                {isEditing
+                  ? `Edit Role: ${roleToEdit?.name}`
+                  : "Create Institutional Role"}
               </DialogTitle>
               <DialogDescription className="text-xs text-muted-foreground mt-0.5">
                 {isEditing
@@ -320,15 +333,22 @@ export function RoleDialog({
           </div>
         </DialogHeader>
 
-        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-5">
+        <form
+          onSubmit={handleSubmit}
+          className="flex-1 overflow-y-auto p-6 space-y-5"
+        >
           {/* Section 1: General Details */}
           {activeTab === "general" && (
             <div className="space-y-5 animate-in fade-in-50 duration-200">
               {/* Role Name and Slug */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div className="space-y-1.5">
-                  <Label htmlFor="role-name" className="text-xs font-semibold text-foreground">
-                    Role Display Name <span className="text-destructive">*</span>
+                  <Label
+                    htmlFor="role-name"
+                    className="text-xs font-semibold text-foreground"
+                  >
+                    Role Display Name{" "}
+                    <span className="text-destructive">*</span>
                   </Label>
                   <Input
                     id="role-name"
@@ -341,13 +361,18 @@ export function RoleDialog({
                 </div>
 
                 <div className="space-y-1.5">
-                  <Label htmlFor="role-slug" className="text-xs font-semibold text-foreground">
+                  <Label
+                    htmlFor="role-slug"
+                    className="text-xs font-semibold text-foreground"
+                  >
                     System Identifier (Key)
                   </Label>
                   <Input
                     id="role-slug"
                     value={formData.slug}
-                    onChange={(e) => setFormData({ ...formData, slug: e.target.value })}
+                    onChange={(e) =>
+                      setFormData({ ...formData, slug: e.target.value })
+                    }
                     placeholder="e.g. academic_dean"
                     disabled={isEditing && roleToEdit?.isSystem}
                     className="h-10 font-mono text-xs"
@@ -358,7 +383,10 @@ export function RoleDialog({
               {/* Department */}
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
-                  <Label htmlFor="role-department" className="text-xs font-semibold text-foreground">
+                  <Label
+                    htmlFor="role-department"
+                    className="text-xs font-semibold text-foreground"
+                  >
                     Department
                   </Label>
                   {!isAddingInlineDept && (
@@ -418,7 +446,10 @@ export function RoleDialog({
                       setFormData({ ...formData, department: val })
                     }
                   >
-                    <SelectTrigger id="role-department" className="h-10 text-sm">
+                    <SelectTrigger
+                      id="role-department"
+                      className="h-10 text-sm"
+                    >
                       <SelectValue placeholder="Select department" />
                     </SelectTrigger>
                     <SelectContent>
@@ -434,13 +465,18 @@ export function RoleDialog({
 
               {/* Description */}
               <div className="space-y-1.5">
-                <Label htmlFor="role-desc" className="text-xs font-semibold text-foreground">
+                <Label
+                  htmlFor="role-desc"
+                  className="text-xs font-semibold text-foreground"
+                >
                   Description & Mandate
                 </Label>
                 <Textarea
                   id="role-desc"
                   value={formData.description}
-                  onChange={(e) => setFormData({ ...formData, description: e.target.value })}
+                  onChange={(e) =>
+                    setFormData({ ...formData, description: e.target.value })
+                  }
                   placeholder="Outline responsibilities, portal scope, and operational expectations for this role..."
                   rows={3}
                   className="text-sm resize-none"
@@ -465,13 +501,19 @@ export function RoleDialog({
                       </Badge>
                     </div>
                     <p className="text-[11px] text-muted-foreground mt-0.5">
-                      Active roles are immediately usable and selectable by assigned institutional members.
+                      Active roles are immediately usable and selectable by
+                      assigned institutional members.
                     </p>
                   </div>
                   <Switch
                     checked={formData.status === "active"}
+                    // System roles always stay active; the server refuses otherwise
+                    disabled={isEditing && roleToEdit?.isSystem}
                     onCheckedChange={(checked) =>
-                      setFormData({ ...formData, status: checked ? "active" : "inactive" })
+                      setFormData({
+                        ...formData,
+                        status: checked ? "active" : "inactive",
+                      })
                     }
                   />
                 </div>
@@ -509,7 +551,14 @@ export function RoleDialog({
                       )}
                     </div>
                     <p className="text-[11px] text-muted-foreground mt-0.5 truncate">
-                      {formData.department} Department • Icon: <code className="text-foreground">{formData.iconName}</code> • Accent: <code className="text-foreground">{colorTokens.hex.toUpperCase()}</code>
+                      {formData.department} Department • Icon:{" "}
+                      <code className="text-foreground">
+                        {formData.iconName}
+                      </code>{" "}
+                      • Accent:{" "}
+                      <code className="text-foreground">
+                        {colorTokens.hex.toUpperCase()}
+                      </code>
                     </p>
                   </div>
                 </div>
@@ -533,9 +582,15 @@ export function RoleDialog({
                   {(() => {
                     const CurrentSelectedIcon = getRoleIcon(formData.iconName);
                     return (
-                      <Badge variant="outline" className="text-[11px] gap-1.5 font-mono font-medium py-0.5 px-2">
+                      <Badge
+                        variant="outline"
+                        className="text-[11px] gap-1.5 font-mono font-medium py-0.5 px-2"
+                      >
                         <CurrentSelectedIcon className="h-3.5 w-3.5 text-accent" />
-                        Selected: <span className="font-semibold text-foreground">{formData.iconName}</span>
+                        Selected:{" "}
+                        <span className="font-semibold text-foreground">
+                          {formData.iconName}
+                        </span>
                       </Badge>
                     );
                   })()}
@@ -582,7 +637,9 @@ export function RoleDialog({
                         }`}
                       >
                         <span>{cat}</span>
-                        <span className={`text-[10px] ${isActive ? "opacity-90" : "opacity-60"}`}>
+                        <span
+                          className={`text-[10px] ${isActive ? "opacity-90" : "opacity-60"}`}
+                        >
                           ({count})
                         </span>
                       </button>
@@ -599,7 +656,9 @@ export function RoleDialog({
                       <button
                         key={item.name}
                         type="button"
-                        onClick={() => setFormData({ ...formData, iconName: item.name })}
+                        onClick={() =>
+                          setFormData({ ...formData, iconName: item.name })
+                        }
                         title={`${item.label} (${item.name})`}
                         className={`h-9 rounded-lg flex items-center justify-center transition-all cursor-pointer border ${
                           isSelected
@@ -613,7 +672,10 @@ export function RoleDialog({
                   })}
                   {filteredIcons.length === 0 && (
                     <div className="col-span-full py-6 text-center text-xs text-muted-foreground space-y-1">
-                      <p>No icons matching "{iconSearch}" in {selectedIconCategory}.</p>
+                      <p>
+                        No icons matching "{iconSearch}" in{" "}
+                        {selectedIconCategory}.
+                      </p>
                       <button
                         type="button"
                         onClick={() => {
@@ -651,7 +713,8 @@ export function RoleDialog({
                 <div className="p-2.5 rounded-xl bg-muted/20 border border-border/60 space-y-2.5">
                   <div className="flex flex-wrap gap-2 items-center">
                     {PRESET_COLORS.map((c) => {
-                      const isSelected = colorTokens.hex.toLowerCase() === c.hex.toLowerCase();
+                      const isSelected =
+                        colorTokens.hex.toLowerCase() === c.hex.toLowerCase();
                       return (
                         <button
                           key={c.id}
@@ -665,7 +728,9 @@ export function RoleDialog({
                           }`}
                           style={{ backgroundColor: c.hex }}
                         >
-                          {isSelected && <Check className="h-3 w-3 text-white drop-shadow-sm" />}
+                          {isSelected && (
+                            <Check className="h-3 w-3 text-white drop-shadow-sm" />
+                          )}
                         </button>
                       );
                     })}
@@ -684,13 +749,18 @@ export function RoleDialog({
                           title="Open color wheel"
                         />
                       </div>
-                      <Label htmlFor="custom-color-picker" className="text-xs font-medium text-muted-foreground cursor-pointer">
+                      <Label
+                        htmlFor="custom-color-picker"
+                        className="text-xs font-medium text-muted-foreground cursor-pointer"
+                      >
                         Custom Color Picker
                       </Label>
                     </div>
 
                     <div className="flex items-center gap-1.5 max-w-[150px]">
-                      <span className="text-xs text-muted-foreground font-mono">Hex:</span>
+                      <span className="text-xs text-muted-foreground font-mono">
+                        Hex:
+                      </span>
                       <Input
                         value={customHex}
                         onChange={(e) => handleCustomHexChange(e.target.value)}
@@ -745,47 +815,51 @@ export function RoleDialog({
                 </div>
               </div>
 
-              {Object.entries(groupedPermissions).map(([categoryName, perms]) => (
-                <div key={categoryName} className="space-y-2">
-                  <h5 className="text-xs font-bold text-muted-foreground uppercase tracking-wider">
-                    {categoryName}
-                  </h5>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    {perms.map((p) => {
-                      const isChecked = formData.permissions.includes(p.id);
-                      return (
-                        <div
-                          key={p.id}
-                          onClick={() => togglePermission(p.id)}
-                          className={`p-3 rounded-xl border transition-all cursor-pointer select-none flex items-start gap-2.5 ${
-                            isChecked
-                              ? "bg-accent/10 border-accent/40 shadow-xs"
-                              : "bg-card border-border/60 hover:bg-muted/50 hover:border-border"
-                          }`}
-                        >
+              {Object.entries(groupedPermissions).map(
+                ([categoryName, perms]) => (
+                  <div key={categoryName} className="space-y-2">
+                    <h5 className="text-xs font-bold text-muted-foreground uppercase tracking-wider">
+                      {categoryName}
+                    </h5>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {perms.map((p) => {
+                        const isChecked = formData.permissions.includes(p.id);
+                        return (
                           <div
-                            className={`h-4 w-4 rounded mt-0.5 flex items-center justify-center border transition-all shrink-0 ${
+                            key={p.id}
+                            onClick={() => togglePermission(p.id)}
+                            className={`p-3 rounded-xl border transition-all cursor-pointer select-none flex items-start gap-2.5 ${
                               isChecked
-                                ? "bg-accent border-accent text-accent-foreground"
-                                : "border-muted-foreground/40 bg-background"
+                                ? "bg-accent/10 border-accent/40 shadow-xs"
+                                : "bg-card border-border/60 hover:bg-muted/50 hover:border-border"
                             }`}
                           >
-                            {isChecked && <Check className="h-3 w-3 stroke-[3]" />}
+                            <div
+                              className={`h-4 w-4 rounded mt-0.5 flex items-center justify-center border transition-all shrink-0 ${
+                                isChecked
+                                  ? "bg-accent border-accent text-accent-foreground"
+                                  : "border-muted-foreground/40 bg-background"
+                              }`}
+                            >
+                              {isChecked && (
+                                <Check className="h-3 w-3 stroke-[3]" />
+                              )}
+                            </div>
+                            <div className="min-w-0">
+                              <p className="text-xs font-semibold text-foreground leading-tight">
+                                {p.name}
+                              </p>
+                              <p className="text-[11px] text-muted-foreground mt-0.5 line-clamp-2 leading-relaxed">
+                                {p.description}
+                              </p>
+                            </div>
                           </div>
-                          <div className="min-w-0">
-                            <p className="text-xs font-semibold text-foreground leading-tight">
-                              {p.name}
-                            </p>
-                            <p className="text-[11px] text-muted-foreground mt-0.5 line-clamp-2 leading-relaxed">
-                              {p.description}
-                            </p>
-                          </div>
-                        </div>
-                      );
-                    })}
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
-              ))}
+                ),
+              )}
             </div>
           )}
         </form>
@@ -808,7 +882,11 @@ export function RoleDialog({
                 <Button
                   type="button"
                   variant="outline"
-                  onClick={() => setActiveTab(activeTab === "permissions" ? "visuals" : "general")}
+                  onClick={() =>
+                    setActiveTab(
+                      activeTab === "permissions" ? "visuals" : "general",
+                    )
+                  }
                   className="text-xs h-9 font-medium"
                 >
                   ← Back
@@ -818,10 +896,16 @@ export function RoleDialog({
               {activeTab !== "permissions" ? (
                 <Button
                   type="button"
-                  onClick={() => setActiveTab(activeTab === "general" ? "visuals" : "permissions")}
+                  onClick={() =>
+                    setActiveTab(
+                      activeTab === "general" ? "visuals" : "permissions",
+                    )
+                  }
                   className="text-xs h-9 bg-accent text-accent-foreground hover:bg-accent/90 font-medium"
                 >
-                  {activeTab === "general" ? "Next: Theme →" : "Next: Privileges →"}
+                  {activeTab === "general"
+                    ? "Next: Theme →"
+                    : "Next: Privileges →"}
                 </Button>
               ) : (
                 <Button
@@ -855,7 +939,11 @@ export function RoleDialog({
                   disabled={!formData.name.trim() || isSubmitting}
                   className="text-xs h-9 flex-1 bg-primary text-primary-foreground hover:bg-primary/90 font-semibold"
                 >
-                  {isSubmitting ? "Saving..." : isEditing ? "Save Role Changes" : "Create Role"}
+                  {isSubmitting
+                    ? "Saving..."
+                    : isEditing
+                      ? "Save Role Changes"
+                      : "Create Role"}
                 </Button>
               </div>
             ) : (
@@ -926,9 +1014,12 @@ export function RoleDialog({
                 disabled={!formData.name.trim() || isSubmitting}
                 className="text-xs bg-primary text-primary-foreground hover:bg-primary/90 font-semibold"
               >
-                {isSubmitting ? "Saving..." : isEditing ? "Save Role Changes" : "Create Role"}
+                {isSubmitting
+                  ? "Saving..."
+                  : isEditing
+                    ? "Save Role Changes"
+                    : "Create Role"}
               </Button>
-
             </div>
           </div>
         </DialogFooter>

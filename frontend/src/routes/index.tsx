@@ -1,4 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { useQuery } from "@tanstack/react-query";
 import {
   Card,
   CardContent,
@@ -9,15 +10,10 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 import { useRole } from "@/lib/role-context";
-import {
-  STATS,
-  getCurrentUser,
-  RECENT_ACTIVITY,
-  TIMETABLE,
-  RESULTS,
-  PERFORMANCE_TREND,
-  STUDENTS,
-} from "@/lib/mock-data";
+import { useAuth } from "@/lib/auth-context";
+import { api } from "@/lib/api";
+import { GradePill } from "@/modules/gradebook/components/report-card";
+import { STATS, RECENT_ACTIVITY, TIMETABLE, STUDENTS } from "@/lib/mock-data";
 import {
   Users,
   GraduationCap,
@@ -41,7 +37,7 @@ import {
 export const Route = createFileRoute("/")({
   head: () => ({
     meta: [
-      { title: "Dashboard — Northgate Academy" },
+      { title: "Dashboard — Classroom Suite" },
       {
         name: "description",
         content: "Classroom management dashboard for staff and students.",
@@ -82,7 +78,6 @@ function StatCard({
 
 function Dashboard() {
   const { role } = useRole();
-  const user = getCurrentUser(role);
   const today = new Date().toLocaleDateString("en-US", {
     weekday: "long",
     month: "long",
@@ -98,6 +93,57 @@ function Dashboard() {
   );
   const todaysClasses = TIMETABLE.schedule[todayIdx];
 
+  // Learners follow their own scores; faculty the averages of recent assessments
+  const { user: account } = useAuth();
+  const isLearner = role === "student" || role === "parent";
+  const analytics = useQuery({
+    queryKey: [
+      "gradebook",
+      "performance",
+      account.institution_id,
+      undefined,
+      undefined,
+    ],
+    queryFn: () => api.getPerformanceAnalytics(),
+    enabled: isLearner,
+  });
+  const reportCard = useQuery({
+    queryKey: [
+      "gradebook",
+      "report-card",
+      account.institution_id,
+      undefined,
+      undefined,
+    ],
+    queryFn: () => api.getStudentReportCard(),
+    enabled: isLearner,
+  });
+  const recent = useQuery({
+    queryKey: [
+      "gradebook",
+      "assessments",
+      account.institution_id,
+      undefined,
+      undefined,
+      undefined,
+    ],
+    queryFn: () => api.getAssessments(),
+    enabled: !isLearner,
+  });
+  const trend = isLearner
+    ? (analytics.data?.progression_trend ?? []).map((p) => ({
+        label: p.label,
+        score: p.score,
+      }))
+    : (recent.data?.assessments ?? [])
+        .filter((a) => a.average_percentage !== null)
+        .slice(0, 8)
+        .reverse()
+        .map((a) => ({
+          label: `${a.course_code} · ${a.title}`,
+          score: a.average_percentage,
+        }));
+
   return (
     <div className="space-y-6">
       {/* Hero */}
@@ -107,7 +153,12 @@ function Dashboard() {
       >
         <p className="text-sm opacity-80">{today}</p>
         <h1 className="text-2xl md:text-3xl font-semibold mt-1">
-          Welcome back, {user.name.split(" ")[0]}
+          Welcome back,{" "}
+          {
+            account.name
+              .replace(/^(Dr|Mr|Mrs|Ms|Prof)\.?\s+/i, "")
+              .split(" ")[0]
+          }
         </h1>
         <p className="opacity-80 mt-2 max-w-2xl text-sm md:text-base">
           {role === "admin" &&
@@ -195,60 +246,78 @@ function Dashboard() {
         <Card className="lg:col-span-2 shadow-[var(--shadow-soft)] border-border/60">
           <CardHeader>
             <CardTitle>
-              {role === "student" ? "My Performance Trend" : "Attendance Trend"}
+              {isLearner
+                ? role === "parent"
+                  ? "Ward's Performance Trend"
+                  : "My Performance Trend"
+                : "Recent Assessment Averages"}
             </CardTitle>
             <CardDescription>
-              {role === "student"
-                ? "Term-by-term scores"
-                : "School-wide attendance over recent terms"}
+              {isLearner
+                ? "Weighted score month by month"
+                : "Class average of the latest graded assessments"}
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <ResponsiveContainer width="100%" height={260}>
-              <AreaChart data={PERFORMANCE_TREND}>
-                <defs>
-                  <linearGradient id="g1" x1="0" y1="0" x2="0" y2="1">
-                    <stop
-                      offset="0%"
-                      stopColor="oklch(0.55 0.13 255)"
-                      stopOpacity={0.4}
-                    />
-                    <stop
-                      offset="100%"
-                      stopColor="oklch(0.55 0.13 255)"
-                      stopOpacity={0}
-                    />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid
-                  strokeDasharray="3 3"
-                  stroke="oklch(0.9 0.015 250)"
-                />
-                <XAxis
-                  dataKey="term"
-                  stroke="oklch(0.5 0.03 260)"
-                  fontSize={12}
-                />
-                <YAxis
-                  stroke="oklch(0.5 0.03 260)"
-                  fontSize={12}
-                  domain={[60, 100]}
-                />
-                <Tooltip
-                  contentStyle={{
-                    borderRadius: 8,
-                    border: "1px solid oklch(0.9 0.015 250)",
-                  }}
-                />
-                <Area
-                  type="monotone"
-                  dataKey="score"
-                  stroke="oklch(0.4 0.13 258)"
-                  strokeWidth={2.5}
-                  fill="url(#g1)"
-                />
-              </AreaChart>
-            </ResponsiveContainer>
+            {trend.length === 0 ? (
+              <div className="flex h-[260px] items-center justify-center rounded-xl border border-dashed border-border text-sm text-muted-foreground">
+                {analytics.isLoading || recent.isLoading
+                  ? "Loading…"
+                  : "Scores appear here once assessments are graded."}
+              </div>
+            ) : (
+              <ResponsiveContainer width="100%" height={260}>
+                <AreaChart data={trend}>
+                  <defs>
+                    <linearGradient id="g1" x1="0" y1="0" x2="0" y2="1">
+                      <stop
+                        offset="0%"
+                        stopColor="oklch(0.55 0.13 255)"
+                        stopOpacity={0.4}
+                      />
+                      <stop
+                        offset="100%"
+                        stopColor="oklch(0.55 0.13 255)"
+                        stopOpacity={0}
+                      />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid
+                    strokeDasharray="3 3"
+                    stroke="oklch(0.9 0.015 250)"
+                  />
+                  <XAxis
+                    dataKey="label"
+                    stroke="oklch(0.5 0.03 260)"
+                    fontSize={12}
+                    tickFormatter={(v: string) => v.split(" · ")[0]}
+                  />
+                  <YAxis
+                    stroke="oklch(0.5 0.03 260)"
+                    fontSize={12}
+                    domain={[0, 100]}
+                    unit="%"
+                  />
+                  <Tooltip
+                    formatter={(value: unknown) => [
+                      `${value}%`,
+                      isLearner ? "Score" : "Class average",
+                    ]}
+                    contentStyle={{
+                      borderRadius: 8,
+                      border: "1px solid oklch(0.9 0.015 250)",
+                    }}
+                  />
+                  <Area
+                    type="monotone"
+                    dataKey="score"
+                    stroke="oklch(0.4 0.13 258)"
+                    strokeWidth={2}
+                    fill="url(#g1)"
+                  />
+                </AreaChart>
+              </ResponsiveContainer>
+            )}
           </CardContent>
         </Card>
 
@@ -281,27 +350,41 @@ function Dashboard() {
 
       {/* Bottom row */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {role === "student" ? (
+        {isLearner ? (
           <Card className="lg:col-span-2 shadow-[var(--shadow-soft)] border-border/60">
             <CardHeader>
               <CardTitle>Latest Results</CardTitle>
-              <CardDescription>Most recent assessment marks</CardDescription>
+              <CardDescription>
+                {reportCard.data
+                  ? `Subject standing · ${reportCard.data.term_name}`
+                  : "Subject standing this term"}
+              </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
-              {RESULTS.slice(0, 5).map((r) => (
-                <div key={r.subject} className="flex items-center gap-4">
+              {reportCard.data?.subjects.length === 0 && (
+                <p className="text-sm text-muted-foreground">
+                  No graded assessments yet this term.
+                </p>
+              )}
+              {reportCard.error && (
+                <p className="text-sm text-muted-foreground">
+                  Results are not available for this account.
+                </p>
+              )}
+              {reportCard.data?.subjects.slice(0, 5).map((r) => (
+                <div key={r.course_id} className="flex items-center gap-4">
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center justify-between mb-1">
-                      <span className="text-sm font-medium">{r.subject}</span>
-                      <span className="text-sm text-muted-foreground">
-                        {r.marks}/{r.max}
+                      <span className="text-sm font-medium">
+                        {r.course_name}
+                      </span>
+                      <span className="text-sm text-muted-foreground tabular-nums">
+                        {r.percentage}%
                       </span>
                     </div>
-                    <Progress value={(r.marks / r.max) * 100} className="h-2" />
+                    <Progress value={r.percentage} className="h-2" />
                   </div>
-                  <Badge variant="secondary" className="font-mono">
-                    {r.grade}
-                  </Badge>
+                  <GradePill grade={r.grade} />
                 </div>
               ))}
             </CardContent>

@@ -616,23 +616,28 @@ const seedDefaultAcademicTerm = `-- name: SeedDefaultAcademicTerm :exec
 INSERT INTO academic_terms (institution_id, name, code, start_date, end_date, is_current, status)
 SELECT i.id, $1::VARCHAR, $2::VARCHAR, $3::DATE, $4::DATE, TRUE, 'active'
 FROM institutions i
-WHERE NOT EXISTS (SELECT 1 FROM academic_terms t WHERE t.institution_id = i.id)
+WHERE ($5::INT IS NULL OR i.id = $5::INT)
+  AND NOT EXISTS (SELECT 1 FROM academic_terms t WHERE t.institution_id = i.id)
 ON CONFLICT DO NOTHING
 `
 
 type SeedDefaultAcademicTermParams struct {
-	Name      string      `json:"name"`
-	Code      string      `json:"code"`
-	StartDate pgtype.Date `json:"start_date"`
-	EndDate   pgtype.Date `json:"end_date"`
+	Name          string      `json:"name"`
+	Code          string      `json:"code"`
+	StartDate     pgtype.Date `json:"start_date"`
+	EndDate       pgtype.Date `json:"end_date"`
+	InstitutionID pgtype.Int4 `json:"institution_id"`
 }
 
+// Seeds institutions without terms: just institution_id when it is given
+// (registration, under row-level security), else every one (startup).
 func (q *Queries) SeedDefaultAcademicTerm(ctx context.Context, arg SeedDefaultAcademicTermParams) error {
 	_, err := q.db.Exec(ctx, seedDefaultAcademicTerm,
 		arg.Name,
 		arg.Code,
 		arg.StartDate,
 		arg.EndDate,
+		arg.InstitutionID,
 	)
 	return err
 }
@@ -642,12 +647,18 @@ INSERT INTO grades (institution_id, name, code, level_order)
 SELECT i.id, 'Grade ' || s.n, 'G' || s.n, s.n
 FROM institutions i
 CROSS JOIN generate_series(1, $1::INT) AS s(n)
-WHERE NOT EXISTS (SELECT 1 FROM grades g WHERE g.institution_id = i.id)
+WHERE ($2::INT IS NULL OR i.id = $2::INT)
+  AND NOT EXISTS (SELECT 1 FROM grades g WHERE g.institution_id = i.id)
 ON CONFLICT DO NOTHING
 `
 
-func (q *Queries) SeedDefaultGrades(ctx context.Context, gradeCount int32) error {
-	_, err := q.db.Exec(ctx, seedDefaultGrades, gradeCount)
+type SeedDefaultGradesParams struct {
+	GradeCount    int32       `json:"grade_count"`
+	InstitutionID pgtype.Int4 `json:"institution_id"`
+}
+
+func (q *Queries) SeedDefaultGrades(ctx context.Context, arg SeedDefaultGradesParams) error {
+	_, err := q.db.Exec(ctx, seedDefaultGrades, arg.GradeCount, arg.InstitutionID)
 	return err
 }
 

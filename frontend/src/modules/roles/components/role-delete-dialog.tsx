@@ -49,15 +49,19 @@ export function RoleDeleteDialog({
             <AlertDialogDescription className="text-xs text-muted-foreground mt-1.5 leading-relaxed">
               {isSystem ? (
                 <span>
-                  <strong>{roleToDelete.name}</strong> is a core system role required for the
-                  fundamental architecture of Northgate Academy. It cannot be deleted to prevent
-                  orphan accounts and permission deadlock.
+                  <strong>{roleToDelete.name}</strong> is a core system role
+                  required for the fundamental architecture of your institution.
+                  It cannot be deleted to prevent orphan accounts and permission
+                  deadlock.
                 </span>
               ) : (
                 <span>
-                  Are you sure you want to permanently delete the <strong>{roleToDelete.name}</strong>{" "}
-                  role? This role currently has <strong>{roleToDelete.userCount} assigned personnel</strong>.
-                  Their permissions will be revoked until reassigned. This action cannot be undone.
+                  Are you sure you want to permanently delete the{" "}
+                  <strong>{roleToDelete.name}</strong> role? This role currently
+                  has{" "}
+                  <strong>{roleToDelete.userCount} assigned personnel</strong>.
+                  Their permissions will be revoked until reassigned. This
+                  action cannot be undone.
                 </span>
               )}
             </AlertDialogDescription>

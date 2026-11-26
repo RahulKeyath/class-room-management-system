@@ -9,6 +9,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/auth"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/httpx"
 )
 
 const testSecret = "test-secret"
@@ -169,8 +170,8 @@ func TestValidPhone(t *testing.T) {
 		"1+2345678":        false,
 		"1234567890123456": false,
 	} {
-		if got := validPhone(phone); got != want {
-			t.Errorf("validPhone(%q) = %v, want %v", phone, got, want)
+		if got := httpx.ValidPhone(phone); got != want {
+			t.Errorf("ValidPhone(%q) = %v, want %v", phone, got, want)
 		}
 	}
 }

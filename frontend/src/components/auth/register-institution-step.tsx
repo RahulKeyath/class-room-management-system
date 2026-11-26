@@ -10,12 +10,15 @@ import {
   Loader2,
   ShieldCheck,
   Sparkles,
+  UserCog,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api, apiErrorMessage } from "@/lib/api";
+import { useAuth } from "@/lib/auth-context";
 import {
   type Institution,
   findInstitutionByCodeOrDomain,
+  saveLastInstitution,
 } from "@/lib/institutions";
 
 const INSTITUTION_TYPES: Institution["type"][] = [
@@ -36,6 +39,9 @@ const GRADIENT_PRESETS = [
 const CURRENT_YEAR = new Date().getFullYear();
 const DOMAIN_PATTERN = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/;
 const STOP_WORDS = new Set(["of", "and", "the", "for", "at", "in"]);
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// Matches the server's rule for the administrator's password
+const MIN_PASSWORD_LENGTH = 12;
 
 interface FormState {
   name: string;
@@ -47,6 +53,10 @@ interface FormState {
   domain: string;
   established: string;
   gradient: string;
+  adminName: string;
+  adminEmail: string;
+  adminPassword: string;
+  adminPasswordConfirm: string;
 }
 
 const INITIAL_FORM: FormState = {
@@ -59,6 +69,10 @@ const INITIAL_FORM: FormState = {
   domain: "",
   established: "",
   gradient: GRADIENT_PRESETS[0].value,
+  adminName: "",
+  adminEmail: "",
+  adminPassword: "",
+  adminPasswordConfirm: "",
 };
 
 /** "Horizon Institute of Technology" → "HIT-01" */
@@ -102,6 +116,13 @@ function validate(
     return `Campus code ${form.code.trim().toUpperCase()} is already registered.`;
   if (findInstitutionByCodeOrDomain(institutions, domain))
     return `The domain ${domain} is already linked to an institution.`;
+  if (!form.adminName.trim()) return "Administrator name is required.";
+  if (!EMAIL_PATTERN.test(form.adminEmail.trim()))
+    return "Enter a valid administrator email.";
+  if ([...form.adminPassword].length < MIN_PASSWORD_LENGTH)
+    return `The administrator password must be at least ${MIN_PASSWORD_LENGTH} characters.`;
+  if (form.adminPassword !== form.adminPasswordConfirm)
+    return "The administrator passwords do not match.";
   return undefined;
 }
 
@@ -161,6 +182,7 @@ export const RegisterInstitutionStep = memo(function RegisterInstitutionStep({
   onSuccess: (inst: Institution) => void;
 }) {
   const queryClient = useQueryClient();
+  const { login } = useAuth();
   const [form, setForm] = useState<FormState>(INITIAL_FORM);
   const [codeEdited, setCodeEdited] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -178,7 +200,7 @@ export const RegisterInstitutionStep = memo(function RegisterInstitutionStep({
 
   const preview = useMemo<Institution>(
     () => ({
-      id: "preview",
+      id: 0,
       name: form.name.trim() || "Horizon Institute of Technology",
       shortName: form.shortName.trim() || "Horizon",
       code: form.code.trim().toUpperCase() || "HIT-01",
@@ -207,15 +229,27 @@ export const RegisterInstitutionStep = memo(function RegisterInstitutionStep({
     setIsSubmitting(true);
     try {
       const { id: _id, ...data } = preview;
-      const newInst = await api.createInstitution({
+      const adminEmail = form.adminEmail.trim().toLowerCase();
+      const newInst = await api.registerInstitution({
         ...data,
         motto: `Est. ${data.established} — ${data.campus}, ${data.city}.`,
+        adminName: form.adminName.trim(),
+        adminEmail,
+        adminPassword: form.adminPassword,
       });
       await queryClient.invalidateQueries({ queryKey: ["institutions"] });
-      toast.success("Institution Registered!", {
-        description: `${newInst.name} is ready. Sign in to your new portal.`,
+      saveLastInstitution(newInst);
+      // The administrator account exists now, so sign straight in
+      const signedIn = await login({
+        email: adminEmail,
+        password: form.adminPassword,
       });
-      onSuccess(newInst);
+      toast.success("Institution Registered!", {
+        description: signedIn
+          ? `${newInst.name} is ready. You are signed in as its administrator.`
+          : `${newInst.name} is ready. Sign in with ${adminEmail}.`,
+      });
+      if (!signedIn) onSuccess(newInst);
     } catch (err) {
       toast.error("Registration failed", { description: apiErrorMessage(err) });
     } finally {
@@ -367,6 +401,53 @@ export const RegisterInstitutionStep = memo(function RegisterInstitutionStep({
           </div>
         </section>
 
+        {/* Initial Administrator */}
+        <section className="rounded-2xl border border-border/80 bg-card/60 p-4 sm:p-5 shadow-xs">
+          <SectionHeading
+            icon={UserCog}
+            title="Initial Administrator"
+            hint="The account that manages this portal; you can add staff later"
+          />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Field
+              id="reg-admin-name"
+              label="Full Name"
+              placeholder="e.g. Dr. Asha Menon"
+              value={form.adminName}
+              onChange={(e) => update("adminName", e.target.value)}
+              autoComplete="name"
+              maxLength={100}
+            />
+            <Field
+              id="reg-admin-email"
+              label="Email"
+              type="email"
+              placeholder="e.g. principal@horizon.edu"
+              value={form.adminEmail}
+              onChange={(e) => update("adminEmail", e.target.value)}
+              autoComplete="email"
+              maxLength={255}
+            />
+            <Field
+              id="reg-admin-password"
+              label={`Password (${MIN_PASSWORD_LENGTH}+ characters)`}
+              type="password"
+              value={form.adminPassword}
+              onChange={(e) => update("adminPassword", e.target.value)}
+              autoComplete="new-password"
+              maxLength={128}
+            />
+            <Field
+              id="reg-admin-password-confirm"
+              label="Confirm Password"
+              type="password"
+              value={form.adminPasswordConfirm}
+              onChange={(e) => update("adminPasswordConfirm", e.target.value)}
+              autoComplete="new-password"
+              maxLength={128}
+            />
+          </div>
+        </section>
 
         {/* Actions */}
         <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5 pt-1">

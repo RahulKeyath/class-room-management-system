@@ -743,114 +743,106 @@ func (q *Queries) SeedDemoAttendance(ctx context.Context, arg SeedDemoAttendance
 	return result.RowsAffected(), nil
 }
 
-const upsertDailyAttendanceRecord = `-- name: UpsertDailyAttendanceRecord :one
+const upsertDailyAttendanceRecords = `-- name: UpsertDailyAttendanceRecords :execrows
 INSERT INTO attendance_records (
     institution_id, academic_term_id, section_id, student_id, date, period_id, status, marked_by_user_id, remarks, updated_at
-) VALUES (
-    $1, $2, $3, $4, $5, NULL, $6, $7, $8, NOW()
 )
+SELECT
+    $1::INT, $2::INT, $3::BIGINT, r.student_id,
+    $4::DATE, NULL, r.status, $5::BIGINT, r.remarks, NOW()
+FROM (
+    SELECT
+        unnest($6::BIGINT[]) AS student_id,
+        unnest($7::TEXT[]) AS status,
+        unnest($8::TEXT[]) AS remarks
+) r
 ON CONFLICT (institution_id, section_id, student_id, date) WHERE period_id IS NULL
 DO UPDATE SET
     status = EXCLUDED.status,
     remarks = EXCLUDED.remarks,
     marked_by_user_id = EXCLUDED.marked_by_user_id,
     updated_at = NOW()
-RETURNING id, institution_id, academic_term_id, section_id, student_id, date, period_id, status, marked_by_user_id, remarks, created_at, updated_at
 `
 
-type UpsertDailyAttendanceRecordParams struct {
+type UpsertDailyAttendanceRecordsParams struct {
 	InstitutionID  int32       `json:"institution_id"`
 	AcademicTermID int32       `json:"academic_term_id"`
 	SectionID      int64       `json:"section_id"`
-	StudentID      int64       `json:"student_id"`
 	Date           pgtype.Date `json:"date"`
-	Status         string      `json:"status"`
 	MarkedByUserID int64       `json:"marked_by_user_id"`
-	Remarks        string      `json:"remarks"`
+	StudentIds     []int64     `json:"student_ids"`
+	Statuses       []string    `json:"statuses"`
+	Remarks        []string    `json:"remarks"`
 }
 
-func (q *Queries) UpsertDailyAttendanceRecord(ctx context.Context, arg UpsertDailyAttendanceRecordParams) (AttendanceRecord, error) {
-	row := q.db.QueryRow(ctx, upsertDailyAttendanceRecord,
+// A section's attendance for a day is written in one statement, a row per
+// student (student_ids, statuses and remarks are parallel arrays, which
+// unnest side by side in the select list). Batches
+// never name a student twice, which ON CONFLICT DO UPDATE requires.
+func (q *Queries) UpsertDailyAttendanceRecords(ctx context.Context, arg UpsertDailyAttendanceRecordsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, upsertDailyAttendanceRecords,
 		arg.InstitutionID,
 		arg.AcademicTermID,
 		arg.SectionID,
-		arg.StudentID,
 		arg.Date,
-		arg.Status,
 		arg.MarkedByUserID,
+		arg.StudentIds,
+		arg.Statuses,
 		arg.Remarks,
 	)
-	var i AttendanceRecord
-	err := row.Scan(
-		&i.ID,
-		&i.InstitutionID,
-		&i.AcademicTermID,
-		&i.SectionID,
-		&i.StudentID,
-		&i.Date,
-		&i.PeriodID,
-		&i.Status,
-		&i.MarkedByUserID,
-		&i.Remarks,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
-const upsertPeriodAttendanceRecord = `-- name: UpsertPeriodAttendanceRecord :one
+const upsertPeriodAttendanceRecords = `-- name: UpsertPeriodAttendanceRecords :execrows
 INSERT INTO attendance_records (
     institution_id, academic_term_id, section_id, student_id, date, period_id, status, marked_by_user_id, remarks, updated_at
-) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9, NOW()
 )
+SELECT
+    $1::INT, $2::INT, $3::BIGINT, r.student_id,
+    $4::DATE, $5::INT, r.status, $6::BIGINT, r.remarks, NOW()
+FROM (
+    SELECT
+        unnest($7::BIGINT[]) AS student_id,
+        unnest($8::TEXT[]) AS status,
+        unnest($9::TEXT[]) AS remarks
+) r
 ON CONFLICT (institution_id, section_id, student_id, date, period_id) WHERE period_id IS NOT NULL
 DO UPDATE SET
     status = EXCLUDED.status,
     remarks = EXCLUDED.remarks,
     marked_by_user_id = EXCLUDED.marked_by_user_id,
     updated_at = NOW()
-RETURNING id, institution_id, academic_term_id, section_id, student_id, date, period_id, status, marked_by_user_id, remarks, created_at, updated_at
 `
 
-type UpsertPeriodAttendanceRecordParams struct {
+type UpsertPeriodAttendanceRecordsParams struct {
 	InstitutionID  int32       `json:"institution_id"`
 	AcademicTermID int32       `json:"academic_term_id"`
 	SectionID      int64       `json:"section_id"`
-	StudentID      int64       `json:"student_id"`
 	Date           pgtype.Date `json:"date"`
-	PeriodID       pgtype.Int4 `json:"period_id"`
-	Status         string      `json:"status"`
+	PeriodID       int32       `json:"period_id"`
 	MarkedByUserID int64       `json:"marked_by_user_id"`
-	Remarks        string      `json:"remarks"`
+	StudentIds     []int64     `json:"student_ids"`
+	Statuses       []string    `json:"statuses"`
+	Remarks        []string    `json:"remarks"`
 }
 
-func (q *Queries) UpsertPeriodAttendanceRecord(ctx context.Context, arg UpsertPeriodAttendanceRecordParams) (AttendanceRecord, error) {
-	row := q.db.QueryRow(ctx, upsertPeriodAttendanceRecord,
+func (q *Queries) UpsertPeriodAttendanceRecords(ctx context.Context, arg UpsertPeriodAttendanceRecordsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, upsertPeriodAttendanceRecords,
 		arg.InstitutionID,
 		arg.AcademicTermID,
 		arg.SectionID,
-		arg.StudentID,
 		arg.Date,
 		arg.PeriodID,
-		arg.Status,
 		arg.MarkedByUserID,
+		arg.StudentIds,
+		arg.Statuses,
 		arg.Remarks,
 	)
-	var i AttendanceRecord
-	err := row.Scan(
-		&i.ID,
-		&i.InstitutionID,
-		&i.AcademicTermID,
-		&i.SectionID,
-		&i.StudentID,
-		&i.Date,
-		&i.PeriodID,
-		&i.Status,
-		&i.MarkedByUserID,
-		&i.Remarks,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-	)
-	return i, err
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

@@ -78,14 +78,14 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
       meta: [
         { charSet: "utf-8" },
         { name: "viewport", content: "width=device-width, initial-scale=1" },
-        { title: "Northgate Academy — Classroom Management Suite" },
+        { title: "Classroom Suite — Institutional Classroom Management" },
         {
           name: "description",
           content:
-            "Northgate Academy institutional management and classroom suite.",
+            "Multi-institution classroom management: academics, attendance, timetables and results.",
         },
-        { name: "author", content: "Northgate Academy" },
-        { property: "og:title", content: "Northgate Academy" },
+        { name: "author", content: "Classroom Suite" },
+        { property: "og:title", content: "Classroom Suite" },
         {
           property: "og:description",
           content: "Institutional Portal and Classroom Management Suite",

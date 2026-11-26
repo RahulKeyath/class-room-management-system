@@ -1,6 +1,6 @@
 import { memo } from "react";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import type { DbInstitutionalRole } from "@/lib/api";
+import type { PublicRole } from "@/lib/api";
 import { CURRENT_USER, type Role } from "@/lib/mock-data";
 import { PERSONA_LABELS } from "./auth-constants";
 
@@ -10,7 +10,7 @@ export const QuickLoginGrid = memo(function QuickLoginGrid({
   isLoading,
   onQuickLogin,
 }: {
-  roleOptions: DbInstitutionalRole[];
+  roleOptions: PublicRole[];
   selectedRole: Role;
   isLoading: boolean;
   onQuickLogin: (role: Role) => void;
