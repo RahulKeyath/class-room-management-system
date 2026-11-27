@@ -9,6 +9,8 @@ import { staffApi } from "./api/staff";
 import { timetableApi } from "./api/timetable";
 import { attendanceApi } from "./api/attendance";
 import { gradebookApi } from "./api/gradebook";
+import { dashboardApi } from "./api/dashboard";
+import { syllabusApi } from "./api/syllabus";
 
 export {
   API_BASE_URL,
@@ -27,6 +29,8 @@ export * from "./api/staff";
 export * from "./api/timetable";
 export * from "./api/attendance";
 export * from "./api/gradebook";
+export * from "./api/dashboard";
+export * from "./api/syllabus";
 
 export const api = {
   ...authApi,
@@ -38,4 +42,6 @@ export const api = {
   ...timetableApi,
   ...attendanceApi,
   ...gradebookApi,
+  ...dashboardApi,
+  ...syllabusApi,
 };

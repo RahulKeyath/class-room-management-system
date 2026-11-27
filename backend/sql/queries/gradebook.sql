@@ -84,8 +84,24 @@ WHERE s.id = sqlc.arg(student_id)::BIGINT
   AND s.institution_id = sqlc.arg(institution_id)::INT;
 
 -- A term's assessments, newest first. A section filter keeps the section's own
--- assessments and those set for its whole grade.
+-- assessments and those set for its whole grade. Each assessment's students
+-- are its section's active students, or its grade's for a grade-wide one,
+-- counted once per section and grade rather than once per assessment.
 -- name: ListAssessments :many
+WITH section_counts AS (
+    SELECT s.section_id, COUNT(*) AS student_count
+    FROM students s
+    WHERE s.institution_id = sqlc.arg(institution_id) AND s.enrollment_status = 'active'
+      AND s.section_id IS NOT NULL
+    GROUP BY s.section_id
+),
+grade_counts AS (
+    SELECT s.grade_id, COUNT(*) AS student_count
+    FROM students s
+    WHERE s.institution_id = sqlc.arg(institution_id) AND s.enrollment_status = 'active'
+      AND s.grade_id IS NOT NULL
+    GROUP BY s.grade_id
+)
 SELECT
     a.id, a.academic_term_id, a.grade_id, a.section_id, a.course_id,
     a.title, a.assessment_type,
@@ -97,17 +113,15 @@ SELECT
     g.name AS grade_name,
     COALESCE(cl.name, '')::TEXT AS class_name,
     COALESCE(cl.section_name, '')::VARCHAR AS section_name,
-    (
-        SELECT COUNT(*) FROM students s
-        WHERE s.institution_id = a.institution_id AND s.enrollment_status = 'active'
-          AND (s.section_id = a.section_id OR (a.section_id IS NULL AND s.grade_id = a.grade_id))
-    )::BIGINT AS student_count,
+    COALESCE(CASE WHEN a.section_id IS NULL THEN gc.student_count ELSE sc.student_count END, 0)::BIGINT AS student_count,
     COUNT(ar.id)::BIGINT AS graded_count,
     COALESCE(ROUND(AVG(ar.marks_obtained * 100 / NULLIF(a.total_marks, 0)), 1), 0)::FLOAT8 AS average_percentage
 FROM assessments a
 JOIN courses c ON a.course_id = c.id
 JOIN grades g ON a.grade_id = g.id
 LEFT JOIN classes cl ON a.section_id = cl.id
+LEFT JOIN section_counts sc ON sc.section_id = a.section_id
+LEFT JOIN grade_counts gc ON a.section_id IS NULL AND gc.grade_id = a.grade_id
 LEFT JOIN assessment_results ar ON ar.assessment_id = a.id AND (ar.marks_obtained IS NOT NULL OR ar.is_absent)
 WHERE a.institution_id = sqlc.arg(institution_id)
   AND a.academic_term_id = sqlc.arg(academic_term_id)
@@ -128,7 +142,7 @@ WHERE a.institution_id = sqlc.arg(institution_id)
             )
       )
   )
-GROUP BY a.id, c.name, c.code, g.name, cl.name, cl.section_name
+GROUP BY a.id, c.name, c.code, g.name, cl.name, cl.section_name, sc.student_count, gc.student_count
 ORDER BY a.assessment_date DESC, a.id DESC;
 
 -- name: GetAssessment :one

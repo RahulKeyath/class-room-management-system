@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/db"
 )
@@ -30,8 +31,14 @@ const statusActive = "active"
 // read again: the longest a suspension or revocation takes to bite.
 const sessionTTL = 30 * time.Second
 
-// maxCachedSessions bounds the session cache's memory.
-const maxCachedSessions = 10_000
+// maxCachedSessions bounds the session cache's memory (an entry is about a
+// hundred bytes): room for every account active at once across a large
+// deployment, so a busy morning does not churn it.
+const maxCachedSessions = 100_000
+
+// sessionLookupTimeout bounds a shared read of an account, which runs apart
+// from the cancellation of the requests waiting on it.
+const sessionLookupTimeout = 5 * time.Second
 
 // dummyHash is verified against when an account has no usable password, so
 // unknown emails take as long to reject as wrong passwords.
@@ -65,7 +72,17 @@ type Service struct {
 
 	mu       sync.Mutex
 	sessions map[int64]cachedSession
-	now      func() time.Time
+	// The cache's capacity: maxCachedSessions, smaller in tests
+	maxSessions int
+	// Bumped by every revocation. A read begun before one is neither cached
+	// nor shared with later requests, as it may predate the revocation.
+	// Revocations are rare, so the reads this costs other accounts are too.
+	epoch uint64
+	// Concurrent cache misses for one account share a single read
+	lookups singleflight.Group
+	// Reads an account's session; GetUserSession outside tests
+	loadSession func(ctx context.Context, userID int64) (db.GetUserSessionRow, error)
+	now         func() time.Time
 }
 
 type cachedSession struct {
@@ -75,11 +92,14 @@ type cachedSession struct {
 
 // NewService creates a new auth service.
 func NewService(pool *pgxpool.Pool, jwtSecret string) *Service {
+	q := db.New(pool)
 	return &Service{
-		q:         db.New(pool),
-		jwtSecret: jwtSecret,
-		sessions:  make(map[int64]cachedSession),
-		now:       time.Now,
+		q:           q,
+		jwtSecret:   jwtSecret,
+		sessions:    make(map[int64]cachedSession),
+		maxSessions: maxCachedSessions,
+		loadSession: q.GetUserSession,
+		now:         time.Now,
 	}
 }
 
@@ -181,7 +201,7 @@ func (s *Service) institutionBrief(ctx context.Context, id int32) (*InstitutionB
 // be active, in the token's institution and role, at the token's version.
 // Accounts are re-read at most every sessionTTL.
 func (s *Service) ValidateSession(ctx context.Context, claims *Claims) error {
-	session, err := s.session(ctx, claims.UserID)
+	session, err := s.session(ctx, claims.UserID, claims.InstitutionID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrSessionRevoked
 	}
@@ -197,46 +217,90 @@ func (s *Service) ValidateSession(ctx context.Context, claims *Claims) error {
 	return nil
 }
 
-func (s *Service) session(ctx context.Context, userID int64) (db.GetUserSessionRow, error) {
+// session is the account's session, from the cache while it is fresh. On a
+// miss, concurrent requests for the account share one read: a burst of a
+// cold account's requests costs the database one query, not one each. The
+// read runs in the request's tenant scope, so only requests in the same
+// institution share it.
+func (s *Service) session(ctx context.Context, userID int64, institutionID int32) (db.GetUserSessionRow, error) {
 	now := s.now()
 	s.mu.Lock()
 	cached, ok := s.sessions[userID]
+	epoch := s.epoch
 	s.mu.Unlock()
 	if ok && now.Before(cached.expires) {
 		return cached.session, nil
 	}
 
-	session, err := s.q.GetUserSession(ctx, userID)
-	if err != nil {
-		return session, err
-	}
+	// The epoch in the key keeps a request made after a revocation from joining
+	// a read begun before it
+	key := strconv.FormatInt(userID, 10) + "/" + strconv.FormatInt(int64(institutionID), 10) + "/" + strconv.FormatUint(epoch, 10)
+	v, err, _ := s.lookups.Do(key, func() (any, error) {
+		// Other requests wait on this read too, so one leaving early must not cancel it
+		lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sessionLookupTimeout)
+		defer cancel()
+		session, err := s.loadSession(lctx, userID)
+		if err != nil {
+			return session, err
+		}
+		s.cache(userID, session, epoch)
+		return session, nil
+	})
+	session, _ := v.(db.GetUserSessionRow)
+	return session, err
+}
 
+// cache keeps a session read at epoch, unless a revocation has happened since.
+// At capacity it drops the expired entries, then, if it is still full, a tenth
+// of the rest, rather than emptying the cache and sending every active
+// account to the database at once.
+func (s *Service) cache(userID int64, session db.GetUserSessionRow, epoch uint64) {
+	now := s.now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.sessions) >= maxCachedSessions {
+	if s.epoch != epoch {
+		return
+	}
+	if _, ok := s.sessions[userID]; !ok && len(s.sessions) >= s.maxSessions {
 		for id, c := range s.sessions {
 			if !now.Before(c.expires) {
 				delete(s.sessions, id)
 			}
 		}
-		if len(s.sessions) >= maxCachedSessions {
-			clear(s.sessions)
+		if len(s.sessions) >= s.maxSessions {
+			evict := max(s.maxSessions/10, 1)
+			// Map order is arbitrary, so this sheds an arbitrary tenth
+			for id := range s.sessions {
+				if evict == 0 {
+					break
+				}
+				delete(s.sessions, id)
+				evict--
+			}
 		}
 	}
 	s.sessions[userID] = cachedSession{session: session, expires: now.Add(sessionTTL)}
-	return session, nil
 }
 
 // RevokeSessions invalidates every token issued to the account so far. Call
-// it whenever an account's password, role or status changes.
+// it whenever an account's password, role or status changes. It takes effect
+// at once: the account's cached session is dropped, and no read begun before
+// the revocation is cached or shared with requests made after it.
 func (s *Service) RevokeSessions(ctx context.Context, userID int64) error {
 	if err := s.q.BumpUserTokenVersion(ctx, userID); err != nil {
 		return fmt.Errorf("failed to revoke sessions: %w", err)
 	}
+	s.dropSession(userID)
+	return nil
+}
+
+// dropSession forgets the account's cached session, and every read of an
+// account under way, once its tokens have been revoked in the database.
+func (s *Service) dropSession(userID int64) {
 	s.mu.Lock()
 	delete(s.sessions, userID)
+	s.epoch++
 	s.mu.Unlock()
-	return nil
 }
 
 // SeedUsers gives each of the demo institutions (those on demoDomains) the

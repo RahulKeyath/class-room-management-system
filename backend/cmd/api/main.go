@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -133,6 +134,7 @@ func (a *app) seed(ctx context.Context) {
 	step("bell schedules and demo timetable", func() error { return a.timetableService.SeedDemoTimetable(ctx) })
 	counted("demo attendance", func() (int64, error) { return a.attendanceService.SeedDemoAttendance(ctx) })
 	counted("demo gradebook", func() (int64, error) { return a.gradebookService.SeedDemoGradebook(ctx) })
+	counted("demo syllabus", func() (int64, error) { return a.syllabusService.SeedDemoSyllabus(ctx) })
 }
 
 // newPool opens the pool requests are served from. Every connection taken
@@ -144,10 +146,17 @@ func newPool(ctx context.Context, cfg config.Config) (*pgxpool.Pool, error) {
 	}
 	poolCfg.MaxConns = cfg.DBMaxConns
 	poolCfg.MinConns = cfg.DBMinConns
-	poolCfg.MaxConnLifetime = time.Hour
+	// Connections are recycled every half hour (jittered, so they do not all
+	// reconnect at once), keeping load spread across database restarts and
+	// failovers; idle ones above MinConns close after five minutes.
+	poolCfg.MaxConnLifetime = 30 * time.Minute
 	poolCfg.MaxConnLifetimeJitter = 5 * time.Minute
-	poolCfg.MaxConnIdleTime = 15 * time.Minute
+	poolCfg.MaxConnIdleTime = 5 * time.Minute
 	poolCfg.HealthCheckPeriod = time.Minute
+	if cfg.DBStatementTimeout > 0 {
+		// Set once per connection at startup, not per query
+		poolCfg.ConnConfig.RuntimeParams["statement_timeout"] = strconv.FormatInt(cfg.DBStatementTimeout.Milliseconds(), 10)
+	}
 	tenant.ConfigurePool(poolCfg)
 
 	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)

@@ -1,4 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
+
+import { RouteRoleGuard } from "@/components/route-role-guard";
+import { ROUTE_ACCESS } from "@/modules/dashboard/feature-catalog";
 import { RolesManager } from "@/modules/roles/components/roles-manager";
 
 export const Route = createFileRoute("/roles")({
@@ -16,5 +19,12 @@ export const Route = createFileRoute("/roles")({
 });
 
 function RolesPage() {
-  return <RolesManager />;
+  return (
+    <RouteRoleGuard
+      allowed={ROUTE_ACCESS["/roles"]}
+      title="Roles & access control"
+    >
+      <RolesManager />
+    </RouteRoleGuard>
+  );
 }

@@ -509,6 +509,36 @@ func TestSessionsFollowTheAccount(t *testing.T) {
 	}
 }
 
+func TestDashboardSummaryRoute(t *testing.T) {
+	e := newEnv(t)
+	s := e.newSchool(t)
+	ctx := context.Background()
+
+	expect(t, e.do(t, http.MethodGet, "/api/v1/dashboard/summary", "", nil), http.StatusUnauthorized, "no token")
+
+	// Sessions are checked as on every route
+	stale := s.token(t, "staff")
+	if _, err := e.owner.Exec(ctx, "UPDATE users SET token_version = token_version + 1 WHERE id = $1", s.accounts["staff"]); err != nil {
+		t.Fatalf("bump: %v", err)
+	}
+	expect(t, e.do(t, http.MethodGet, "/api/v1/dashboard/summary", stale, nil), http.StatusUnauthorized, "revoked token")
+
+	res := e.do(t, http.MethodGet, "/api/v1/dashboard/summary?date=2026-11-16", s.token(t, "admin"), nil)
+	expect(t, res, http.StatusOK, "admin")
+	var sum struct {
+		Role      string          `json:"role"`
+		Supported bool            `json:"supported"`
+		School    json.RawMessage `json:"school"`
+	}
+	res.decode(t, &sum)
+	if sum.Role != "admin" || !sum.Supported || len(sum.School) == 0 {
+		t.Errorf("admin summary = %s", res.body)
+	}
+	if cc := res.header.Get("Cache-Control"); cc != "private, no-store" {
+		t.Errorf("Cache-Control = %q", cc)
+	}
+}
+
 func TestStudentTokenIsRefusedOnStaffEndpoints(t *testing.T) {
 	e := newEnv(t)
 	s := e.newSchool(t)

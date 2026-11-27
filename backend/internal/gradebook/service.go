@@ -14,9 +14,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"golang.org/x/sync/errgroup"
 
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/db"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/dbx"
 )
 
 const dateLayout = "2006-01-02"
@@ -74,12 +74,21 @@ type Actor struct {
 type Service struct {
 	pool *pgxpool.Pool
 	q    *db.Queries
+	// Set on a copy bound to a transaction (InTx), whose reads run in turn
+	serial bool
 }
 
 // NewService creates a new gradebook service backed by the given PostgreSQL
 // connection pool.
 func NewService(pool *pgxpool.Pool) *Service {
 	return &Service{pool: pool, q: db.New(pool)}
+}
+
+// InTx returns a copy of s whose reads run on tx, one query after another, so
+// a caller can gather several services' figures in a single transaction. It
+// holds no pool, so it is for reads only.
+func (s *Service) InTx(tx pgx.Tx) *Service {
+	return &Service{q: s.q.WithTx(tx), serial: true}
 }
 
 // SeedDemoGradebook sets the demo assessments in the demo institutions'
@@ -654,7 +663,73 @@ func (s *Service) SaveMarks(ctx context.Context, actor Actor, req SaveMarksReque
 // studentID. A teacher must be the student's class teacher, as the report card
 // spans every course.
 func (s *Service) GetReportCard(ctx context.Context, actor Actor, studentID *int64, termID *int32) (*StudentReportCardResponse, error) {
-	resp, sectionID, err := s.standings(ctx, actor, studentID, termID)
+	st, term, err := s.studentTerm(ctx, actor, studentID, termID)
+	if err != nil {
+		return nil, err
+	}
+	return s.reportCard(ctx, actor, st, term)
+}
+
+// Learner is a student whose results an actor may see, and the term they are
+// seen in, resolved once (ResolveLearner) to build several of their reports.
+type Learner struct {
+	ref  studentRef
+	term *TermSummary
+}
+
+// StudentID is the learner's student id.
+func (l Learner) StudentID() int64 { return l.ref.id }
+
+// FullName is the learner's name.
+func (l Learner) FullName() string { return l.ref.fullName }
+
+// ClassName is the learner's class, "" when they are not placed in one.
+func (l Learner) ClassName() string { return l.ref.className }
+
+// Wards are a parent's children, nil for anyone else.
+func (l Learner) Wards() []WardItem { return l.ref.wards }
+
+// ResolveLearner resolves whose results the actor may see, as GetReportCard
+// does, in the current term (else every term). A subject teacher, who sees only
+// some of a student's courses, may not ask for one.
+func (s *Service) ResolveLearner(ctx context.Context, actor Actor, studentID *int64) (Learner, error) {
+	st, term, err := s.studentTerm(ctx, actor, studentID, nil)
+	if err != nil {
+		return Learner{}, err
+	}
+	if st.courses != nil {
+		return Learner{}, ErrClassTeacherOnly
+	}
+	return Learner{ref: st, term: term}, nil
+}
+
+// LearnerReportCard is GetReportCard for a resolved learner.
+func (s *Service) LearnerReportCard(ctx context.Context, actor Actor, l Learner) (*StudentReportCardResponse, error) {
+	return s.reportCard(ctx, actor, l.ref, l.term)
+}
+
+// LearnerAnalytics is GetPerformanceAnalytics for a resolved learner, built on
+// their report card when the caller has it already (its rank is not used),
+// else on their results.
+func (s *Service) LearnerAnalytics(ctx context.Context, actor Actor, l Learner, report *StudentReportCardResponse) (*PerformanceAnalyticsResponse, error) {
+	if report == nil {
+		var err error
+		if report, _, err = s.standingsOf(ctx, actor, l.ref, l.term); err != nil {
+			return nil, err
+		}
+	}
+	return s.analytics(ctx, actor, report)
+}
+
+// LearnerTestFeed is GetStudentTestFeed for a resolved learner: every course,
+// unfiltered.
+func (s *Service) LearnerTestFeed(ctx context.Context, actor Actor, l Learner) (*StudentTestFeedResponse, error) {
+	return s.testFeed(ctx, actor, l.ref, l.term, nil, "")
+}
+
+// reportCard is the student's standings in the term, ranked in their section.
+func (s *Service) reportCard(ctx context.Context, actor Actor, st studentRef, term *TermSummary) (*StudentReportCardResponse, error) {
+	resp, sectionID, err := s.standingsOf(ctx, actor, st, term)
 	if err != nil {
 		return nil, err
 	}
@@ -684,10 +759,20 @@ func (s *Service) GetReportCard(ctx context.Context, actor Actor, studentID *int
 // assessment they do best in and their attendance, with their month-by-month
 // progression through the term.
 func (s *Service) GetPerformanceAnalytics(ctx context.Context, actor Actor, studentID *int64, termID *int32) (*PerformanceAnalyticsResponse, error) {
-	report, _, err := s.standings(ctx, actor, studentID, termID)
+	st, term, err := s.studentTerm(ctx, actor, studentID, termID)
 	if err != nil {
 		return nil, err
 	}
+	report, _, err := s.standingsOf(ctx, actor, st, term)
+	if err != nil {
+		return nil, err
+	}
+	return s.analytics(ctx, actor, report)
+}
+
+// analytics measures the student of a report card, as GetPerformanceAnalytics
+// describes.
+func (s *Service) analytics(ctx context.Context, actor Actor, report *StudentReportCardResponse) (*PerformanceAnalyticsResponse, error) {
 	resp := &PerformanceAnalyticsResponse{
 		StudentID:         report.StudentID,
 		StudentName:       report.StudentName,
@@ -703,7 +788,7 @@ func (s *Service) GetPerformanceAnalytics(ctx context.Context, actor Actor, stud
 	term := optInt4(report.TermID)
 
 	// The student's figures are independent reads, fetched side by side on the
-	// pool (each on its own connection, never one transaction)
+	// pool (or in turn, in a caller's transaction: see InTx)
 	var (
 		spreads    []db.GetStudentSubjectConsistencyRow
 		attendance []db.GetStudentCourseAttendanceRateRow
@@ -711,7 +796,7 @@ func (s *Service) GetPerformanceAnalytics(ctx context.Context, actor Actor, stud
 		modalities []db.GetStudentModalityBreakdownRow
 		trend      []db.GetStudentPersonalProgressionRow
 	)
-	g, gctx := errgroup.WithContext(ctx)
+	g, gctx := dbx.NewGroup(ctx, s.serial)
 	g.Go(func() (err error) {
 		spreads, err = s.q.GetStudentSubjectConsistency(gctx, db.GetStudentSubjectConsistencyParams{
 			StudentID: report.StudentID, InstitutionID: actor.InstitutionID, AcademicTermID: term,
@@ -924,6 +1009,11 @@ func (s *Service) GetStudentTestFeed(ctx context.Context, actor Actor, studentID
 	if err != nil {
 		return nil, err
 	}
+	return s.testFeed(ctx, actor, st, term, courseID, filter)
+}
+
+// testFeed is the student's test feed in the term, as GetStudentTestFeed describes.
+func (s *Service) testFeed(ctx context.Context, actor Actor, st studentRef, term *TermSummary, courseID *int32, filter string) (*StudentTestFeedResponse, error) {
 	resp := &StudentTestFeedResponse{
 		Access:          AccessFull,
 		StudentID:       st.id,
@@ -1037,15 +1127,12 @@ func (s *Service) GetStudentTestFeed(ctx context.Context, actor Actor, studentID
 	return resp, nil
 }
 
-// standings resolves whose results the actor may see and in which term, and
-// sums up the student's standing in each course of it from released results.
-// It also returns the student's section, for ranking them in it. It spans
-// every course, so a subject teacher may not ask for it.
-func (s *Service) standings(ctx context.Context, actor Actor, studentID *int64, termID *int32) (*StudentReportCardResponse, pgtype.Int8, error) {
-	st, term, err := s.studentTerm(ctx, actor, studentID, termID)
-	if err != nil {
-		return nil, pgtype.Int8{}, err
-	}
+// standingsOf sums up a student's standing in each course of a term (nil:
+// every term) from released results, the student and term resolved as
+// studentTerm resolves them. It also returns the student's section, for
+// ranking them in it. It spans every course, so a subject teacher may not ask
+// for it.
+func (s *Service) standingsOf(ctx context.Context, actor Actor, st studentRef, term *TermSummary) (*StudentReportCardResponse, pgtype.Int8, error) {
 	if st.courses != nil {
 		return nil, pgtype.Int8{}, ErrClassTeacherOnly
 	}
@@ -1360,12 +1447,7 @@ func (s *Service) GetInstitutionalReportCard(ctx context.Context, actor Actor, t
 	if err != nil {
 		return nil, err
 	}
-	resp := &InstitutionalReportCardResponse{
-		GradeDistribution: zeroCounts(letterGrades),
-		Grades:            []GradePerformanceSummary{},
-		Subjects:          []SubjectBenchmarkSummary{},
-	}
-	resp.TermID, resp.TermName = termFields(term)
+	resp := newInstitutionalReport(term)
 	termArg := optInt4(resp.TermID)
 
 	// Independent reads, fetched side by side on the pool
@@ -1374,7 +1456,7 @@ func (s *Service) GetInstitutionalReportCard(ctx context.Context, actor Actor, t
 		placements []db.ListCohortPlacementsRow
 		courses    []db.ListCohortCoursesRow
 	)
-	g, gctx := errgroup.WithContext(ctx)
+	g, gctx := dbx.NewGroup(ctx, s.serial)
 	g.Go(func() (err error) {
 		c, err = s.loadCohort(gctx, actor.InstitutionID, termArg, pgtype.Int4{})
 		return err
@@ -1400,7 +1482,25 @@ func (s *Service) GetInstitutionalReportCard(ctx context.Context, actor Actor, t
 	if err := g.Wait(); err != nil {
 		return nil, err
 	}
+	summarizeSchool(resp, c, placements)
+	benchmarkSubjects(resp, c, courses)
+	return resp, nil
+}
 
+// newInstitutionalReport is an empty school report card for a term (nil: every term).
+func newInstitutionalReport(term *TermSummary) *InstitutionalReportCardResponse {
+	resp := &InstitutionalReportCardResponse{
+		GradeDistribution: zeroCounts(letterGrades),
+		Grades:            []GradePerformanceSummary{},
+		Subjects:          []SubjectBenchmarkSummary{},
+	}
+	resp.TermID, resp.TermName = termFields(term)
+	return resp
+}
+
+// summarizeSchool fills in a school report card's standings: the school's,
+// and each grade's and section's by where students are placed now.
+func summarizeSchool(resp *InstitutionalReportCardResponse, c *cohort, placements []db.ListCohortPlacementsRow) {
 	var school standingTally
 	byGrade, bySection, unplaced := map[int32]*standingTally{}, map[int64]*standingTally{}, map[int32]*standingTally{}
 	for _, st := range c.students {
@@ -1453,7 +1553,10 @@ func (s *Service) GetInstitutionalReportCard(ctx context.Context, actor Actor, t
 		section.AverageScore, _, _ = t.summary()
 		grade.Sections = append(grade.Sections, section)
 	}
+}
 
+// benchmarkSubjects fills in how the students taking each course stand in it.
+func benchmarkSubjects(resp *InstitutionalReportCardResponse, c *cohort, courses []db.ListCohortCoursesRow) {
 	for _, row := range courses {
 		item := SubjectBenchmarkSummary{
 			CourseID: row.CourseID, CourseName: row.CourseName, CourseCode: row.CourseCode,
@@ -1468,7 +1571,6 @@ func (s *Service) GetInstitutionalReportCard(ctx context.Context, actor Actor, t
 		}
 		resp.Subjects = append(resp.Subjects, item)
 	}
-	return resp, nil
 }
 
 // GetInstitutionalAnalytics measures the student body (or one grade of it) in
@@ -1483,16 +1585,7 @@ func (s *Service) GetInstitutionalAnalytics(ctx context.Context, actor Actor, te
 	if err != nil {
 		return nil, err
 	}
-	resp := &InstitutionalAnalyticsResponse{
-		GradeID:             gradeID,
-		GradeName:           "All grades",
-		MasteryDistribution: zeroCounts(masteryBands),
-		MasteryPercentages:  make(map[string]float64, len(masteryBands)),
-		GradeMastery:        []GradeMasterySummary{},
-		ModalityBreakdown:   []ModalityPerformance{},
-		ProgressionTrend:    []CohortTrendPoint{},
-	}
-	resp.TermID, resp.TermName = termFields(term)
+	resp := newInstitutionalAnalytics(term, gradeID)
 	if gradeID != nil {
 		grade, err := s.q.GetGradebookGrade(ctx, db.GetGradebookGradeParams{ID: *gradeID, InstitutionID: actor.InstitutionID})
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -1512,7 +1605,7 @@ func (s *Service) GetInstitutionalAnalytics(ctx context.Context, actor Actor, te
 		modalities []db.GetCohortModalityBreakdownRow
 		trend      []db.GetCohortProgressionRow
 	)
-	g, gctx := errgroup.WithContext(ctx)
+	g, gctx := dbx.NewGroup(ctx, s.serial)
 	g.Go(func() (err error) {
 		c, err = s.loadCohort(gctx, actor.InstitutionID, termArg, gradeArg)
 		return err
@@ -1548,7 +1641,97 @@ func (s *Service) GetInstitutionalAnalytics(ctx context.Context, actor Actor, te
 	if err := g.Wait(); err != nil {
 		return nil, err
 	}
+	measureMastery(resp, c, placements)
+	for _, row := range modalities {
+		kind := AssessmentType(row.AssessmentType)
+		resp.ModalityBreakdown = append(resp.ModalityBreakdown, ModalityPerformance{
+			AssessmentType:  kind,
+			AssessmentCount: row.AssessmentCount,
+			AverageScore:    row.AverageScore,
+			HighestScore:    row.HighestScore,
+			LearningStyle:   kind.LearningStyle(),
+		})
+	}
+	appendCohortTrend(resp, trend)
+	return resp, nil
+}
 
+// SchoolOverview is the school's report card and analytics for the current
+// term (else every term), as GetInstitutionalReportCard and
+// GetInstitutionalAnalytics give them for every grade, built from a single
+// load of the cohort for the dashboard. The report card has no subject
+// benchmarks, nor the analytics a breakdown by kind of assessment.
+// Administrators and staff only.
+func (s *Service) SchoolOverview(ctx context.Context, actor Actor) (*InstitutionalReportCardResponse, *InstitutionalAnalyticsResponse, error) {
+	if !canSeeSchool(actor) {
+		return nil, nil, ErrAdminOnly
+	}
+	term, err := s.termOrAll(ctx, actor.InstitutionID, nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	report, analytics := newInstitutionalReport(term), newInstitutionalAnalytics(term, nil)
+	termArg := optInt4(report.TermID)
+
+	var (
+		c          *cohort
+		placements []db.ListCohortPlacementsRow
+		trend      []db.GetCohortProgressionRow
+	)
+	g, gctx := dbx.NewGroup(ctx, s.serial)
+	g.Go(func() (err error) {
+		c, err = s.loadCohort(gctx, actor.InstitutionID, termArg, pgtype.Int4{})
+		return err
+	})
+	g.Go(func() (err error) {
+		if report.TotalStudents, err = s.q.CountCohortStudents(gctx, db.CountCohortStudentsParams{InstitutionID: actor.InstitutionID}); err != nil {
+			return fmt.Errorf("failed to count students: %w", err)
+		}
+		return nil
+	})
+	g.Go(func() (err error) {
+		if placements, err = s.q.ListCohortPlacements(gctx, db.ListCohortPlacementsParams{InstitutionID: actor.InstitutionID}); err != nil {
+			return fmt.Errorf("failed to load placements: %w", err)
+		}
+		return nil
+	})
+	g.Go(func() (err error) {
+		if trend, err = s.q.GetCohortProgression(gctx, db.GetCohortProgressionParams{
+			InstitutionID: actor.InstitutionID, AcademicTermID: termArg,
+		}); err != nil {
+			return fmt.Errorf("failed to load progression: %w", err)
+		}
+		return nil
+	})
+	if err := g.Wait(); err != nil {
+		return nil, nil, err
+	}
+	summarizeSchool(report, c, placements)
+	analytics.TotalStudents = report.TotalStudents
+	measureMastery(analytics, c, placements)
+	appendCohortTrend(analytics, trend)
+	return report, analytics, nil
+}
+
+// newInstitutionalAnalytics is empty analytics for a term (nil: every term)
+// and a grade (nil: every grade).
+func newInstitutionalAnalytics(term *TermSummary, gradeID *int32) *InstitutionalAnalyticsResponse {
+	resp := &InstitutionalAnalyticsResponse{
+		GradeID:             gradeID,
+		GradeName:           "All grades",
+		MasteryDistribution: zeroCounts(masteryBands),
+		MasteryPercentages:  make(map[string]float64, len(masteryBands)),
+		GradeMastery:        []GradeMasterySummary{},
+		ModalityBreakdown:   []ModalityPerformance{},
+		ProgressionTrend:    []CohortTrendPoint{},
+	}
+	resp.TermID, resp.TermName = termFields(term)
+	return resp
+}
+
+// measureMastery fills in how the cohort spreads across the mastery bands,
+// overall and grade by grade, and how steady its results are.
+func measureMastery(resp *InstitutionalAnalyticsResponse, c *cohort, placements []db.ListCohortPlacementsRow) {
 	var all standingTally
 	byGrade, bandsByGrade := map[int32]*standingTally{}, map[int32]map[string]int{}
 	for _, st := range c.students {
@@ -1593,17 +1776,10 @@ func (s *Service) GetInstitutionalAnalytics(ctx context.Context, actor Actor, te
 		resp.ConsistencyScore = round(c.spreadSum/float64(c.spreads), 1)
 		resp.ConsistencyRating = stabilityLabel(resp.ConsistencyScore, "High Stability")
 	}
+}
 
-	for _, row := range modalities {
-		kind := AssessmentType(row.AssessmentType)
-		resp.ModalityBreakdown = append(resp.ModalityBreakdown, ModalityPerformance{
-			AssessmentType:  kind,
-			AssessmentCount: row.AssessmentCount,
-			AverageScore:    row.AverageScore,
-			HighestScore:    row.HighestScore,
-			LearningStyle:   kind.LearningStyle(),
-		})
-	}
+// appendCohortTrend adds the cohort's month-by-month results.
+func appendCohortTrend(resp *InstitutionalAnalyticsResponse, trend []db.GetCohortProgressionRow) {
 	for _, row := range trend {
 		resp.ProgressionTrend = append(resp.ProgressionTrend, CohortTrendPoint{
 			Label:          row.Month.Time.Format("Jan 2006"),
@@ -1612,7 +1788,6 @@ func (s *Service) GetInstitutionalAnalytics(ctx context.Context, actor Actor, te
 			StudentCount:   row.StudentCount,
 		})
 	}
-	return resp, nil
 }
 
 // loadAssessment fetches an assessment of the actor's institution, refusing

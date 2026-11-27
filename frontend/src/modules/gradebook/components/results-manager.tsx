@@ -8,9 +8,11 @@ import {
   ScrollText,
 } from "lucide-react";
 
+import { RoleNotice } from "@/components/route-role-guard";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
+import { ROUTE_ACCESS } from "@/modules/dashboard/feature-catalog";
 import { institutionalReportKey, isNotYourChild } from "../lib";
 import { useStudentParam } from "../student-param";
 import {
@@ -315,8 +317,14 @@ export function ResultsManager() {
     seesSchool || studentId !== undefined ? "report-cards" : "gradebook",
   );
 
+  // Faculty are named outright, so a custom role (which the route turns away)
+  // never reaches the gradebook's faculty calls, even when this is mounted directly
+  const isFaculty =
+    user.role === "admin" || user.role === "staff" || user.role === "teacher";
   if (user.role === "student" || user.role === "parent")
     return <LearnerResults />;
+  if (!isFaculty)
+    return <RoleNotice allowed={ROUTE_ACCESS["/results"]} title="Results" />;
 
   return (
     <div className="space-y-6">

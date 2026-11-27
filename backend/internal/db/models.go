@@ -238,6 +238,45 @@ type StudentGuardian struct {
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
 }
 
+type SyllabusTopic struct {
+	ID               int64              `json:"id"`
+	InstitutionID    int32              `json:"institution_id"`
+	UnitID           int64              `json:"unit_id"`
+	Title            string             `json:"title"`
+	Description      string             `json:"description"`
+	SortOrder        int32              `json:"sort_order"`
+	EstimatedPeriods int32              `json:"estimated_periods"`
+	TargetDate       pgtype.Date        `json:"target_date"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+}
+
+type SyllabusTopicProgress struct {
+	ID                int64              `json:"id"`
+	InstitutionID     int32              `json:"institution_id"`
+	SectionID         int64              `json:"section_id"`
+	TopicID           int64              `json:"topic_id"`
+	IsCompleted       bool               `json:"is_completed"`
+	CompletedAt       pgtype.Timestamptz `json:"completed_at"`
+	CompletedByUserID pgtype.Int8        `json:"completed_by_user_id"`
+	Remarks           string             `json:"remarks"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+}
+
+type SyllabusUnit struct {
+	ID              int64              `json:"id"`
+	InstitutionID   int32              `json:"institution_id"`
+	AcademicTermID  int32              `json:"academic_term_id"`
+	GradeID         int32              `json:"grade_id"`
+	CourseID        int32              `json:"course_id"`
+	Title           string             `json:"title"`
+	Description     string             `json:"description"`
+	SortOrder       int32              `json:"sort_order"`
+	CreatedByUserID pgtype.Int8        `json:"created_by_user_id"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+}
+
 type TimetablePeriod struct {
 	ID            int32              `json:"id"`
 	InstitutionID int32              `json:"institution_id"`

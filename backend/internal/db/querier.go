@@ -20,6 +20,17 @@ type Querier interface {
 	// The unique index on the primary guardian is checked row by row, so the old primary
 	// must be cleared in its own statement before the new one is linked.
 	ClearPrimaryGuardian(ctx context.Context, arg ClearPrimaryGuardianParams) error
+	// Copies the topics of each source chapter into its copy. Target dates move by
+	// the gap between the terms' starts and are dropped when they would fall
+	// outside the target term.
+	CopyTermTopics(ctx context.Context, arg CopyTermTopicsParams) (int64, error)
+	// Copies the source term's chapters (optionally of one grade and/or course) into
+	// the target term, skipping every (grade, course) the target already has
+	// chapters for. Ids are drawn up front, so each copy can be paired with the
+	// chapter it came from and its topics copied after it.
+	CopyTermUnits(ctx context.Context, arg CopyTermUnitsParams) ([]CopyTermUnitsRow, error)
+	// The active sections sharing a grade's blueprint in a term
+	CountActiveGradeSections(ctx context.Context, arg CountActiveGradeSectionsParams) (int32, error)
 	CountActiveStudentsByGrade(ctx context.Context, institutionID int32) ([]CountActiveStudentsByGradeRow, error)
 	// How many active students the institution (or a grade) has.
 	CountCohortStudents(ctx context.Context, arg CountCohortStudentsParams) (int64, error)
@@ -57,6 +68,11 @@ type Querier interface {
 	CreateSection(ctx context.Context, arg CreateSectionParams) (CreateSectionRow, error)
 	CreateStaffProfile(ctx context.Context, arg CreateStaffProfileParams) (StaffProfile, error)
 	CreateStudentProfile(ctx context.Context, arg CreateStudentProfileParams) (Student, error)
+	// A new topic goes last in its chapter
+	CreateSyllabusTopic(ctx context.Context, arg CreateSyllabusTopicParams) (CreateSyllabusTopicRow, error)
+	// ── Blueprint writes ────────────────────────────────────────────────
+	// A new chapter goes last in its course
+	CreateSyllabusUnit(ctx context.Context, arg CreateSyllabusUnitParams) (CreateSyllabusUnitRow, error)
 	CreateTimetablePeriod(ctx context.Context, arg CreateTimetablePeriodParams) (TimetablePeriod, error)
 	CreateTimetableSlot(ctx context.Context, arg CreateTimetableSlotParams) (TimetableSlot, error)
 	// Demo seeding only: an existing account is overwritten
@@ -74,6 +90,10 @@ type Querier interface {
 	DeleteRole(ctx context.Context, arg DeleteRoleParams) (int64, error)
 	DeleteRolePermissions(ctx context.Context, roleID int32) error
 	DeleteSection(ctx context.Context, arg DeleteSectionParams) (int64, error)
+	// Every section's progress on it goes with it
+	DeleteSyllabusTopic(ctx context.Context, arg DeleteSyllabusTopicParams) (int64, error)
+	// Its topics and every section's progress on them go with it
+	DeleteSyllabusUnit(ctx context.Context, arg DeleteSyllabusUnitParams) (int64, error)
 	// The period's slots go with it through ON DELETE CASCADE
 	DeleteTimetablePeriod(ctx context.Context, arg DeleteTimetablePeriodParams) (int64, error)
 	DeleteTimetableSlot(ctx context.Context, arg DeleteTimetableSlotParams) (int64, error)
@@ -109,6 +129,7 @@ type Querier interface {
 	// Coverage is the share of the current term's active sections with at least one subject taught
 	GetCourseCoverage(ctx context.Context, institutionID int32) (GetCourseCoverageRow, error)
 	GetCurrentAcademicTerm(ctx context.Context, institutionID int32) (GetCurrentAcademicTermRow, error)
+	GetCurrentSyllabusTerm(ctx context.Context, institutionID int32) (GetCurrentSyllabusTermRow, error)
 	// School-wide totals for a date; a student is counted once, by their current section's record
 	GetDailyAttendanceMetrics(ctx context.Context, arg GetDailyAttendanceMetricsParams) (GetDailyAttendanceMetricsRow, error)
 	GetDepartmentByID(ctx context.Context, arg GetDepartmentByIDParams) (GetDepartmentByIDRow, error)
@@ -123,6 +144,8 @@ type Querier interface {
 	GetGuardianByUserID(ctx context.Context, userID int64) (Guardian, error)
 	GetInstitutionBrief(ctx context.Context, id int32) (GetInstitutionBriefRow, error)
 	GetInstitutionTeacher(ctx context.Context, arg GetInstitutionTeacherParams) (GetInstitutionTeacherRow, error)
+	// A student's own active profile and section
+	GetLearnerStudentByUser(ctx context.Context, arg GetLearnerStudentByUserParams) (GetLearnerStudentByUserRow, error)
 	// Signing in happens before the account's institution is known, so it goes
 	// through auth_lookup_user_by_email, the one lookup allowed past row-level security
 	GetLoginUserByEmail(ctx context.Context, email string) (GetLoginUserByEmailRow, error)
@@ -130,6 +153,10 @@ type Querier interface {
 	GetRoleIDByInstitutionAndSlug(ctx context.Context, arg GetRoleIDByInstitutionAndSlugParams) (int32, error)
 	// Section roster with each student's attendance for the date and period (or homeroom)
 	GetSectionAttendanceRoster(ctx context.Context, arg GetSectionAttendanceRosterParams) ([]GetSectionAttendanceRosterRow, error)
+	// A section's blueprint topics with its progress on each: one course, or every
+	// course of its grade when course_id is NULL. A chapter without topics is one
+	// row with no topic.
+	GetSectionCourseTopicsWithProgress(ctx context.Context, arg GetSectionCourseTopicsWithProgressParams) ([]GetSectionCourseTopicsWithProgressRow, error)
 	// Every active section of a term with its attendance for the date. A teacher
 	// (teacher_id set) only sees the sections they teach.
 	GetSectionDailyStats(ctx context.Context, arg GetSectionDailyStatsParams) ([]GetSectionDailyStatsRow, error)
@@ -203,6 +230,24 @@ type Querier interface {
 	// their population standard deviation, from released results. An absence
 	// counts as zero and an excused one is left out.
 	GetStudentSubjectConsistency(ctx context.Context, arg GetStudentSubjectConsistencyParams) ([]GetStudentSubjectConsistencyRow, error)
+	GetSyllabusCourse(ctx context.Context, arg GetSyllabusCourseParams) (GetSyllabusCourseRow, error)
+	GetSyllabusGrade(ctx context.Context, arg GetSyllabusGradeParams) (GetSyllabusGradeRow, error)
+	// A section with its grade and term
+	GetSyllabusSection(ctx context.Context, arg GetSyllabusSectionParams) (GetSyllabusSectionRow, error)
+	// ============================================================
+	// syllabus.sql — sqlc queries for curriculum blueprints and their delivery
+	// ============================================================
+	// A blueprint is the ordered chapters (syllabus_units) and topics
+	// (syllabus_topics) of one course for one grade in one term. Delivery is per
+	// section: a syllabus_topic_progress row says a section has covered a topic.
+	// A teacher teaches a course in a section through an active course assignment
+	// or a slot on the timetable, as in gradebook.sql.
+	// ── Lookups ─────────────────────────────────────────────────────────
+	GetSyllabusTerm(ctx context.Context, arg GetSyllabusTermParams) (GetSyllabusTermRow, error)
+	// A topic with its chapter's scope and term
+	GetSyllabusTopic(ctx context.Context, arg GetSyllabusTopicParams) (GetSyllabusTopicRow, error)
+	// A chapter with the term it belongs to
+	GetSyllabusUnit(ctx context.Context, arg GetSyllabusUnitParams) (GetSyllabusUnitRow, error)
 	// The class a teacher is teaching at a time of day, in the term covering the date.
 	// A period runs from its start up to, but not including, its end.
 	GetTeacherCurrentSession(ctx context.Context, arg GetTeacherCurrentSessionParams) (GetTeacherCurrentSessionRow, error)
@@ -212,6 +257,10 @@ type Querier interface {
 	// teacher of the student's section, else those of the courses they teach in
 	// it. No row when the student has no section.
 	GetTeacherStudentAccess(ctx context.Context, arg GetTeacherStudentAccessParams) (GetTeacherStudentAccessRow, error)
+	// ── Blueprint reads ─────────────────────────────────────────────────
+	// The chapters and topics of a course's blueprint in order, each topic with how
+	// many sections have covered it. A chapter without topics is one row with no topic.
+	GetTermCourseBlueprint(ctx context.Context, arg GetTermCourseBlueprintParams) ([]GetTermCourseBlueprintRow, error)
 	// Shares the row lock so a period cannot become a break while a class is booked into it
 	GetTimetablePeriod(ctx context.Context, arg GetTimetablePeriodParams) (GetTimetablePeriodRow, error)
 	// Locks the period so no class is booked into it while it is edited or deleted;
@@ -230,7 +279,9 @@ type Querier interface {
 	// The students attendance may be recorded for in a section
 	ListActiveSectionStudentIDs(ctx context.Context, arg ListActiveSectionStudentIDsParams) ([]int64, error)
 	// A term's assessments, newest first. A section filter keeps the section's own
-	// assessments and those set for its whole grade.
+	// assessments and those set for its whole grade. Each assessment's students
+	// are its section's active students, or its grade's for a grade-wide one,
+	// counted once per section and grade rather than once per assessment.
 	ListAssessments(ctx context.Context, arg ListAssessmentsParams) ([]ListAssessmentsRow, error)
 	// Students attending under 90% of their marked homeroom days, once at least three
 	// days are marked. Late arrivals count as attended; excused absences do not.
@@ -252,8 +303,26 @@ type Querier interface {
 	ListCohortStandings(ctx context.Context, arg ListCohortStandingsParams) ([]ListCohortStandingsRow, error)
 	ListCourseAssignmentsByTeacher(ctx context.Context, arg ListCourseAssignmentsByTeacherParams) ([]ListCourseAssignmentsByTeacherRow, error)
 	ListCourses(ctx context.Context, institutionID int32) ([]ListCoursesRow, error)
+	// The lowest-attending five of a term's at-risk students (attending under 90%
+	// of at least three marked days, as ListAtRiskStudents finds them), each row
+	// carrying how many students are at risk in all.
+	ListDashboardAtRisk(ctx context.Context, arg ListDashboardAtRiskParams) ([]ListDashboardAtRiskRow, error)
+	// A teacher's assessments in a term (those of the courses they teach, as
+	// ListAssessments filters them), counted the same way, but only the rows a
+	// dashboard shows: the first five of the grading queue (work still to grade or
+	// publish first, then completed, newest first within each) and the latest
+	// eight with results. Every row carries the tallies of all of them.
+	ListDashboardTeacherAssessments(ctx context.Context, arg ListDashboardTeacherAssessmentsParams) ([]ListDashboardTeacherAssessmentsRow, error)
 	// Demo accounts are only ever seeded on the demo institutions' domains
 	ListDemoInstitutionDomains(ctx context.Context, domains []string) ([]ListDemoInstitutionDomainsRow, error)
+	// The active sections of a grade, with who teaches a course in each: its
+	// assigned teacher, a timetabled one, or the class teacher (0 when none)
+	ListDemoSyllabusSections(ctx context.Context, arg ListDemoSyllabusSectionsParams) ([]ListDemoSyllabusSectionsRow, error)
+	// ── Demo seeding ────────────────────────────────────────────────────
+	// The current-term (grade, course) pairs of the demo institutions that have an
+	// active section but no blueprint yet. A blueprint, once there, is never
+	// seeded again, so edits to it survive restarts.
+	ListDemoSyllabusTargets(ctx context.Context, arg ListDemoSyllabusTargetsParams) ([]ListDemoSyllabusTargetsRow, error)
 	// Current-term sections the demo timetable goes into; only sections without any
 	// slot are returned, so a cleared demo timetable stays cleared
 	ListDemoTimetableSections(ctx context.Context, arg ListDemoTimetableSectionsParams) ([]ListDemoTimetableSectionsRow, error)
@@ -289,12 +358,27 @@ type Querier interface {
 	ListRolesByInstitution(ctx context.Context, institutionID int32) ([]Role, error)
 	// Role management: inactive roles too
 	ListRolesByInstitutionAllStatuses(ctx context.Context, institutionID int32) ([]Role, error)
+	// ── Delivery reads ──────────────────────────────────────────────────
+	// How far each section of a term has got through each of its courses, in one
+	// pass: a (section, course) pair is listed when someone teaches the course in
+	// the section, or when its grade has a blueprint for the course. With
+	// teacher_id set, only the pairs that teacher teaches. Topic and period counts
+	// come from the blueprint; completed counts only count topics of that same
+	// blueprint, so they can never exceed it. A section named by id is listed
+	// whatever its status; otherwise only active sections are.
+	// Only topics of the section's own blueprint count (units is this term's, and
+	// the join matches the section's grade)
+	ListSectionCoursesProgressSummary(ctx context.Context, arg ListSectionCoursesProgressSummaryParams) ([]ListSectionCoursesProgressSummaryRow, error)
 	ListSectionsWithDetails(ctx context.Context, arg ListSectionsWithDetailsParams) ([]ListSectionsWithDetailsRow, error)
 	// Workload counts only the current term, which is what the directory reports on
 	ListStaffProfiles(ctx context.Context, arg ListStaffProfilesParams) ([]ListStaffProfilesRow, error)
 	// The partial unique index on primary guardians keeps these joins to one row per student
 	ListStudents(ctx context.Context, arg ListStudentsParams) ([]ListStudentsRow, error)
+	// A parent's children, the primary guardianship first
+	ListSyllabusWards(ctx context.Context, arg ListSyllabusWardsParams) ([]ListSyllabusWardsRow, error)
 	ListTeacherHomerooms(ctx context.Context, arg ListTeacherHomeroomsParams) ([]ListTeacherHomeroomsRow, error)
+	// Every (grade, course) of a term that has a blueprint, with its size
+	ListTermCurriculumCoverage(ctx context.Context, arg ListTermCurriculumCoverageParams) ([]ListTermCurriculumCoverageRow, error)
 	ListTimetableBySection(ctx context.Context, arg ListTimetableBySectionParams) ([]ListTimetableBySectionRow, error)
 	// One day of ListTimetableBySection, with the same columns
 	ListTimetableBySectionDay(ctx context.Context, arg ListTimetableBySectionDayParams) ([]ListTimetableBySectionDayRow, error)
@@ -310,12 +394,24 @@ type Querier interface {
 	// Serialises bell schedule changes within one institution, so two concurrent
 	// writes cannot both pass the overlap check
 	LockInstitutionPeriods(ctx context.Context, institutionID int32) error
+	// ── Copying a term's blueprints ─────────────────────────────────────
+	// Serializes copies into one target term, so two at once cannot both find a
+	// course empty and copy it twice
+	LockSyllabusCopyTarget(ctx context.Context, academicTermID int32) error
+	// Locks a course's chapters, so concurrent reorders apply one after the other
+	LockSyllabusUnitScope(ctx context.Context, arg LockSyllabusUnitScopeParams) ([]int64, error)
+	// Locks a chapter's topics, so concurrent reorders apply one after the other
+	LockSyllabusUnitTopics(ctx context.Context, arg LockSyllabusUnitTopicsParams) ([]int64, error)
 	ReassignRolesDepartment(ctx context.Context, arg ReassignRolesDepartmentParams) (int64, error)
 	RemoveClassEnrolment(ctx context.Context, arg RemoveClassEnrolmentParams) error
 	// Roles follow through ON UPDATE CASCADE
 	RenameDepartment(ctx context.Context, arg RenameDepartmentParams) (RenameDepartmentRow, error)
 	// Staff accounts show their department's name, which is kept in step on a rename
 	RenameStaffAccountDepartment(ctx context.Context, arg RenameStaffAccountDepartmentParams) error
+	// Numbers a chapter's topics 1, 2, 3... in the order given
+	ReorderSyllabusTopics(ctx context.Context, arg ReorderSyllabusTopicsParams) (int64, error)
+	// Numbers a course's chapters 1, 2, 3... in the order given
+	ReorderSyllabusUnits(ctx context.Context, arg ReorderSyllabusUnitsParams) (int64, error)
 	// Periods never overlap, so ordering by start time is unambiguous; only rows
 	// out of place are written
 	ResequenceTimetablePeriods(ctx context.Context, institutionID int32) error
@@ -346,11 +442,14 @@ type Querier interface {
 	SeedDemoStudentProfiles(ctx context.Context, arg SeedDemoStudentProfilesParams) error
 	// Skipped when the period or course is missing or the slot would double-book
 	SeedDemoTimetableSlot(ctx context.Context, arg SeedDemoTimetableSlotParams) error
+	SeedSyllabusProgress(ctx context.Context, arg SeedSyllabusProgressParams) (int64, error)
+	SeedSyllabusTopics(ctx context.Context, arg SeedSyllabusTopicsParams) ([]SeedSyllabusTopicsRow, error)
 	SetCurrentAcademicTerm(ctx context.Context, arg SetCurrentAcademicTermParams) (SetCurrentAcademicTermRow, error)
 	SetResultGrade(ctx context.Context, arg SetResultGradeParams) error
 	// Whether a teacher teaches a course in a section, or (section_id NULL) in any
 	// section of a grade in a term
 	TeacherTeachesCourse(ctx context.Context, arg TeacherTeachesCourseParams) (bool, error)
+	TeacherTeachesSectionCourse(ctx context.Context, arg TeacherTeachesSectionCourseParams) (bool, error)
 	// Whether a teacher teaches a course in every active section of a grade in a
 	// term, so may manage an assessment set for the whole grade
 	TeacherTeachesWholeGrade(ctx context.Context, arg TeacherTeachesWholeGradeParams) (bool, error)
@@ -366,6 +465,8 @@ type Querier interface {
 	UpdateStaffAccount(ctx context.Context, arg UpdateStaffAccountParams) error
 	UpdateStaffProfile(ctx context.Context, arg UpdateStaffProfileParams) (StaffProfile, error)
 	UpdateStudentProfile(ctx context.Context, arg UpdateStudentProfileParams) (Student, error)
+	UpdateSyllabusTopic(ctx context.Context, arg UpdateSyllabusTopicParams) (UpdateSyllabusTopicRow, error)
+	UpdateSyllabusUnit(ctx context.Context, arg UpdateSyllabusUnitParams) (UpdateSyllabusUnitRow, error)
 	UpdateTimetablePeriod(ctx context.Context, arg UpdateTimetablePeriodParams) (TimetablePeriod, error)
 	UpdateTimetableSlot(ctx context.Context, arg UpdateTimetableSlotParams) (TimetableSlot, error)
 	UpdateUserFullName(ctx context.Context, arg UpdateUserFullNameParams) error
@@ -381,6 +482,15 @@ type Querier interface {
 	UpsertDailyAttendanceRecords(ctx context.Context, arg UpsertDailyAttendanceRecordsParams) (int64, error)
 	UpsertPeriodAttendanceRecords(ctx context.Context, arg UpsertPeriodAttendanceRecordsParams) (int64, error)
 	UpsertPermission(ctx context.Context, arg UpsertPermissionParams) (Permission, error)
+	// ── Delivery writes ─────────────────────────────────────────────────
+	// Marks a topic covered (or not) by a section. Re-marking a covered topic keeps
+	// when and by whom it was first covered; unmarking clears both. Remarks change
+	// only when given. A call that changes nothing writes nothing.
+	UpsertTopicProgress(ctx context.Context, arg UpsertTopicProgressParams) (int64, error)
+	// Marks every topic of a chapter covered (or not) by a section, as
+	// UpsertTopicProgress does one; topics already in that state are left alone,
+	// remarks included.
+	UpsertUnitProgress(ctx context.Context, arg UpsertUnitProgressParams) (int64, error)
 }
 
 var _ Querier = (*Queries)(nil)

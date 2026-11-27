@@ -10,9 +10,9 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"golang.org/x/sync/errgroup"
 
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/db"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/dbx"
 )
 
 const dateLayout = "2006-01-02"
@@ -45,11 +45,20 @@ var (
 type Service struct {
 	pool *pgxpool.Pool
 	q    *db.Queries
+	// Set on a copy bound to a transaction (InTx), whose reads run in turn
+	serial bool
 }
 
 // NewService creates a new student service.
 func NewService(pool *pgxpool.Pool) *Service {
 	return &Service{pool: pool, q: db.New(pool)}
+}
+
+// InTx returns a copy of s whose reads run on tx, one query after another, so
+// a caller can gather several services' figures in a single transaction. It
+// holds no pool, so it is for reads only.
+func (s *Service) InTx(tx pgx.Tx) *Service {
+	return &Service{q: s.q.WithTx(tx), serial: true}
 }
 
 // SeedDemoStudents links each institution's demo student and parent accounts to
@@ -111,7 +120,7 @@ func (s *Service) ListStudents(ctx context.Context, institutionID int32, f ListF
 		total int64
 		rows  []db.ListStudentsRow
 	)
-	g, gctx := errgroup.WithContext(ctx)
+	g, gctx := dbx.NewGroup(ctx, s.serial)
 	g.Go(func() (err error) {
 		if total, err = s.q.CountStudents(gctx, count); err != nil {
 			return fmt.Errorf("failed to count students: %w", err)
@@ -149,7 +158,7 @@ func (s *Service) Stats(ctx context.Context, institutionID int32) (*StudentStats
 		byStatus []db.CountStudentsByStatusRow
 		byGrade  []db.CountActiveStudentsByGradeRow
 	)
-	g, gctx := errgroup.WithContext(ctx)
+	g, gctx := dbx.NewGroup(ctx, s.serial)
 	g.Go(func() (err error) {
 		if byStatus, err = s.q.CountStudentsByStatus(gctx, institutionID); err != nil {
 			return fmt.Errorf("failed to count students by status: %w", err)

@@ -1,9 +1,17 @@
-import { QueryClient } from "@tanstack/react-query";
+import { MutationCache, QueryClient } from "@tanstack/react-query";
 import { createRouter } from "@tanstack/react-router";
 import { routeTree } from "./routeTree.gen";
+import { DASHBOARD_SUMMARY_KEY } from "./modules/dashboard/lib";
 
 export const getRouter = () => {
-  const queryClient = new QueryClient();
+  const queryClient: QueryClient = new QueryClient({
+    // The dashboard summary spans every module, so any change made on another
+    // page leaves it stale; it refetches the next time the dashboard shows
+    mutationCache: new MutationCache({
+      onSuccess: () =>
+        queryClient.invalidateQueries({ queryKey: DASHBOARD_SUMMARY_KEY }),
+    }),
+  });
 
   const router = createRouter({
     routeTree,

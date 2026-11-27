@@ -64,12 +64,21 @@ type Actor struct {
 type Service struct {
 	pool *pgxpool.Pool
 	q    *db.Queries
+	// Set on a copy bound to a transaction (InTx), whose reads run in turn
+	serial bool
 }
 
 // NewService creates a new attendance service backed by the given
 // PostgreSQL connection pool.
 func NewService(pool *pgxpool.Pool) *Service {
 	return &Service{pool: pool, q: db.New(pool)}
+}
+
+// InTx returns a copy of s whose reads run on tx, one query after another, so
+// a caller can gather several services' figures in a single transaction. It
+// holds no pool, so it is for reads only.
+func (s *Service) InTx(tx pgx.Tx) *Service {
+	return &Service{q: s.q.WithTx(tx), serial: true}
 }
 
 // SeedDemoAttendance marks the past week of school days in the demo

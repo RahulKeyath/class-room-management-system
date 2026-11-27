@@ -14,12 +14,14 @@ import (
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/attendance"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/auth"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/config"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/dashboard"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/gradebook"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/httpx"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/institution"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/role"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/staff"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/student"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/syllabus"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/timetable"
 )
 
@@ -46,6 +48,8 @@ type app struct {
 	timetableService   *timetable.Service
 	attendanceService  *attendance.Service
 	gradebookService   *gradebook.Service
+	dashboardService   *dashboard.Service
+	syllabusService    *syllabus.Service
 }
 
 func newApp(cfg config.Config, pool *pgxpool.Pool, logger *slog.Logger) *app {
@@ -59,6 +63,14 @@ func newApp(cfg config.Config, pool *pgxpool.Pool, logger *slog.Logger) *app {
 	a.timetableService = timetable.NewService(pool)
 	a.attendanceService = attendance.NewService(pool)
 	a.gradebookService = gradebook.NewService(pool)
+	a.syllabusService = syllabus.NewService(pool)
+	a.dashboardService = dashboard.NewService(pool, dashboard.Services{
+		Students:   a.studentService,
+		Staff:      a.staffService,
+		Attendance: a.attendanceService,
+		Timetable:  a.timetableService,
+		Gradebook:  a.gradebookService,
+	})
 	return a
 }
 
@@ -75,6 +87,8 @@ func (a *app) router() http.Handler {
 	timetableHandler := timetable.NewHandler(a.timetableService)
 	attendanceHandler := attendance.NewHandler(a.attendanceService)
 	gradebookHandler := gradebook.NewHandler(a.gradebookService)
+	dashboardHandler := dashboard.NewHandler(a.dashboardService)
+	syllabusHandler := syllabus.NewHandler(a.syllabusService)
 
 	requireAuth := auth.AuthMiddleware(a.cfg.JWTSecret, auth.WithSessionValidator(a.authService))
 	requireAdmin := httpx.RequireRole("admin")
@@ -243,6 +257,12 @@ func (a *app) router() http.Handler {
 				r.Get("/at-risk", attendanceHandler.ListAtRisk)
 			})
 		})
+		// Every card of the signed-in account's dashboard, in one request and
+		// one transaction; the response says which portal it is for
+		r.Route("/dashboard", func(r chi.Router) {
+			r.Use(requireAuth)
+			r.Get("/summary", dashboardHandler.Summary)
+		})
 		r.Route("/gradebook", func(r chi.Router) {
 			r.Use(requireAuth)
 			r.Get("/report-card", gradebookHandler.GetReportCard)
@@ -263,6 +283,40 @@ func (a *app) router() http.Handler {
 				r.Delete("/assessments/{id}", gradebookHandler.DeleteAssessment)
 				r.Get("/assessments/{id}/roster", gradebookHandler.GetGradebookRoster)
 				r.Post("/assessments/marks", gradebookHandler.SaveMarks)
+			})
+		})
+		// Curriculum blueprints, defined once per (term, grade, course) by
+		// administrators, and each section's progress through them
+		r.Route("/syllabus", func(r chi.Router) {
+			r.Use(requireAuth)
+			// Students and parents (a parent's child is checked to be theirs)
+			r.Get("/learner", syllabusHandler.GetLearnerSyllabus)
+			r.Group(func(r chi.Router) {
+				r.Use(httpx.RequireRole("admin", "staff"))
+				r.Get("/curriculum", syllabusHandler.GetCurriculum)
+				r.Get("/oversight", syllabusHandler.GetOversight)
+			})
+			r.Group(func(r chi.Router) {
+				r.Use(requireAdmin)
+				r.Post("/copy", syllabusHandler.CopyCurriculum)
+				r.Post("/units", syllabusHandler.CreateUnit)
+				r.Put("/units/reorder", syllabusHandler.ReorderUnits)
+				r.Put("/units/{id}", syllabusHandler.UpdateUnit)
+				r.Delete("/units/{id}", syllabusHandler.DeleteUnit)
+				r.Post("/topics", syllabusHandler.CreateTopic)
+				r.Put("/topics/reorder", syllabusHandler.ReorderTopics)
+				r.Put("/topics/{id}", syllabusHandler.UpdateTopic)
+				r.Delete("/topics/{id}", syllabusHandler.DeleteTopic)
+			})
+			// Staff see a section's checklist from the oversight; teachers only
+			// those of courses they teach (checked by the service)
+			r.With(httpx.RequireRole("admin", "staff", "teacher")).
+				Get("/sections/{section_id}/courses/{course_id}", syllabusHandler.GetSectionCourseSyllabus)
+			r.Group(func(r chi.Router) {
+				r.Use(httpx.RequireRole("admin", "teacher"))
+				r.Get("/teaching", syllabusHandler.ListTeachingClasses)
+				r.Put("/sections/{section_id}/topics/{topic_id}/progress", syllabusHandler.SetTopicProgress)
+				r.Put("/sections/{section_id}/units/{unit_id}/progress", syllabusHandler.SetUnitProgress)
 			})
 		})
 	})

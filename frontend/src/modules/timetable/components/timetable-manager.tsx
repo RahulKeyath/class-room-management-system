@@ -49,6 +49,8 @@ import {
   type TimetableSlot,
 } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
+import { isNotYourChild } from "@/modules/gradebook/lib";
+import { useStudentParam } from "@/modules/gradebook/student-param";
 import {
   DAY_LABELS,
   canManageBellSchedule,
@@ -735,13 +737,29 @@ function Control({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
+// The timetable refuses a child not placed in a class section yet
+function isUnplacedChild(err: unknown) {
+  const message = err instanceof Error ? err.message : "";
+  return (
+    message.startsWith("API Error 404") &&
+    message.includes("is not placed in a class section")
+  );
+}
+
 /**
  * A student's own section, or a parent's child's section, with a switcher for
  * parents of more than one placed child.
  */
 function PersonalTimetable() {
   const { user } = useAuth();
-  const [studentId, setStudentId] = useState<number | undefined>();
+  // A parent's chosen child, carried in ?student_id= (and remembered in the
+  // tab) as on the dashboard, /attendance, /results and /performance
+  const [wardParam, setStudentId] = useStudentParam();
+  const chosen = user.role === "parent" ? wardParam : undefined;
+  // A chosen child with no timetable yet (not placed in a section) gives way
+  // here to the first child who has one, keeping the choice for other pages
+  const [unplaced, setUnplaced] = useState<number>();
+  const studentId = chosen !== unplaced ? chosen : undefined;
   const [layout, setLayout] = useState<Layout>("week");
   const [date, setDate] = useState(() => toISODate(new Date()));
 
@@ -757,12 +775,22 @@ function PersonalTimetable() {
   });
   const active = layout === "week" ? grid : day;
 
+  // A child who is not theirs (a stale link) falls back to the first
+  useEffect(() => {
+    if (studentId === undefined) return;
+    if (isNotYourChild(grid.error) || isNotYourChild(day.error))
+      setStudentId(undefined);
+    else if (isUnplacedChild(grid.error) || isUnplacedChild(day.error))
+      setUnplaced(studentId);
+  }, [studentId, grid.error, day.error, setStudentId]);
+
   const placedWards = (active.data?.wards ?? []).filter(
     (w) => w.section_id !== null,
   );
-  const shownWard = placedWards.find(
-    (w) => w.section_id === active.data?.section?.id,
-  );
+  // The child chosen, else the one whose section is shown: siblings may share one
+  const shownWard =
+    placedWards.find((w) => w.student_id === studentId) ??
+    placedWards.find((w) => w.section_id === active.data?.section?.id);
   const sectionName = active.data?.section?.class_name;
 
   return (

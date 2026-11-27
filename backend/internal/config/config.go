@@ -66,6 +66,11 @@ type Config struct {
 	DBMaxConns int32
 	DBMinConns int32
 
+	// DBStatementTimeout is the longest PostgreSQL runs any one statement of
+	// the API's before cancelling it, so a runaway query cannot hold a pooled
+	// connection after its request has given up; 0 turns it off.
+	DBStatementTimeout time.Duration
+
 	// RequestTimeout bounds how long a request may run.
 	RequestTimeout time.Duration
 }
@@ -91,6 +96,7 @@ func Load() Config {
 		AllowInsecureDB:       getBool("ALLOW_INSECURE_DB", false),
 		DBMaxConns:            int32(getInt("DB_MAX_CONNS", 25)),
 		DBMinConns:            int32(getInt("DB_MIN_CONNS", 2)),
+		DBStatementTimeout:    time.Duration(getInt("DB_STATEMENT_TIMEOUT_SECONDS", 30)) * time.Second,
 		RequestTimeout:        time.Duration(getInt("REQUEST_TIMEOUT_SECONDS", 30)) * time.Second,
 	}
 }
@@ -110,6 +116,9 @@ func (c Config) Validate() error {
 	}
 	if c.RequestTimeout <= 0 {
 		problems = append(problems, errors.New("REQUEST_TIMEOUT_SECONDS must be positive"))
+	}
+	if c.DBStatementTimeout < 0 {
+		problems = append(problems, errors.New("DB_STATEMENT_TIMEOUT_SECONDS must not be negative"))
 	}
 	for _, origin := range c.AllowedOrigins {
 		if origin == "*" {

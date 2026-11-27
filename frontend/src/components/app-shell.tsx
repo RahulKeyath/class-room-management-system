@@ -3,10 +3,10 @@ import { SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import { AppSidebar } from "@/components/app-sidebar";
 import { RoleProvider } from "@/lib/role-context";
 import { useAuth } from "@/lib/auth-context";
-import { Bell, Search, LogOut } from "lucide-react";
-import { Input } from "@/components/ui/input";
+import { LogOut } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { LoginPage } from "@/components/login-page";
+import { QuickJump } from "@/components/quick-jump";
 import { toast } from "sonner";
 
 function HeaderBar() {
@@ -23,20 +23,12 @@ function HeaderBar() {
   return (
     <header className="sticky top-0 z-30 flex h-14 items-center gap-3 border-b bg-card/80 backdrop-blur px-4">
       <SidebarTrigger />
-      <div className="hidden md:flex items-center gap-2 max-w-sm flex-1">
-        <div className="relative flex-1">
-          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-          <Input
-            placeholder="Search students, classes, subjects..."
-            className="pl-8 h-9 bg-muted/50 border-0"
-          />
-        </div>
+      {/* Every page and task the role may open, from anywhere; no notifications
+          are shown until there is a notifications service to back them */}
+      <div className="flex min-w-0 flex-1 items-center">
+        <QuickJump />
       </div>
       <div className="ml-auto flex items-center gap-2 sm:gap-3">
-        <Button variant="ghost" size="icon" className="relative">
-          <Bell className="h-4 w-4" />
-          <span className="absolute top-2 right-2 h-2 w-2 rounded-full bg-accent" />
-        </Button>
         <div className="hidden sm:flex flex-col text-right leading-tight">
           <span className="text-sm font-medium">{user.name}</span>
           <span className="text-xs text-muted-foreground">{user.title}</span>

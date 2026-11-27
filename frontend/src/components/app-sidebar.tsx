@@ -67,6 +67,7 @@ const NAV_BY_ROLE: Record<Role, { label: string; items: NavItem[] }[]> = {
       items: [
         { title: "Results", url: "/results", icon: Trophy },
         { title: "Performance", url: "/performance", icon: TrendingUp },
+        { title: "Syllabus", url: "/syllabus", icon: BookOpen },
       ],
     },
   ],
@@ -120,6 +121,7 @@ const NAV_BY_ROLE: Record<Role, { label: string; items: NavItem[] }[]> = {
         { title: "Timetable", url: "/timetable", icon: CalendarDays },
         { title: "Results", url: "/results", icon: Trophy },
         { title: "Performance", url: "/performance", icon: TrendingUp },
+        { title: "Syllabus", url: "/syllabus", icon: BookOpen },
       ],
     },
   ],
@@ -143,6 +145,7 @@ const NAV_BY_ROLE: Record<Role, { label: string; items: NavItem[] }[]> = {
       items: [
         { title: "Results", url: "/results", icon: Trophy },
         { title: "Performance", url: "/performance", icon: TrendingUp },
+        { title: "Syllabus", url: "/syllabus", icon: BookOpen },
       ],
     },
   ],

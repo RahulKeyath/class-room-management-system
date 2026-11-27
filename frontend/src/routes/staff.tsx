@@ -1,9 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { ShieldAlert } from "lucide-react";
 
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
+import { RouteRoleGuard } from "@/components/route-role-guard";
 import { useAuth } from "@/lib/auth-context";
-import { canManageStaff } from "@/modules/staff/lib";
+import { ROUTE_ACCESS } from "@/modules/dashboard/feature-catalog";
 import { StaffDirectory } from "@/modules/staff/components/staff-directory";
 
 export const Route = createFileRoute("/staff")({
@@ -22,18 +21,10 @@ export const Route = createFileRoute("/staff")({
 
 function StaffPage() {
   const { user } = useAuth();
-
-  if (!canManageStaff(user.role)) {
-    return (
-      <Alert>
-        <ShieldAlert className="h-4 w-4" />
-        <AlertTitle>Staff directory unavailable</AlertTitle>
-        <AlertDescription>
-          Only administrators and staff can view employee records.
-        </AlertDescription>
-      </Alert>
-    );
-  }
-  // Keyed so a different tenant never inherits the previous filters or cached view
-  return <StaffDirectory key={user.institution_id} />;
+  return (
+    <RouteRoleGuard allowed={ROUTE_ACCESS["/staff"]} title="Staff directory">
+      {/* Keyed so a different tenant never inherits the previous filters or cached view */}
+      <StaffDirectory key={user.institution_id} />
+    </RouteRoleGuard>
+  );
 }

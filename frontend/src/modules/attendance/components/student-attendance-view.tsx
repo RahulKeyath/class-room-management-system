@@ -28,6 +28,8 @@ import {
 } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import { cn } from "@/lib/utils";
+import { isNotYourChild } from "@/modules/gradebook/lib";
+import { useStudentParam } from "@/modules/gradebook/student-param";
 import { fromISODate, toISODate, useNow } from "@/modules/timetable/lib";
 import { STATUSES, STATUS_META, formatRate, rateTone } from "../lib";
 
@@ -313,13 +315,22 @@ function RecentRecords({ history }: { history: AttendanceHistory }) {
 export function StudentAttendanceView() {
   const { user } = useAuth();
   const today = toISODate(useNow());
-  const [wardId, setWardId] = useState<number | undefined>();
+  // A parent's chosen child, carried in ?student_id= (and remembered in the
+  // tab) as on the dashboard, /results and /performance; students see their own
+  const [wardParam, setWardId] = useStudentParam();
+  const wardId = user.role === "parent" ? wardParam : undefined;
   const [month, setMonth] = useState<string | null>(null);
 
   const history = useQuery({
     queryKey: ["attendance", "my", user.institution_id, wardId],
     queryFn: () => api.getMyAttendanceHistory(wardId),
   });
+
+  // A child who is not theirs (a stale link) falls back to the first
+  useEffect(() => {
+    if (wardId !== undefined && isNotYourChild(history.error))
+      setWardId(undefined);
+  }, [wardId, history.error, setWardId]);
 
   // Open on the month of the latest record, or this month
   const latest = history.data?.days.at(-1)?.date;

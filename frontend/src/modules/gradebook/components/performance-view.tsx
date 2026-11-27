@@ -37,6 +37,7 @@ import {
   type TooltipProps,
 } from "recharts";
 
+import { RoleNotice } from "@/components/route-role-guard";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -59,6 +60,7 @@ import {
 } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import { cn } from "@/lib/utils";
+import { ROUTE_ACCESS } from "@/modules/dashboard/feature-catalog";
 import { isClassTeacherOnly, isNotYourChild, typeLabel } from "../lib";
 import { useStudentParam } from "../student-param";
 import {
@@ -684,7 +686,11 @@ export function PerformanceManager() {
   const [termId, setTermId] = useState<number | undefined>();
   const [gradeId, setGradeId] = useState<number | undefined>();
   const [studentParam, setStudentId] = useStudentParam();
-  const isFaculty = user.role !== "student" && user.role !== "parent";
+  // Named outright, so a custom role (which the route turns away) is neither,
+  // and calls nothing, even when this is mounted directly
+  const isFaculty =
+    user.role === "admin" || user.role === "staff" || user.role === "teacher";
+  const isLearner = user.role === "student" || user.role === "parent";
   const seesSchool = user.role === "admin" || user.role === "staff";
   // Students always see their own, whatever the URL says
   const studentId = user.role === "student" ? undefined : studentParam;
@@ -699,7 +705,7 @@ export function PerformanceManager() {
       studentId,
     ],
     queryFn: () => api.getPerformanceAnalytics(termId, studentId),
-    enabled: !isFaculty,
+    enabled: isLearner,
     // The children stay listed while the next one's analytics load
     placeholderData: keepPreviousData,
   });
@@ -718,9 +724,14 @@ export function PerformanceManager() {
   // Only a child who is not theirs (a stale link) falls back to the first;
   // any other failure leaves the choice alone
   useEffect(() => {
-    if (!isFaculty && studentId !== undefined && isNotYourChild(own.error))
+    if (isLearner && studentId !== undefined && isNotYourChild(own.error))
       setStudentId(undefined);
-  }, [isFaculty, studentId, own.error, setStudentId]);
+  }, [isLearner, studentId, own.error, setStudentId]);
+
+  if (!isFaculty && !isLearner)
+    return (
+      <RoleNotice allowed={ROUTE_ACCESS["/performance"]} title="Performance" />
+    );
 
   return (
     <div className="space-y-6">

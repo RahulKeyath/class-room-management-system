@@ -65,6 +65,7 @@ make frontend    # run Next.js dev server
 | `TRUST_PROXY` | `false` | Take the client address (for rate limits) from the last `X-Forwarded-For` entry; set only behind a proxy you run |
 | `ALLOW_INSECURE_DB` | `false` | Permit `sslmode=disable` in production, for a database on a private network |
 | `DB_MAX_CONNS` / `DB_MIN_CONNS` | `25` / `2` | Connection pool size per API instance |
+| `DB_STATEMENT_TIMEOUT_SECONDS` | `30` | Longest PostgreSQL runs one API statement before cancelling it (`0` turns it off) |
 | `REQUEST_TIMEOUT_SECONDS` | `30` | Longest a request may run |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. Logs are text in development and JSON in production |
 
