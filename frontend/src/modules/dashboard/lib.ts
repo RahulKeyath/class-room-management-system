@@ -1,31 +1,8 @@
 import type { DayTimetableResponse, StudentReportCard } from "@/lib/api";
+import { hasCapability, type PermissionSet } from "@/lib/permissions";
 
 /** The dashboard summary's query key prefix; every account's summary sits under it. */
 export const DASHBOARD_SUMMARY_KEY = ["dashboard", "summary"] as const;
-
-/** The five role slugs the portal is built for; any other slug is a custom role. */
-export const STANDARD_ROLES = [
-  "admin",
-  "staff",
-  "teacher",
-  "student",
-  "parent",
-] as const;
-export type StandardRole = (typeof STANDARD_ROLES)[number];
-
-export function isStandardRole(role: string): role is StandardRole {
-  return (STANDARD_ROLES as readonly string[]).includes(role);
-}
-
-/** Administrators and staff see the whole school. */
-export function seesSchool(role: string) {
-  return role === "admin" || role === "staff";
-}
-
-/** Students and parents see one learner: themselves, or a child. */
-export function isLearnerRole(role: string) {
-  return role === "student" || role === "parent";
-}
 
 /**
  * Today's date on the local calendar, "YYYY-MM-DD". Not
@@ -137,4 +114,29 @@ export function noClassesMessage(day: DayTimetableResponse, whose: string) {
     return `It's ${day.day_name} — no classes are scheduled.`;
   if (!day.term) return "No academic term covers today.";
   return `No classes on ${whose} timetable for ${day.day_name}.`;
+}
+
+/**
+ * Which parts of the dashboard an account's grants bring, as the API decides
+ * (dashboard.Summary): the school's figures with any school permission, its
+ * own teaching with teaching delivery (when it also oversees the school, only
+ * once it teaches, which the server alone knows), and its own learning with
+ * self-service. Shown while the summary loads; the summary's answer wins.
+ */
+export function expectedSections(perms: PermissionSet) {
+  const oversees =
+    hasCapability(perms, "attendanceOversight") ||
+    hasCapability(perms, "gradebookOversight");
+  return {
+    school:
+      oversees ||
+      hasCapability(perms, "viewStudents") ||
+      hasCapability(perms, "viewStaff"),
+    teacher: hasCapability(perms, "teaching") && !oversees,
+    // Not academics.timetable_self, which teaching roles hold for their own week
+    learner:
+      hasCapability(perms, "attendanceSelf") ||
+      hasCapability(perms, "gradebookSelf") ||
+      hasCapability(perms, "syllabusSelf"),
+  };
 }

@@ -5,7 +5,11 @@ export interface AuthUser {
   name: string;
   title: string;
   avatar: string;
-  role: Role;
+  /** The key of the account's role, for display only: authorize by permissions */
+  role: string;
+  role_id: number;
+  /** What the account's role grants ([] when signed out) */
+  permissions: string[];
   email: string;
   department?: string;
   institution_id?: number;

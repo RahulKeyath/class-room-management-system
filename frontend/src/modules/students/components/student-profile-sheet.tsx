@@ -160,7 +160,9 @@ export function StudentProfileSheet({
   onOpenChange: (open: boolean) => void;
   canManage: boolean;
 }) {
-  const { user } = useAuth();
+  const { user, can } = useAuth();
+  // Linking guardians is its own permission, apart from editing the profile
+  const canLinkGuardian = can("students.guardians");
   const [dialog, setDialog] = useState<"edit" | "guardian" | null>(null);
 
   const {
@@ -255,24 +257,28 @@ export function StudentProfileSheet({
                     </div>
                   </div>
                 </SheetHeader>
-                {canManage && (
+                {(canManage || canLinkGuardian) && (
                   <div className="flex gap-2 mt-4">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => setDialog("edit")}
-                    >
-                      <Pencil className="h-4 w-4" />
-                      Edit
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => setDialog("guardian")}
-                    >
-                      <UserPlus className="h-4 w-4" />
-                      Link guardian
-                    </Button>
+                    {canManage && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setDialog("edit")}
+                      >
+                        <Pencil className="h-4 w-4" />
+                        Edit
+                      </Button>
+                    )}
+                    {canLinkGuardian && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setDialog("guardian")}
+                      >
+                        <UserPlus className="h-4 w-4" />
+                        Link guardian
+                      </Button>
+                    )}
                   </div>
                 )}
               </div>
@@ -395,18 +401,22 @@ export function StudentProfileSheet({
         </SheetContent>
       </Sheet>
 
-      {canManage && student && (
+      {student && (
         <>
-          <StudentFormDialog
-            open={dialog === "edit"}
-            onOpenChange={(o) => setDialog(o ? "edit" : null)}
-            student={student}
-          />
-          <LinkGuardianDialog
-            open={dialog === "guardian"}
-            onOpenChange={(o) => setDialog(o ? "guardian" : null)}
-            student={student}
-          />
+          {canManage && (
+            <StudentFormDialog
+              open={dialog === "edit"}
+              onOpenChange={(o) => setDialog(o ? "edit" : null)}
+              student={student}
+            />
+          )}
+          {canLinkGuardian && (
+            <LinkGuardianDialog
+              open={dialog === "guardian"}
+              onOpenChange={(o) => setDialog(o ? "guardian" : null)}
+              student={student}
+            />
+          )}
         </>
       )}
     </>

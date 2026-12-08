@@ -11,13 +11,18 @@ import { attendanceApi } from "./api/attendance";
 import { gradebookApi } from "./api/gradebook";
 import { dashboardApi } from "./api/dashboard";
 import { syllabusApi } from "./api/syllabus";
+import { auditApi } from "./api/audit";
+import { announcementsApi } from "./api/announcements";
+import { schedulingApi } from "./api/scheduling";
 
 export {
   API_BASE_URL,
   apiErrorMessage,
+  apiErrorStatus,
   clearAuthToken,
   getAuthToken,
   setAuthToken,
+  FORBIDDEN_EVENT,
   UNAUTHORIZED_EVENT,
 } from "./api/client";
 export * from "./api/auth";
@@ -31,6 +36,9 @@ export * from "./api/attendance";
 export * from "./api/gradebook";
 export * from "./api/dashboard";
 export * from "./api/syllabus";
+export * from "./api/audit";
+export * from "./api/announcements";
+export * from "./api/scheduling";
 
 export const api = {
   ...authApi,
@@ -44,4 +52,7 @@ export const api = {
   ...gradebookApi,
   ...dashboardApi,
   ...syllabusApi,
+  ...auditApi,
+  ...announcementsApi,
+  ...schedulingApi,
 };

@@ -40,7 +40,7 @@ type CreateInstitutionAdminParams struct {
 }
 
 // A registering institution's first administrator. Never an upsert: an email
-// that is already taken fails, rather than handing its account over.
+// already taken in the institution fails, rather than handing its account over.
 func (q *Queries) CreateInstitutionAdmin(ctx context.Context, arg CreateInstitutionAdminParams) (int64, error) {
 	row := q.db.QueryRow(ctx, createInstitutionAdmin,
 		arg.InstitutionID,
@@ -60,7 +60,7 @@ INSERT INTO users (
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7, $8, $9
 )
-ON CONFLICT (email) DO UPDATE SET
+ON CONFLICT (institution_id, email) DO UPDATE SET
     password_hash = EXCLUDED.password_hash,
     role_id = EXCLUDED.role_id,
     role = EXCLUDED.role,
@@ -142,12 +142,20 @@ func (q *Queries) GetInstitutionBrief(ctx context.Context, id int32) (GetInstitu
 	return i, err
 }
 
-const getLoginUserByEmail = `-- name: GetLoginUserByEmail :one
+const getLoginUserByInstitutionAndEmail = `-- name: GetLoginUserByInstitutionAndEmail :one
 SELECT id, institution_id, role_id, role, email, password_hash, full_name, title, department, status, token_version
-FROM auth_lookup_user_by_email($1::TEXT)
+FROM auth_lookup_user_by_institution_email(
+    $1::INT,
+    $2::TEXT
+)
 `
 
-type GetLoginUserByEmailRow struct {
+type GetLoginUserByInstitutionAndEmailParams struct {
+	InstitutionID int32  `json:"institution_id"`
+	Email         string `json:"email"`
+}
+
+type GetLoginUserByInstitutionAndEmailRow struct {
 	ID            int64       `json:"id"`
 	InstitutionID pgtype.Int4 `json:"institution_id"`
 	RoleID        pgtype.Int4 `json:"role_id"`
@@ -161,11 +169,12 @@ type GetLoginUserByEmailRow struct {
 	TokenVersion  int32       `json:"token_version"`
 }
 
-// Signing in happens before the account's institution is known, so it goes
-// through auth_lookup_user_by_email, the one lookup allowed past row-level security
-func (q *Queries) GetLoginUserByEmail(ctx context.Context, email string) (GetLoginUserByEmailRow, error) {
-	row := q.db.QueryRow(ctx, getLoginUserByEmail, email)
-	var i GetLoginUserByEmailRow
+// Signing in names the institution, so the lookup never leaves it. It goes
+// through auth_lookup_user_by_institution_email, the one lookup allowed past
+// row-level security.
+func (q *Queries) GetLoginUserByInstitutionAndEmail(ctx context.Context, arg GetLoginUserByInstitutionAndEmailParams) (GetLoginUserByInstitutionAndEmailRow, error) {
+	row := q.db.QueryRow(ctx, getLoginUserByInstitutionAndEmail, arg.InstitutionID, arg.Email)
+	var i GetLoginUserByInstitutionAndEmailRow
 	err := row.Scan(
 		&i.ID,
 		&i.InstitutionID,
@@ -196,47 +205,6 @@ func (q *Queries) GetRoleIDByInstitutionAndSlug(ctx context.Context, arg GetRole
 	var id int32
 	err := row.Scan(&id)
 	return id, err
-}
-
-const getUserByEmail = `-- name: GetUserByEmail :one
-SELECT id, institution_id, role_id, role, email, password_hash, full_name, title, department, status, token_version, created_at
-FROM users
-WHERE email = $1 LIMIT 1
-`
-
-type GetUserByEmailRow struct {
-	ID            int64              `json:"id"`
-	InstitutionID pgtype.Int4        `json:"institution_id"`
-	RoleID        pgtype.Int4        `json:"role_id"`
-	Role          string             `json:"role"`
-	Email         string             `json:"email"`
-	PasswordHash  string             `json:"password_hash"`
-	FullName      string             `json:"full_name"`
-	Title         string             `json:"title"`
-	Department    string             `json:"department"`
-	Status        string             `json:"status"`
-	TokenVersion  int32              `json:"token_version"`
-	CreatedAt     pgtype.Timestamptz `json:"created_at"`
-}
-
-func (q *Queries) GetUserByEmail(ctx context.Context, email string) (GetUserByEmailRow, error) {
-	row := q.db.QueryRow(ctx, getUserByEmail, email)
-	var i GetUserByEmailRow
-	err := row.Scan(
-		&i.ID,
-		&i.InstitutionID,
-		&i.RoleID,
-		&i.Role,
-		&i.Email,
-		&i.PasswordHash,
-		&i.FullName,
-		&i.Title,
-		&i.Department,
-		&i.Status,
-		&i.TokenVersion,
-		&i.CreatedAt,
-	)
-	return i, err
 }
 
 const getUserByID = `-- name: GetUserByID :one
@@ -280,28 +248,83 @@ func (q *Queries) GetUserByID(ctx context.Context, id int64) (GetUserByIDRow, er
 	return i, err
 }
 
-const getUserSession = `-- name: GetUserSession :one
-SELECT institution_id, role, status, token_version
+const getUserByInstitutionAndEmail = `-- name: GetUserByInstitutionAndEmail :one
+SELECT id, institution_id, role_id, role, email, password_hash, full_name, title, department, status, token_version, created_at
 FROM users
-WHERE id = $1
+WHERE institution_id = $1::INT AND LOWER(email) = LOWER($2::TEXT)
+LIMIT 1
+`
+
+type GetUserByInstitutionAndEmailParams struct {
+	InstitutionID int32  `json:"institution_id"`
+	Email         string `json:"email"`
+}
+
+type GetUserByInstitutionAndEmailRow struct {
+	ID            int64              `json:"id"`
+	InstitutionID pgtype.Int4        `json:"institution_id"`
+	RoleID        pgtype.Int4        `json:"role_id"`
+	Role          string             `json:"role"`
+	Email         string             `json:"email"`
+	PasswordHash  string             `json:"password_hash"`
+	FullName      string             `json:"full_name"`
+	Title         string             `json:"title"`
+	Department    string             `json:"department"`
+	Status        string             `json:"status"`
+	TokenVersion  int32              `json:"token_version"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+}
+
+// An email is unique within an institution only, so every lookup by email names one
+func (q *Queries) GetUserByInstitutionAndEmail(ctx context.Context, arg GetUserByInstitutionAndEmailParams) (GetUserByInstitutionAndEmailRow, error) {
+	row := q.db.QueryRow(ctx, getUserByInstitutionAndEmail, arg.InstitutionID, arg.Email)
+	var i GetUserByInstitutionAndEmailRow
+	err := row.Scan(
+		&i.ID,
+		&i.InstitutionID,
+		&i.RoleID,
+		&i.Role,
+		&i.Email,
+		&i.PasswordHash,
+		&i.FullName,
+		&i.Title,
+		&i.Department,
+		&i.Status,
+		&i.TokenVersion,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getUserSession = `-- name: GetUserSession :one
+SELECT u.institution_id, u.role_id, u.role, u.status, u.token_version,
+       COALESCE(r.status, 'inactive')::TEXT AS role_status
+FROM users u
+LEFT JOIN roles r ON r.id = u.role_id AND r.institution_id = u.institution_id
+WHERE u.id = $1
 `
 
 type GetUserSessionRow struct {
 	InstitutionID pgtype.Int4 `json:"institution_id"`
+	RoleID        pgtype.Int4 `json:"role_id"`
 	Role          string      `json:"role"`
 	Status        string      `json:"status"`
 	TokenVersion  int32       `json:"token_version"`
+	RoleStatus    string      `json:"role_status"`
 }
 
-// What every authenticated request is checked against
+// What every authenticated request is checked against: the account, and
+// whether the role it holds is still active in its institution
 func (q *Queries) GetUserSession(ctx context.Context, id int64) (GetUserSessionRow, error) {
 	row := q.db.QueryRow(ctx, getUserSession, id)
 	var i GetUserSessionRow
 	err := row.Scan(
 		&i.InstitutionID,
+		&i.RoleID,
 		&i.Role,
 		&i.Status,
 		&i.TokenVersion,
+		&i.RoleStatus,
 	)
 	return i, err
 }
@@ -387,4 +410,83 @@ func (q *Queries) ListUsersByInstitution(ctx context.Context, institutionID pgty
 		return nil, err
 	}
 	return items, nil
+}
+
+const setUserStatus = `-- name: SetUserStatus :execrows
+UPDATE users SET
+    status = $1::VARCHAR,
+    token_version = CASE
+        WHEN $2::BOOLEAN THEN token_version + 1
+        ELSE token_version
+    END
+WHERE id = $3 AND institution_id = $4::INT
+`
+
+type SetUserStatusParams struct {
+	Status        string `json:"status"`
+	Revoke        bool   `json:"revoke"`
+	ID            int64  `json:"id"`
+	InstitutionID int32  `json:"institution_id"`
+}
+
+// Synchronizes account login status with profile lifecycle state and, when
+// deactivating, revokes every token issued to the account.
+func (q *Queries) SetUserStatus(ctx context.Context, arg SetUserStatusParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setUserStatus,
+		arg.Status,
+		arg.Revoke,
+		arg.ID,
+		arg.InstitutionID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const syncUserRoleSlugByRoleID = `-- name: SyncUserRoleSlugByRoleID :exec
+UPDATE users SET role = $1::TEXT
+WHERE role_id = $2::INT AND institution_id = $3::INT
+  AND role <> $1::TEXT
+`
+
+type SyncUserRoleSlugByRoleIDParams struct {
+	Slug          string `json:"slug"`
+	RoleID        int32  `json:"role_id"`
+	InstitutionID int32  `json:"institution_id"`
+}
+
+// A role's key is mirrored onto its accounts (users.role), which tokens carry
+func (q *Queries) SyncUserRoleSlugByRoleID(ctx context.Context, arg SyncUserRoleSlugByRoleIDParams) error {
+	_, err := q.db.Exec(ctx, syncUserRoleSlugByRoleID, arg.Slug, arg.RoleID, arg.InstitutionID)
+	return err
+}
+
+const updateUserRole = `-- name: UpdateUserRole :execrows
+UPDATE users SET
+    role_id = $1::INT,
+    role = $2::TEXT,
+    token_version = token_version + 1
+WHERE id = $3 AND institution_id = $4::INT
+`
+
+type UpdateUserRoleParams struct {
+	RoleID        int32  `json:"role_id"`
+	Slug          string `json:"slug"`
+	ID            int64  `json:"id"`
+	InstitutionID int32  `json:"institution_id"`
+}
+
+// Moves an account to another role, revoking every token issued to it
+func (q *Queries) UpdateUserRole(ctx context.Context, arg UpdateUserRoleParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateUserRole,
+		arg.RoleID,
+		arg.Slug,
+		arg.ID,
+		arg.InstitutionID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

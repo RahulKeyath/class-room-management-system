@@ -1,5 +1,5 @@
 // Package httpx holds the HTTP plumbing shared by every domain package:
-// identity and role checks, request decoding, parameter parsing, JSON
+// identity and permission checks, request decoding, parameter parsing, JSON
 // responses, validation helpers and the server's middleware.
 package httpx
 
@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"net/http"
 	"net/mail"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -19,14 +18,29 @@ import (
 	"github.com/go-chi/chi/v5/middleware"
 
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/auth"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/rbac"
 )
 
-// Actor is the signed-in account a request is made by, taken from its token.
+// Actor is the signed-in account a request is made by: who it is, from its
+// token, and what its role grants, as of this request.
 type Actor struct {
 	InstitutionID int32
 	UserID        int64
-	Role          string
+	RoleID        int32
+	// Role is the role's key, for display and logs only. Never authorize by
+	// it: an institution's roles are its own, renamed and created at will.
+	Role        string
+	Permissions rbac.Set
 }
+
+// Has reports whether the actor's role grants p.
+func (a Actor) Has(p rbac.Permission) bool { return a.Permissions.Has(p) }
+
+// HasAny reports whether the actor's role grants at least one of ps.
+func (a Actor) HasAny(ps ...rbac.Permission) bool { return a.Permissions.HasAny(ps...) }
+
+// HasAll reports whether the actor's role grants every one of ps.
+func (a Actor) HasAll(ps ...rbac.Permission) bool { return a.Permissions.HasAll(ps...) }
 
 // InstitutionIDFrom returns the signed-in institution, answering 401 when there is none.
 func InstitutionIDFrom(w http.ResponseWriter, r *http.Request) (int32, bool) {
@@ -50,20 +64,9 @@ func ActorFrom(w http.ResponseWriter, r *http.Request) (Actor, bool) {
 		return Actor{}, false
 	}
 	role, _ := auth.RoleSlugFromContext(r.Context())
-	return Actor{InstitutionID: institutionID, UserID: userID, Role: role}, true
-}
-
-// RequireRole restricts a route to the given role slugs.
-func RequireRole(slugs ...string) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if slug, _ := auth.RoleSlugFromContext(r.Context()); !slices.Contains(slugs, slug) {
-				WriteError(w, http.StatusForbidden, "you do not have access to this resource")
-				return
-			}
-			next.ServeHTTP(w, r)
-		})
-	}
+	roleID, _ := auth.RoleIDFromContext(r.Context())
+	perms, _ := auth.PermissionsFromContext(r.Context())
+	return Actor{InstitutionID: institutionID, UserID: userID, RoleID: roleID, Role: role, Permissions: perms}, true
 }
 
 // DecodeBody reads a JSON body of at most maxBytes into dest, answering 400

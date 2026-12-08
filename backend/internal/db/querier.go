@@ -12,11 +12,36 @@ import (
 
 type Querier interface {
 	AddRolePermissions(ctx context.Context, arg AddRolePermissionsParams) error
+	ArchiveAnnouncement(ctx context.Context, arg ArchiveAnnouncementParams) (Announcement, error)
+	// Retracts automated alerts (results withdrawn, an absence corrected)
+	ArchiveDedupedAnnouncements(ctx context.Context, arg ArchiveDedupedAnnouncementsParams) error
+	// Whether an institution exists, before a sign-in to it is recorded
+	AuditInstitutionExists(ctx context.Context, id int32) (bool, error)
 	// Invalidates every token issued to the account so far
 	BumpUserTokenVersion(ctx context.Context, id int64) error
+	CancelScheduledEvent(ctx context.Context, arg CancelScheduledEventParams) (int64, error)
+	// Whether an account may see one announcement now: published, live and
+	// addressed to it. Receipts are only written for items that pass, so no
+	// account can learn of (or mark) another's by guessing ids.
+	// shared:actor_scope:begin
+	// shared:actor_scope:end
+	CheckNotificationVisible(ctx context.Context, arg CheckNotificationVisibleParams) (bool, error)
+	// Whether one booking is on an account's own schedule (as
+	// ListMyScheduledEventsCursor, any time)
+	// shared:schedule_actor_scope:begin
+	// shared:schedule_actor_scope:end
+	// shared:schedule_candidates:begin
+	// shared:schedule_candidates:end
+	CheckScheduledEventVisible(ctx context.Context, arg CheckScheduledEventVisibleParams) (int64, error)
 	// The unique index on the current term is checked row by row, so the old term must
 	// be cleared in its own statement before the new one is set.
 	ClearCurrentAcademicTerm(ctx context.Context, institutionID int32) error
+	// "Mark all as read" ends the unread overrides up to its cutoff too, however
+	// far behind the watermark they are. Deleted, not stamped read, so the
+	// opened-by count still counts openings only.
+	ClearMarkedUnreadUpTo(ctx context.Context, arg ClearMarkedUnreadUpToParams) error
+	// A revived alert is news again: who read it before is forgotten
+	ClearNotificationReceipts(ctx context.Context, arg ClearNotificationReceiptsParams) error
 	// The unique index on the primary guardian is checked row by row, so the old primary
 	// must be cleared in its own statement before the new one is linked.
 	ClearPrimaryGuardian(ctx context.Context, arg ClearPrimaryGuardianParams) error
@@ -31,7 +56,14 @@ type Querier interface {
 	CopyTermUnits(ctx context.Context, arg CopyTermUnitsParams) ([]CopyTermUnitsRow, error)
 	// The active sections sharing a grade's blueprint in a term
 	CountActiveGradeSections(ctx context.Context, arg CountActiveGradeSectionsParams) (int32, error)
+	// The active accounts that can still manage roles (system.roles through an
+	// active role). An institution is never left with none.
+	CountActiveRoleAdmins(ctx context.Context, institutionID int32) (int64, error)
 	CountActiveStudentsByGrade(ctx context.Context, institutionID int32) ([]CountActiveStudentsByGradeRow, error)
+	// How many people a booking expects: its active students (the whole school's,
+	// or those of its grades, sections, placed or enrolled, and named), and the
+	// active accounts it names or whose role it names (or, all_users, every one)
+	CountAudienceHeadcount(ctx context.Context, arg CountAudienceHeadcountParams) (int64, error)
 	// How many active students the institution (or a grade) has.
 	CountCohortStudents(ctx context.Context, arg CountCohortStudentsParams) (int64, error)
 	CountEnrolmentsForSection(ctx context.Context, classID int64) (int64, error)
@@ -49,10 +81,24 @@ type Querier interface {
 	CountStaffProfiles(ctx context.Context, arg CountStaffProfilesParams) (int64, error)
 	CountStudents(ctx context.Context, arg CountStudentsParams) (int64, error)
 	CountStudentsByStatus(ctx context.Context, institutionID int32) ([]CountStudentsByStatusRow, error)
+	// How many of an account's live items it has not read, counted up to 100
+	// (the bell shows "99+" beyond), and when the newest of them was published.
+	// Only what was published after the account's watermark can be unread,
+	// besides what it marked unread itself, so the candidates are those two: the
+	// selectors' arms cut at the watermark, and its unread overrides (a partial
+	// index of its own rows). An account that keeps up reads a handful of rows
+	// however long the institution's history.
+	// shared:actor_scope:begin
+	// shared:actor_scope:end
+	CountUnreadNotifications(ctx context.Context, arg CountUnreadNotificationsParams) (CountUnreadNotificationsRow, error)
 	// How many of the students an assessment is for (its whole roster, whoever
 	// asks) have no result recorded yet, by section
 	CountUnrecordedResultsBySection(ctx context.Context, arg CountUnrecordedResultsBySectionParams) ([]CountUnrecordedResultsBySectionRow, error)
+	// How many confirmed bookings of a venue have not ended yet
+	CountUpcomingVenueBookings(ctx context.Context, arg CountUpcomingVenueBookingsParams) (int64, error)
 	CreateAcademicTerm(ctx context.Context, arg CreateAcademicTermParams) (CreateAcademicTermRow, error)
+	// ── Broadcasts ──────────────────────────────────────────────────
+	CreateAnnouncement(ctx context.Context, arg CreateAnnouncementParams) (Announcement, error)
 	CreateAssessment(ctx context.Context, arg CreateAssessmentParams) (int64, error)
 	CreateCourse(ctx context.Context, arg CreateCourseParams) (Course, error)
 	CreateCourseAssignment(ctx context.Context, arg CreateCourseAssignmentParams) (CourseAssignment, error)
@@ -60,11 +106,13 @@ type Querier interface {
 	CreateGrade(ctx context.Context, arg CreateGradeParams) (Grade, error)
 	CreateGuardianProfile(ctx context.Context, arg CreateGuardianProfileParams) (Guardian, error)
 	// A registering institution's first administrator. Never an upsert: an email
-	// that is already taken fails, rather than handing its account over.
+	// already taken in the institution fails, rather than handing its account over.
 	CreateInstitutionAdmin(ctx context.Context, arg CreateInstitutionAdminParams) (int64, error)
 	// Accounts made at enrolment have no password, so they cannot sign in until one is set
 	CreateMemberAccount(ctx context.Context, arg CreateMemberAccountParams) (CreateMemberAccountRow, error)
 	CreateRole(ctx context.Context, arg CreateRoleParams) (Role, error)
+	// ── Bookings ────────────────────────────────────────────────────
+	CreateScheduledEvent(ctx context.Context, arg CreateScheduledEventParams) (int64, error)
 	CreateSection(ctx context.Context, arg CreateSectionParams) (CreateSectionRow, error)
 	CreateStaffProfile(ctx context.Context, arg CreateStaffProfileParams) (StaffProfile, error)
 	CreateStudentProfile(ctx context.Context, arg CreateStudentProfileParams) (Student, error)
@@ -77,18 +125,22 @@ type Querier interface {
 	CreateTimetableSlot(ctx context.Context, arg CreateTimetableSlotParams) (TimetableSlot, error)
 	// Demo seeding only: an existing account is overwritten
 	CreateUser(ctx context.Context, arg CreateUserParams) (CreateUserRow, error)
+	CreateVenue(ctx context.Context, arg CreateVenueParams) (Venue, error)
+	DeleteAnnouncementTargets(ctx context.Context, arg DeleteAnnouncementTargetsParams) error
 	// Its results go with it through ON DELETE CASCADE
 	DeleteAssessment(ctx context.Context, arg DeleteAssessmentParams) (int64, error)
 	// Clearing a result removes it, rather than leaving an empty row behind
 	DeleteAssessmentResult(ctx context.Context, arg DeleteAssessmentResultParams) error
 	DeleteAssessmentResults(ctx context.Context, arg DeleteAssessmentResultsParams) error
-	DeleteCourseAssignment(ctx context.Context, arg DeleteCourseAssignmentParams) (int64, error)
+	// Returns what was removed, for the audit trail
+	DeleteCourseAssignment(ctx context.Context, arg DeleteCourseAssignmentParams) (DeleteCourseAssignmentRow, error)
 	DeleteDepartment(ctx context.Context, arg DeleteDepartmentParams) (int64, error)
 	// Sections and their enrolments go with the grade through ON DELETE CASCADE
 	DeleteGrade(ctx context.Context, arg DeleteGradeParams) (int64, error)
 	// System roles are never deleted
 	DeleteRole(ctx context.Context, arg DeleteRoleParams) (int64, error)
 	DeleteRolePermissions(ctx context.Context, roleID int32) error
+	DeleteScheduledEventTargets(ctx context.Context, arg DeleteScheduledEventTargetsParams) error
 	DeleteSection(ctx context.Context, arg DeleteSectionParams) (int64, error)
 	// Every section's progress on it goes with it
 	DeleteSyllabusTopic(ctx context.Context, arg DeleteSyllabusTopicParams) (int64, error)
@@ -96,13 +148,42 @@ type Querier interface {
 	DeleteSyllabusUnit(ctx context.Context, arg DeleteSyllabusUnitParams) (int64, error)
 	// The period's slots go with it through ON DELETE CASCADE
 	DeleteTimetablePeriod(ctx context.Context, arg DeleteTimetablePeriodParams) (int64, error)
-	DeleteTimetableSlot(ctx context.Context, arg DeleteTimetableSlotParams) (int64, error)
+	// Returns what was removed, for the audit trail
+	DeleteTimetableSlot(ctx context.Context, arg DeleteTimetableSlotParams) (TimetableSlot, error)
 	EnrollInClass(ctx context.Context, arg EnrollInClassParams) error
 	// Seeding and role writes make sure a department exists before naming it
 	EnsureDepartment(ctx context.Context, arg EnsureDepartmentParams) error
+	// Which of the sections a teacher teaches now: active, and theirs as class
+	// teacher, by an active course assignment or on the timetable
+	FilterTeacherSectionIDs(ctx context.Context, arg FilterTeacherSectionIDsParams) ([]int64, error)
+	// Which of the students a teacher teaches: active, and placed (or enrolled)
+	// in an active section the teacher teaches
+	FilterTeacherStudentIDs(ctx context.Context, arg FilterTeacherStudentIDsParams) ([]int64, error)
+	// The confirmed bookings, overlapping a window, that are for the same
+	// learners as a booking being written: school-wide ones, and those whose
+	// selectors share a grade, section or student with it. A named grade covers
+	// its sections and their students; a named section or student, its own
+	// grade's grade-wide bookings.
+	FindOverlappingAudienceEvents(ctx context.Context, arg FindOverlappingAudienceEventsParams) ([]FindOverlappingAudienceEventsRow, error)
+	// The confirmed bookings a supervisor already has duty in during a window
+	FindOverlappingSupervisorEvents(ctx context.Context, arg FindOverlappingSupervisorEventsParams) ([]FindOverlappingSupervisorEventsRow, error)
+	// ── Conflicts and capacity ──────────────────────────────────────
+	// The confirmed bookings of a venue a window would collide with
+	FindOverlappingVenueEvents(ctx context.Context, arg FindOverlappingVenueEventsParams) ([]FindOverlappingVenueEventsRow, error)
+	// The timetable's classes a booking's local day and times run into: those
+	// held in its venue (by room code or name), of its learners' sections, or
+	// taught by its supervisor. all_sections takes every section (a school-wide
+	// booking).
+	FindTimetableSlotOverlaps(ctx context.Context, arg FindTimetableSlotOverlapsParams) ([]FindTimetableSlotOverlapsRow, error)
 	GetAcademicTerm(ctx context.Context, arg GetAcademicTermParams) (GetAcademicTermRow, error)
 	// The term whose dates cover the day; the current term wins when terms overlap
 	GetAcademicTermForDate(ctx context.Context, arg GetAcademicTermForDateParams) (GetAcademicTermForDateRow, error)
+	GetAnnouncementByID(ctx context.Context, arg GetAnnouncementByIDParams) (GetAnnouncementByIDRow, error)
+	// A broadcast about to be changed, locked until the change commits
+	GetAnnouncementForUpdate(ctx context.Context, arg GetAnnouncementForUpdateParams) (Announcement, error)
+	// How many recipients opened one announcement. Items marked read in bulk
+	// ("mark all as read") leave no receipt, so are not counted.
+	GetAnnouncementReceiptStats(ctx context.Context, arg GetAnnouncementReceiptStatsParams) (int64, error)
 	GetAssessment(ctx context.Context, arg GetAssessmentParams) (GetAssessmentRow, error)
 	// The students an assessment is for, with their result when one is recorded.
 	// A teacher (teacher_id set) only gets the sections where they teach the course.
@@ -117,6 +198,9 @@ type Querier interface {
 	GetAttendanceSection(ctx context.Context, arg GetAttendanceSectionParams) (GetAttendanceSectionRow, error)
 	GetAttendanceStudent(ctx context.Context, arg GetAttendanceStudentParams) (GetAttendanceStudentRow, error)
 	GetAttendanceStudentByUser(ctx context.Context, arg GetAttendanceStudentByUserParams) (GetAttendanceStudentByUserRow, error)
+	// The security console's headline figures, in one pass over the window
+	// (from_at..to_at), with the last day's counted apart
+	GetAuditStats(ctx context.Context, arg GetAuditStatsParams) (GetAuditStatsRow, error)
 	// Active students' released results in each kind of assessment: the weighted
 	// percentage (an absence counting as zero, an excused one left out) and the
 	// best single result, as GetStudentModalityBreakdown works it out for one.
@@ -130,7 +214,8 @@ type Querier interface {
 	GetCourseCoverage(ctx context.Context, institutionID int32) (GetCourseCoverageRow, error)
 	GetCurrentAcademicTerm(ctx context.Context, institutionID int32) (GetCurrentAcademicTermRow, error)
 	GetCurrentSyllabusTerm(ctx context.Context, institutionID int32) (GetCurrentSyllabusTermRow, error)
-	// School-wide totals for a date; a student is counted once, by their current section's record
+	// School-wide totals for a date; a student is counted once, by their current
+	// section's record. With teacher_id set, only the sections they teach count.
 	GetDailyAttendanceMetrics(ctx context.Context, arg GetDailyAttendanceMetricsParams) (GetDailyAttendanceMetricsRow, error)
 	GetDepartmentByID(ctx context.Context, arg GetDepartmentByIDParams) (GetDepartmentByIDRow, error)
 	GetDepartmentIDByName(ctx context.Context, arg GetDepartmentIDByNameParams) (int32, error)
@@ -146,11 +231,25 @@ type Querier interface {
 	GetInstitutionTeacher(ctx context.Context, arg GetInstitutionTeacherParams) (GetInstitutionTeacherRow, error)
 	// A student's own active profile and section
 	GetLearnerStudentByUser(ctx context.Context, arg GetLearnerStudentByUserParams) (GetLearnerStudentByUserRow, error)
-	// Signing in happens before the account's institution is known, so it goes
-	// through auth_lookup_user_by_email, the one lookup allowed past row-level security
-	GetLoginUserByEmail(ctx context.Context, email string) (GetLoginUserByEmailRow, error)
+	GetLinkableAssessment(ctx context.Context, arg GetLinkableAssessmentParams) (GetLinkableAssessmentRow, error)
+	// Signing in names the institution, so the lookup never leaves it. It goes
+	// through auth_lookup_user_by_institution_email, the one lookup allowed past
+	// row-level security.
+	GetLoginUserByInstitutionAndEmail(ctx context.Context, arg GetLoginUserByInstitutionAndEmailParams) (GetLoginUserByInstitutionAndEmailRow, error)
 	GetRoleForUpdate(ctx context.Context, arg GetRoleForUpdateParams) (Role, error)
 	GetRoleIDByInstitutionAndSlug(ctx context.Context, arg GetRoleIDByInstitutionAndSlugParams) (int32, error)
+	// A role with its grants: what every authenticated request is authorized by
+	// (cached per role) and what assigning the role would hand out
+	GetRoleWithPermissionsByID(ctx context.Context, arg GetRoleWithPermissionsByIDParams) (GetRoleWithPermissionsByIDRow, error)
+	GetRoleWithPermissionsBySlug(ctx context.Context, arg GetRoleWithPermissionsBySlugParams) (GetRoleWithPermissionsBySlugRow, error)
+	GetScheduledEventByID(ctx context.Context, arg GetScheduledEventByIDParams) (GetScheduledEventByIDRow, error)
+	// A booking about to be changed, locked until the change commits
+	GetScheduledEventForUpdate(ctx context.Context, arg GetScheduledEventForUpdateParams) (ScheduledEvent, error)
+	// ── Links: courses, assessments, supervisors ───────────────────
+	GetSchedulingCourse(ctx context.Context, arg GetSchedulingCourseParams) (GetSchedulingCourseRow, error)
+	// An account that may supervise: whether it is active, and whether it is a
+	// learner (who never supervises)
+	GetSchedulingUser(ctx context.Context, arg GetSchedulingUserParams) (GetSchedulingUserRow, error)
 	// Section roster with each student's attendance for the date and period (or homeroom)
 	GetSectionAttendanceRoster(ctx context.Context, arg GetSectionAttendanceRosterParams) ([]GetSectionAttendanceRosterRow, error)
 	// A section's blueprint topics with its progress on each: one course, or every
@@ -161,6 +260,8 @@ type Querier interface {
 	// (teacher_id set) only sees the sections they teach.
 	GetSectionDailyStats(ctx context.Context, arg GetSectionDailyStatsParams) ([]GetSectionDailyStatsRow, error)
 	GetSectionForAssignment(ctx context.Context, arg GetSectionForAssignmentParams) (GetSectionForAssignmentRow, error)
+	// A section as it stands, locked for the change about to be made to it
+	GetSectionForUpdate(ctx context.Context, arg GetSectionForUpdateParams) (GetSectionForUpdateRow, error)
 	GetSectionGrade(ctx context.Context, arg GetSectionGradeParams) (GetSectionGradeRow, error)
 	// Locks the section so concurrent enrolments cannot overfill it
 	GetSectionPlacement(ctx context.Context, arg GetSectionPlacementParams) (GetSectionPlacementRow, error)
@@ -168,7 +269,8 @@ type Querier interface {
 	GetStaffForUpdate(ctx context.Context, arg GetStaffForUpdateParams) (StaffProfile, error)
 	GetStaffProfileByID(ctx context.Context, arg GetStaffProfileByIDParams) (GetStaffProfileByIDRow, error)
 	GetStaffProfileByUserID(ctx context.Context, userID int64) (StaffProfile, error)
-	// Teachers count by account role; departments by those still on the payroll
+	// Teachers are staff whose role grants teaching delivery (as in
+	// ListInstitutionTeachers); departments count those still on the payroll
 	GetStaffWorkforce(ctx context.Context, institutionID int32) (GetStaffWorkforceRow, error)
 	// A student's assessments in a term (or every term), newest first: every one
 	// with a result recorded for them, and every one they are on the roster of as
@@ -268,16 +370,52 @@ type Querier interface {
 	GetTimetablePeriodForUpdate(ctx context.Context, arg GetTimetablePeriodForUpdateParams) (GetTimetablePeriodForUpdateRow, error)
 	GetTimetableSection(ctx context.Context, arg GetTimetableSectionParams) (GetTimetableSectionRow, error)
 	GetTimetableSlot(ctx context.Context, arg GetTimetableSlotParams) (TimetableSlot, error)
-	// Unlike GetInstitutionTeacher, former teachers are kept so their past schedules stay viewable
+	// Unlike GetInstitutionTeacher, former teachers (any account with slots) are
+	// kept so their past schedules stay viewable
 	GetTimetableTeacher(ctx context.Context, arg GetTimetableTeacherParams) (GetTimetableTeacherRow, error)
-	GetUserByEmail(ctx context.Context, email string) (GetUserByEmailRow, error)
 	GetUserByID(ctx context.Context, id int64) (GetUserByIDRow, error)
-	// What every authenticated request is checked against
+	// An email is unique within an institution only, so every lookup by email names one
+	GetUserByInstitutionAndEmail(ctx context.Context, arg GetUserByInstitutionAndEmailParams) (GetUserByInstitutionAndEmailRow, error)
+	// What every authenticated request is checked against: the account, and
+	// whether the role it holds is still active in its institution
 	GetUserSession(ctx context.Context, id int64) (GetUserSessionRow, error)
+	GetVenueByID(ctx context.Context, arg GetVenueByIDParams) (Venue, error)
+	// A venue about to be booked: shared, so bookings of it run side by side
+	// (the exclusion constraint decides between them) while its deactivation
+	// waits for them, and they for it
+	GetVenueForBooking(ctx context.Context, arg GetVenueForBookingParams) (Venue, error)
+	// A venue about to be changed, locked until the change commits
+	GetVenueForUpdate(ctx context.Context, arg GetVenueForUpdateParams) (Venue, error)
+	// Selectors for any number of announcements at once: arrays of equal
+	// length, unnested side by side
+	InsertAnnouncementTargetsBatch(ctx context.Context, arg InsertAnnouncementTargetsBatchParams) error
+	// One event, written by audit.LogTx inside the transaction of the change it
+	// records, so the two commit or roll back together
+	InsertAuditLog(ctx context.Context, arg InsertAuditLogParams) error
+	// A batch of one institution's events in one statement, from the asynchronous
+	// writer. Absent actors are sent as 0 (arrays of a fixed type cannot hold
+	// NULL here), and changes and metadata as JSON text.
+	InsertAuditLogsBatch(ctx context.Context, arg InsertAuditLogsBatchParams) error
+	// Selectors of one booking: arrays of equal length, unnested side by side
+	InsertScheduledEventTargetsBatch(ctx context.Context, arg InsertScheduledEventTargetsBatchParams) error
 	LinkStudentGuardian(ctx context.Context, arg LinkStudentGuardianParams) (StudentGuardian, error)
+	// Which of the students were marked absent in a section on a day, in any
+	// register of it (the day's or a period's), with their names
+	ListAbsentStudentsOnDate(ctx context.Context, arg ListAbsentStudentsOnDateParams) ([]ListAbsentStudentsOnDateRow, error)
 	ListAcademicTerms(ctx context.Context, institutionID int32) ([]ListAcademicTermsRow, error)
 	// The students attendance may be recorded for in a section
 	ListActiveSectionStudentIDs(ctx context.Context, arg ListActiveSectionStudentIDsParams) ([]int64, error)
+	// The selectors of a page of announcements with what they name, in one
+	// query. A selector whose record is gone reads as an empty label.
+	ListAnnouncementTargetLabels(ctx context.Context, arg ListAnnouncementTargetLabelsParams) ([]ListAnnouncementTargetLabelsRow, error)
+	ListAnnouncementTargets(ctx context.Context, arg ListAnnouncementTargetsParams) ([]ListAnnouncementTargetsRow, error)
+	// The broadcast studio: an institution's announcements (never its automated
+	// alerts), newest first, cut on (created_at, id), optionally within a window
+	// of publish times (idx_announcements_inst_studio_pub). An author filter
+	// holds a sender to their own. Effective status (as stateOf): scheduled is published
+	// with a publish_at still to come, expired published and past its expiry,
+	// and published live now.
+	ListAnnouncementsCursor(ctx context.Context, arg ListAnnouncementsCursorParams) ([]ListAnnouncementsCursorRow, error)
 	// A term's assessments, newest first. A section filter keeps the section's own
 	// assessments and those set for its whole grade. Each assessment's students
 	// are its section's active students, or its grade's for a grade-wide one,
@@ -286,6 +424,13 @@ type Querier interface {
 	// Students attending under 90% of their marked homeroom days, once at least three
 	// days are marked. Late arrivals count as attended; excused absences do not.
 	ListAtRiskStudents(ctx context.Context, arg ListAtRiskStudentsParams) ([]ListAtRiskStudentsRow, error)
+	// A page of an institution's events, newest first, cut on (created_at, id):
+	// the next page starts below the last row of this one, so pages cost the same
+	// however deep they go. The window bounds created_at, which keeps the scan to
+	// the partitions it spans. Callers ask for one row more than they show, to
+	// learn whether there is another page without counting. Searching is
+	// SearchAuditLogsCursor, so this plan never carries a search it does not use.
+	ListAuditLogsCursor(ctx context.Context, arg ListAuditLogsCursorParams) ([]ListAuditLogsCursorRow, error)
 	// The courses with released assessments in a term (or every term), optionally
 	// set for one grade, and how many.
 	ListCohortCourses(ctx context.Context, arg ListCohortCoursesParams) ([]ListCohortCoursesRow, error)
@@ -315,6 +460,10 @@ type Querier interface {
 	ListDashboardTeacherAssessments(ctx context.Context, arg ListDashboardTeacherAssessmentsParams) ([]ListDashboardTeacherAssessmentsRow, error)
 	// Demo accounts are only ever seeded on the demo institutions' domains
 	ListDemoInstitutionDomains(ctx context.Context, domains []string) ([]ListDemoInstitutionDomainsRow, error)
+	// ── Demo data ───────────────────────────────────────────────────
+	// Demo institutions with no booking yet, with their current term, an
+	// administrator and the lowest grade with an active section this term
+	ListDemoSchedulingTargets(ctx context.Context, domains []string) ([]ListDemoSchedulingTargetsRow, error)
 	// The active sections of a grade, with who teaches a course in each: its
 	// assigned teacher, a timetabled one, or the class teacher (0 when none)
 	ListDemoSyllabusSections(ctx context.Context, arg ListDemoSyllabusSectionsParams) ([]ListDemoSyllabusSectionsRow, error)
@@ -343,21 +492,85 @@ type Querier interface {
 	ListGradebookClasses(ctx context.Context, arg ListGradebookClassesParams) ([]ListGradebookClassesRow, error)
 	ListGrades(ctx context.Context, institutionID int32) ([]Grade, error)
 	ListGuardianWards(ctx context.Context, arg ListGuardianWardsParams) ([]ListGuardianWardsRow, error)
+	// Teachers are the active accounts whose role grants teaching delivery:
+	// taking attendance, grading or recording syllabus progress, whatever the
+	// role is called
 	ListInstitutionTeachers(ctx context.Context, institutionID pgtype.Int4) ([]ListInstitutionTeachersRow, error)
 	// Demo seeding: like the student seeds, statements match accounts by local part on each
 	// institution's own domain and skip rows that already exist.
 	ListInstitutionsWithoutCourses(ctx context.Context) ([]int32, error)
 	ListInstitutionsWithoutPeriods(ctx context.Context) ([]int32, error)
 	ListInstitutionsWithoutRoles(ctx context.Context) ([]int32, error)
+	// A course's assessments a booking may be linked to, newest first: of the
+	// current, active or upcoming terms; with a teacher, those they set or whose
+	// section they teach (as FilterTeacherSectionIDs)
+	ListLinkableAssessments(ctx context.Context, arg ListLinkableAssessmentsParams) ([]ListLinkableAssessmentsRow, error)
+	// ============================================================
+	// announcements.sql — sqlc queries for announcements and notifications
+	// ============================================================
+	//
+	// Who an announcement reaches is worked out when an account reads, never
+	// stored per recipient. The reads that need it (an account's feed in either
+	// order, its unread count, and whether it may see one item) share these
+	// blocks, copied verbatim between their markers; announcements_test.go fails
+	// if the copies drift apart.
+	//
+	//   actor_scope: the signed-in account, resolved once: its role, its
+	//     watermark, its own active student record (the grades and sections it
+	//     is placed or enrolled in) and its active wards'.
+	//   selectors: the ids of the announcements addressed to it by a selector,
+	//     found from the selectors index alone, so a feed never reads other
+	//     accounts' alerts.
+	//   candidates: those, and the school-wide announcements live now (within
+	//     the feed's date window, when it has one).
+	//   feed: a feed's row, and its filters.
+	//   eligibility: the exact rule, recipient group included, for one row.
+	// An account's feed: pinned first, then newest, cut on (pinned, publish_at,
+	// id) so every page costs the same, optionally within a window of publish
+	// times. An item is read once the account opened it or marked everything up
+	// to it read, unless it marked the item unread since (marked_unread, which
+	// overrides the watermark); nothing addressed to an account can be hidden
+	// from it.
+	// shared:actor_scope:begin
+	// shared:actor_scope:end
+	// shared:candidates:begin
+	// shared:candidates:end
+	// shared:feed:begin
+	// shared:feed:end
+	ListMyNotificationsCursor(ctx context.Context, arg ListMyNotificationsCursorParams) ([]ListMyNotificationsCursorRow, error)
+	// The same feed newest first, pinned or not, cut on (publish_at, id): the
+	// bell's latest, which old pinned notices must never crowd out.
+	// shared:actor_scope:begin
+	// shared:actor_scope:end
+	// shared:candidates:begin
+	// shared:candidates:end
+	// shared:feed:begin
+	// shared:feed:end
+	ListMyRecentNotificationsCursor(ctx context.Context, arg ListMyRecentNotificationsCursorParams) ([]ListMyRecentNotificationsCursorRow, error)
+	// An account's own schedule: what concerns it (see the blocks above), in
+	// time order, cut on (starts_at, id), within a window. Never a draft;
+	// cancelled and completed bookings stay, marked as such.
+	// shared:schedule_actor_scope:begin
+	// shared:schedule_actor_scope:end
+	// shared:schedule_candidates:begin
+	// shared:schedule_candidates:end
+	ListMyScheduledEventsCursor(ctx context.Context, arg ListMyScheduledEventsCursorParams) ([]ListMyScheduledEventsCursorRow, error)
 	ListPermissionIDs(ctx context.Context, ids []string) ([]string, error)
 	ListPermissions(ctx context.Context) ([]Permission, error)
 	// The marks recorded for an assessment, to re-derive grades when its total changes
 	ListRecordedMarks(ctx context.Context, arg ListRecordedMarksParams) ([]ListRecordedMarksRow, error)
 	ListRolePermissionsByInstitution(ctx context.Context, institutionID int32) ([]RolePermission, error)
-	// The sign-in screen's role picker: active roles only
-	ListRolesByInstitution(ctx context.Context, institutionID int32) ([]Role, error)
 	// Role management: inactive roles too
 	ListRolesByInstitutionAllStatuses(ctx context.Context, institutionID int32) ([]Role, error)
+	// The selectors of a page of bookings with what they name, in one query. A
+	// selector whose record is gone reads as an empty label.
+	ListScheduleTargetLabels(ctx context.Context, arg ListScheduleTargetLabelsParams) ([]ListScheduleTargetLabelsRow, error)
+	ListScheduledEventTargets(ctx context.Context, arg ListScheduledEventTargetsParams) ([]ListScheduledEventTargetsRow, error)
+	// The schedule board: an institution's bookings overlapping a window, in time
+	// order, cut on (starts_at, id). Drafts are their author's, unless all_drafts
+	// (scheduling.manage); created_by holds an account to its own bookings.
+	ListScheduledEventsCursor(ctx context.Context, arg ListScheduledEventsCursorParams) ([]ListScheduledEventsCursorRow, error)
+	ListSchedulingCourses(ctx context.Context, institutionID int32) ([]ListSchedulingCoursesRow, error)
 	// ── Delivery reads ──────────────────────────────────────────────────
 	// How far each section of a term has got through each of its courses, in one
 	// pass: a (section, course) pair is listed when someone teaches the course in
@@ -376,6 +589,12 @@ type Querier interface {
 	ListStudents(ctx context.Context, arg ListStudentsParams) ([]ListStudentsRow, error)
 	// A parent's children, the primary guardianship first
 	ListSyllabusWards(ctx context.Context, arg ListSyllabusWardsParams) ([]ListSyllabusWardsRow, error)
+	ListTargetGrades(ctx context.Context, institutionID int32) ([]ListTargetGradesRow, error)
+	ListTargetRoles(ctx context.Context, institutionID int32) ([]ListTargetRolesRow, error)
+	// Active sections of the current, active or upcoming terms (never an
+	// archived year's, which would crowd out the cap), the current term's first;
+	// with a teacher, only those they teach (as FilterTeacherSectionIDs)
+	ListTargetSections(ctx context.Context, arg ListTargetSectionsParams) ([]ListTargetSectionsRow, error)
 	ListTeacherHomerooms(ctx context.Context, arg ListTeacherHomeroomsParams) ([]ListTeacherHomeroomsRow, error)
 	// Every (grade, course) of a term that has a blueprint, with its size
 	ListTermCurriculumCoverage(ctx context.Context, arg ListTermCurriculumCoverageParams) ([]ListTermCurriculumCoverageRow, error)
@@ -391,6 +610,41 @@ type Querier interface {
 	ListTimetableConflicts(ctx context.Context, arg ListTimetableConflictsParams) ([]ListTimetableConflictsRow, error)
 	ListTimetablePeriods(ctx context.Context, institutionID int32) ([]ListTimetablePeriodsRow, error)
 	ListUsersByInstitution(ctx context.Context, institutionID pgtype.Int4) ([]ListUsersByInstitutionRow, error)
+	// The confirmed bookings overlapping a window, of some venues (none named:
+	// every venue), by venue then time
+	ListVenueBookingsInWindow(ctx context.Context, arg ListVenueBookingsInWindowParams) ([]ListVenueBookingsInWindowRow, error)
+	// ============================================================
+	// scheduling.sql — sqlc queries for tests, exams, events and venues
+	// ============================================================
+	//
+	// Who a booking is for is worked out when an account reads, never stored
+	// per person (as announcements). The two reads that need it (an account's
+	// own schedule, and whether it may see one booking) share these blocks,
+	// copied verbatim between their markers; scheduling_test.go fails if the
+	// copies drift apart.
+	//
+	//   schedule_actor_scope: the signed-in account, resolved once: its role,
+	//     its own active student record (the grades and sections it is placed or
+	//     enrolled in) and its active wards' (optionally one ward alone).
+	//   schedule_candidates: the ids of the bookings that may concern it, each
+	//     arm an index range: school-wide bookings, its duties, its own
+	//     bookings, and those addressed to it by a selector, cut to the window.
+	//   schedule_eligibility: the exact rule, recipient group included, for one
+	//     row. Drafts are never anyone's schedule.
+	//   schedule_event_columns: a booking as every list and detail returns it,
+	//     so their rows convert into one another.
+	//
+	// A booking lasts at most 14 days (chk_scheduled_events_window), so those
+	// overlapping a window [from, to) start after from - 14 days and before to:
+	// a bounded range of (institution_id, starts_at), however long the history.
+	// ── Venues ──────────────────────────────────────────────────────
+	// An institution's venues by name: active ones unless asked for another
+	// status ('' is every status)
+	ListVenues(ctx context.Context, arg ListVenuesParams) ([]Venue, error)
+	// Serializes changes to who can manage roles in one institution (role edits,
+	// role changes of accounts) until the transaction ends, so two at once cannot
+	// each leave the other's last administrator standing and together leave none
+	LockInstitutionAccessControl(ctx context.Context, institutionID int32) error
 	// Serialises bell schedule changes within one institution, so two concurrent
 	// writes cannot both pass the overlap check
 	LockInstitutionPeriods(ctx context.Context, institutionID int32) error
@@ -412,9 +666,33 @@ type Querier interface {
 	ReorderSyllabusTopics(ctx context.Context, arg ReorderSyllabusTopicsParams) (int64, error)
 	// Numbers a course's chapters 1, 2, 3... in the order given
 	ReorderSyllabusUnits(ctx context.Context, arg ReorderSyllabusUnitsParams) (int64, error)
+	// Brings an automated alert back to the top of feeds as news: published now
+	// (to the millisecond), so neither a receipt nor "mark all as read" covers it.
+	// With ClearNotificationReceipts, for an alert whose substance changed (a
+	// booking moved or cancelled).
+	RepublishAnnouncement(ctx context.Context, arg RepublishAnnouncementParams) error
 	// Periods never overlap, so ordering by start time is unambiguous; only rows
 	// out of place are written
 	ResequenceTimetablePeriods(ctx context.Context, institutionID int32) error
+	// The sections a booking's learners sit in: named, of its named grades in
+	// the term, and its students' (placed or enrolled)
+	ResolveAudienceSections(ctx context.Context, arg ResolveAudienceSectionsParams) ([]int64, error)
+	// ListAuditLogsCursor narrowed to events matching a search, a LIKE pattern
+	// (escaped by the caller): in one of the event's text fields, or in its
+	// actor's name or email. The concatenation is idx_audit_logs_search_trgm's
+	// expression, so the trigram index finds candidates; the per-field test
+	// after it drops matches that only span two fields. The actors are gathered
+	// first into an array, which (unlike IN (subquery)) the planner can probe the
+	// actor index with, alongside the trigram index.
+	SearchAuditLogsCursor(ctx context.Context, arg SearchAuditLogsCursorParams) ([]SearchAuditLogsCursorRow, error)
+	// Active accounts that are not learners, matching a name or email: who may
+	// supervise
+	SearchSchedulingSupervisors(ctx context.Context, arg SearchSchedulingSupervisorsParams) ([]SearchSchedulingSupervisorsRow, error)
+	// Active students matching a name or admission number; with a teacher, only
+	// those they teach (as FilterTeacherStudentIDs)
+	SearchTargetStudents(ctx context.Context, arg SearchTargetStudentsParams) ([]SearchTargetStudentsRow, error)
+	// Active accounts matching a name or email
+	SearchTargetUsers(ctx context.Context, arg SearchTargetUsersParams) ([]SearchTargetUsersRow, error)
 	// Seeds institutions without terms: just institution_id when it is given
 	// (registration, under row-level security), else every one (startup).
 	SeedDefaultAcademicTerm(ctx context.Context, arg SeedDefaultAcademicTermParams) error
@@ -446,6 +724,14 @@ type Querier interface {
 	SeedSyllabusTopics(ctx context.Context, arg SeedSyllabusTopicsParams) ([]SeedSyllabusTopicsRow, error)
 	SetCurrentAcademicTerm(ctx context.Context, arg SetCurrentAcademicTermParams) (SetCurrentAcademicTermRow, error)
 	SetResultGrade(ctx context.Context, arg SetResultGradeParams) error
+	// Confirms a draft, or completes a confirmed booking
+	SetScheduledEventStatus(ctx context.Context, arg SetScheduledEventStatusParams) (int64, error)
+	// Synchronizes account login status with profile lifecycle state and, when
+	// deactivating, revokes every token issued to the account.
+	SetUserStatus(ctx context.Context, arg SetUserStatusParams) (int64, error)
+	SetVenueStatus(ctx context.Context, arg SetVenueStatusParams) (Venue, error)
+	// A role's key is mirrored onto its accounts (users.role), which tokens carry
+	SyncUserRoleSlugByRoleID(ctx context.Context, arg SyncUserRoleSlugByRoleIDParams) error
 	// Whether a teacher teaches a course in a section, or (section_id NULL) in any
 	// section of a grade in a term
 	TeacherTeachesCourse(ctx context.Context, arg TeacherTeachesCourseParams) (bool, error)
@@ -453,6 +739,7 @@ type Querier interface {
 	// Whether a teacher teaches a course in every active section of a grade in a
 	// term, so may manage an assessment set for the whole grade
 	TeacherTeachesWholeGrade(ctx context.Context, arg TeacherTeachesWholeGradeParams) (bool, error)
+	UpdateAnnouncement(ctx context.Context, arg UpdateAnnouncementParams) (Announcement, error)
 	// Its term, grade, section and course stay fixed, as its results depend on them
 	UpdateAssessment(ctx context.Context, arg UpdateAssessmentParams) error
 	// Completing an assessment releases its results, dated now unless they already
@@ -460,6 +747,7 @@ type Querier interface {
 	UpdateAssessmentStatus(ctx context.Context, arg UpdateAssessmentStatusParams) error
 	UpdateGrade(ctx context.Context, arg UpdateGradeParams) (Grade, error)
 	UpdateRole(ctx context.Context, arg UpdateRoleParams) (Role, error)
+	UpdateScheduledEvent(ctx context.Context, arg UpdateScheduledEventParams) (int64, error)
 	UpdateSection(ctx context.Context, arg UpdateSectionParams) (UpdateSectionRow, error)
 	// Keeps the account's display title and department in step with the staff profile
 	UpdateStaffAccount(ctx context.Context, arg UpdateStaffAccountParams) error
@@ -470,6 +758,9 @@ type Querier interface {
 	UpdateTimetablePeriod(ctx context.Context, arg UpdateTimetablePeriodParams) (TimetablePeriod, error)
 	UpdateTimetableSlot(ctx context.Context, arg UpdateTimetableSlotParams) (TimetableSlot, error)
 	UpdateUserFullName(ctx context.Context, arg UpdateUserFullNameParams) error
+	// Moves an account to another role, revoking every token issued to it
+	UpdateUserRole(ctx context.Context, arg UpdateUserRoleParams) (int64, error)
+	UpdateVenue(ctx context.Context, arg UpdateVenueParams) (Venue, error)
 	UpsertAssessmentResult(ctx context.Context, arg UpsertAssessmentResultParams) error
 	// A marking session's results in one statement, a row per student (the
 	// arrays run in parallel). An absent student's marks are ignored and stored
@@ -480,8 +771,26 @@ type Querier interface {
 	// unnest side by side in the select list). Batches
 	// never name a student twice, which ON CONFLICT DO UPDATE requires.
 	UpsertDailyAttendanceRecords(ctx context.Context, arg UpsertDailyAttendanceRecordsParams) (int64, error)
+	// ── Automated alerts ────────────────────────────────────────────
+	// Publishes an automated alert, once per dedupe key: a new key inserts, an
+	// archived one comes back as new (published now, to the millisecond like
+	// every publish_at, so it survives a browser's Date), and a live one takes the
+	// new wording but keeps its place in feeds. prior_status is what the row was
+	// before ('' when new), so a revived alert's old receipts can be cleared.
+	UpsertDedupedAnnouncement(ctx context.Context, arg UpsertDedupedAnnouncementParams) (UpsertDedupedAnnouncementRow, error)
+	// UpsertDedupedAnnouncement for many alerts of one kind addressed to one
+	// student each (a register's absences): arrays of equal length, keys unique
+	UpsertDedupedStudentAlerts(ctx context.Context, arg UpsertDedupedStudentAlertsParams) ([]UpsertDedupedStudentAlertsRow, error)
+	UpsertDemoVenue(ctx context.Context, arg UpsertDemoVenueParams) (int64, error)
+	// Opening an item reads it, ending any unread override; the first opening's
+	// time is kept
+	UpsertNotificationRead(ctx context.Context, arg UpsertNotificationReadParams) error
+	// Marking an item unread overrides both its opening and the watermark
+	UpsertNotificationUnread(ctx context.Context, arg UpsertNotificationUnreadParams) error
 	UpsertPeriodAttendanceRecords(ctx context.Context, arg UpsertPeriodAttendanceRecordsParams) (int64, error)
 	UpsertPermission(ctx context.Context, arg UpsertPermissionParams) (Permission, error)
+	// "Mark all as read": one row per account, only ever moved forward
+	UpsertReadWatermark(ctx context.Context, arg UpsertReadWatermarkParams) (pgtype.Timestamptz, error)
 	// ── Delivery writes ─────────────────────────────────────────────────
 	// Marks a topic covered (or not) by a section. Re-marking a covered topic keeps
 	// when and by whom it was first covered; unmarking clears both. Remarks change
@@ -491,6 +800,22 @@ type Querier interface {
 	// UpsertTopicProgress does one; topics already in that state are left alone,
 	// remarks included.
 	UpsertUnitProgress(ctx context.Context, arg UpsertUnitProgressParams) (int64, error)
+	// A search pattern is only selective enough to use the trigram index once its
+	// value is known, but after a few runs PostgreSQL may keep one generic plan
+	// for a prepared statement, planned without it. A search's transaction asks
+	// for a plan per execution instead (only for its own statements: it ends
+	// with the transaction).
+	UseCustomPlans(ctx context.Context) error
+	// Whether the account teaches anything: timetable slots, subject assignments
+	// or a homeroom
+	UserHasTeachingAssignments(ctx context.Context, arg UserHasTeachingAssignmentsParams) (bool, error)
+	// ── Selectors: what exists, and what a sender may address ─────
+	// Which of the ids are the institution's grades (grades are never inactive)
+	ValidateInstitutionGrades(ctx context.Context, arg ValidateInstitutionGradesParams) ([]ValidateInstitutionGradesRow, error)
+	ValidateInstitutionRoles(ctx context.Context, arg ValidateInstitutionRolesParams) ([]ValidateInstitutionRolesRow, error)
+	ValidateInstitutionSections(ctx context.Context, arg ValidateInstitutionSectionsParams) ([]ValidateInstitutionSectionsRow, error)
+	ValidateInstitutionStudents(ctx context.Context, arg ValidateInstitutionStudentsParams) ([]ValidateInstitutionStudentsRow, error)
+	ValidateInstitutionUsers(ctx context.Context, arg ValidateInstitutionUsersParams) ([]ValidateInstitutionUsersRow, error)
 }
 
 var _ Querier = (*Queries)(nil)

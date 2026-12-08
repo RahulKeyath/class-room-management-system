@@ -20,7 +20,7 @@ import { cn } from "@/lib/utils";
 import { KpiCard } from "@/modules/gradebook/components/charts";
 import { WardSelect } from "@/modules/gradebook/components/pickers";
 import { isNotYourChild } from "@/modules/gradebook/lib";
-import { useStudentParam } from "@/modules/gradebook/student-param";
+import { useWardParam } from "@/modules/gradebook/student-param";
 import {
   filterCounts,
   formatPercent,
@@ -155,13 +155,12 @@ function SubjectDetail({
   );
 }
 
-/** A student's syllabus, or a parent's child's: their section's progress through every subject. */
+/** A learner's own syllabus, or a guardian's ward's: their section's progress through every subject. */
 export function LearnerSyllabusView() {
   const { user } = useAuth();
-  const isParent = user.role === "parent";
-  // A parent's chosen child, carried in ?student_id= as on the other ward pages
-  const [wardParam, setWardId] = useStudentParam();
-  const wardId = isParent ? wardParam : undefined;
+  // A guardian's chosen ward, carried in ?ward_id= as on the other ward
+  // pages; the server ignores it for a student, who always sees their own
+  const [wardId, setWardId] = useWardParam();
   const [courseId, setCourseId] = useState<number | undefined>();
 
   const query = useQuery({
@@ -177,6 +176,8 @@ export function LearnerSyllabusView() {
   }, [wardId, query.error, setWardId]);
 
   const data = query.data;
+  // A guardian is an account with wards, whatever its role is called
+  const isParent = (data?.wards?.length ?? 0) > 0;
   const subjects = data?.subjects;
   // Open on the first subject with chapters, and again when the child changes
   useEffect(() => {

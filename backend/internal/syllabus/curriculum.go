@@ -4,15 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/audit"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/db"
 )
 
-// ErrOversightOnly is returned when anyone but an administrator or staff asks
+// ErrOversightOnly is returned when an account without syllabus oversight asks
 // for a blueprint or the section oversight.
-var ErrOversightOnly = errors.New("the curriculum and section oversight are for administrators and staff")
+var ErrOversightOnly = errors.New("the curriculum and section oversight need syllabus oversight")
 
 // TopicInput is a topic's details once checked: trimmed, defaulted and parsed.
 type TopicInput struct {
@@ -22,15 +24,17 @@ type TopicInput struct {
 	TargetDate       pgtype.Date
 }
 
+// requireAdmin refuses an actor who may not author the curriculum.
 func requireAdmin(actor Actor) error {
-	if actor.Role != roleAdmin {
+	if !manages(actor) {
 		return ErrAdminOnly
 	}
 	return nil
 }
 
+// requireOversight refuses an actor who may not see every section's progress.
 func requireOversight(actor Actor) error {
-	if actor.Role != roleAdmin && actor.Role != roleStaff {
+	if !oversees(actor) {
 		return ErrOversightOnly
 	}
 	return nil
@@ -168,12 +172,18 @@ func (s *Service) CreateUnit(ctx context.Context, actor Actor, req CreateUnitReq
 		if course.Status != "active" {
 			return fmt.Errorf("%w: %s is archived", ErrInvalidReference, course.Name)
 		}
-		if _, err := q.CreateSyllabusUnit(ctx, db.CreateSyllabusUnitParams{
+		unit, err := q.CreateSyllabusUnit(ctx, db.CreateSyllabusUnitParams{
 			InstitutionID: actor.InstitutionID, AcademicTermID: req.AcademicTermID, GradeID: req.GradeID,
 			CourseID: req.CourseID, Title: req.Title, Description: req.Description,
 			CreatedByUserID: pgtype.Int8{Int64: actor.UserID, Valid: true},
-		}); err != nil {
+		})
+		if err != nil {
 			return fmt.Errorf("failed to create chapter: %w", err)
+		}
+		if err := logCurriculum(ctx, q, actor, "syllabus.unit.created", "syllabus_unit", unit.ID, unit.Title,
+			fmt.Sprintf("Added chapter %s to %s", unit.Title, course.Name), nil,
+			blueprint(req.AcademicTermID, req.GradeID, req.CourseID)); err != nil {
+			return err
 		}
 		resp, err = scopeCurriculum(ctx, q, actor.InstitutionID, req.AcademicTermID, req.GradeID, req.CourseID)
 		return err
@@ -203,6 +213,12 @@ func (s *Service) UpdateUnit(ctx context.Context, actor Actor, id int64, req Uni
 			}
 			return fmt.Errorf("failed to update chapter: %w", err)
 		}
+		if err := logCurriculum(ctx, q, actor, "syllabus.unit.updated", "syllabus_unit", id, req.Title,
+			fmt.Sprintf("Updated chapter %s", req.Title),
+			audit.Changes{}.Set("title", u.Title, req.Title).Set("description", u.Description, req.Description),
+			blueprint(u.AcademicTermID, u.GradeID, u.CourseID)); err != nil {
+			return err
+		}
 		resp, err = scopeCurriculum(ctx, q, actor.InstitutionID, u.AcademicTermID, u.GradeID, u.CourseID)
 		return err
 	})
@@ -230,6 +246,11 @@ func (s *Service) DeleteUnit(ctx context.Context, actor Actor, id int64) (*Curri
 		}
 		if n == 0 {
 			return ErrUnitNotFound
+		}
+		if err := logCurriculum(ctx, q, actor, "syllabus.unit.deleted", "syllabus_unit", id, u.Title,
+			fmt.Sprintf("Deleted chapter %s with its topics and their progress", u.Title), nil,
+			blueprint(u.AcademicTermID, u.GradeID, u.CourseID)); err != nil {
+			return err
 		}
 		resp, err = scopeCurriculum(ctx, q, actor.InstitutionID, u.AcademicTermID, u.GradeID, u.CourseID)
 		return err
@@ -264,6 +285,13 @@ func (s *Service) ReorderUnits(ctx context.Context, actor Actor, req ReorderUnit
 		}); err != nil {
 			return fmt.Errorf("failed to reorder chapters: %w", err)
 		}
+		metadata := blueprint(req.AcademicTermID, req.GradeID, req.CourseID)
+		metadata["unit_ids"] = req.UnitIDs
+		if err := logCurriculum(ctx, q, actor, "syllabus.unit.reordered", "syllabus_course", int64(req.CourseID),
+			fmt.Sprintf("Course #%d, grade #%d", req.CourseID, req.GradeID),
+			fmt.Sprintf("Reordered %d chapters", len(req.UnitIDs)), nil, metadata); err != nil {
+			return err
+		}
 		resp, err = scopeCurriculum(ctx, q, actor.InstitutionID, req.AcademicTermID, req.GradeID, req.CourseID)
 		return err
 	})
@@ -287,14 +315,22 @@ func (s *Service) CreateTopic(ctx context.Context, actor Actor, unitID int64, in
 		if err := checkDateInTerm(in.TargetDate, u.TermStart, u.TermEnd); err != nil {
 			return err
 		}
-		if _, err := q.CreateSyllabusTopic(ctx, db.CreateSyllabusTopicParams{
+		topic, err := q.CreateSyllabusTopic(ctx, db.CreateSyllabusTopicParams{
 			InstitutionID: actor.InstitutionID, UnitID: unitID, Title: in.Title, Description: in.Description,
 			EstimatedPeriods: in.EstimatedPeriods, TargetDate: in.TargetDate,
-		}); err != nil {
+		})
+		if err != nil {
 			if isForeignKeyViolation(err) {
 				return ErrUnitNotFound // deleted meanwhile
 			}
 			return fmt.Errorf("failed to create topic: %w", err)
+		}
+		metadata := blueprint(u.AcademicTermID, u.GradeID, u.CourseID)
+		metadata["unit_id"] = unitID
+		metadata["estimated_periods"] = in.EstimatedPeriods
+		if err := logCurriculum(ctx, q, actor, "syllabus.topic.created", "syllabus_topic", topic.ID, topic.Title,
+			fmt.Sprintf("Added topic %s to chapter %s", topic.Title, u.Title), nil, metadata); err != nil {
+			return err
 		}
 		resp, err = scopeCurriculum(ctx, q, actor.InstitutionID, u.AcademicTermID, u.GradeID, u.CourseID)
 		return err
@@ -329,6 +365,18 @@ func (s *Service) UpdateTopic(ctx context.Context, actor Actor, id int64, in Top
 			}
 			return fmt.Errorf("failed to update topic: %w", err)
 		}
+		metadata := blueprint(t.AcademicTermID, t.GradeID, t.CourseID)
+		metadata["unit_id"] = t.UnitID
+		if err := logCurriculum(ctx, q, actor, "syllabus.topic.updated", "syllabus_topic", id, in.Title,
+			fmt.Sprintf("Updated topic %s", in.Title),
+			audit.Changes{}.
+				Set("title", t.Title, in.Title).
+				Set("description", t.Description, in.Description).
+				Set("estimated_periods", t.EstimatedPeriods, in.EstimatedPeriods).
+				Set("target_date", dateString(t.TargetDate), dateString(in.TargetDate)),
+			metadata); err != nil {
+			return err
+		}
 		resp, err = scopeCurriculum(ctx, q, actor.InstitutionID, t.AcademicTermID, t.GradeID, t.CourseID)
 		return err
 	})
@@ -356,6 +404,12 @@ func (s *Service) DeleteTopic(ctx context.Context, actor Actor, id int64) (*Curr
 		}
 		if n == 0 {
 			return ErrTopicNotFound
+		}
+		metadata := blueprint(t.AcademicTermID, t.GradeID, t.CourseID)
+		metadata["unit_id"] = t.UnitID
+		if err := logCurriculum(ctx, q, actor, "syllabus.topic.deleted", "syllabus_topic", id, t.Title,
+			fmt.Sprintf("Deleted topic %s and its progress", t.Title), nil, metadata); err != nil {
+			return err
 		}
 		resp, err = scopeCurriculum(ctx, q, actor.InstitutionID, t.AcademicTermID, t.GradeID, t.CourseID)
 		return err
@@ -391,6 +445,12 @@ func (s *Service) ReorderTopics(ctx context.Context, actor Actor, req ReorderTop
 			InstitutionID: actor.InstitutionID, UnitID: req.UnitID, TopicIds: req.TopicIDs,
 		}); err != nil {
 			return fmt.Errorf("failed to reorder topics: %w", err)
+		}
+		metadata := blueprint(u.AcademicTermID, u.GradeID, u.CourseID)
+		metadata["topic_ids"] = req.TopicIDs
+		if err := logCurriculum(ctx, q, actor, "syllabus.topic.reordered", "syllabus_unit", req.UnitID, u.Title,
+			fmt.Sprintf("Reordered %d topics of chapter %s", len(req.TopicIDs), u.Title), nil, metadata); err != nil {
+			return err
 		}
 		resp, err = scopeCurriculum(ctx, q, actor.InstitutionID, u.AcademicTermID, u.GradeID, u.CourseID)
 		return err
@@ -495,7 +555,7 @@ func (s *Service) CopyCurriculum(ctx context.Context, actor Actor, req CopyCurri
 		}
 		resp.CopiedUnits = int64(len(mapping))
 		if len(mapping) == 0 {
-			return nil
+			return logCopy(ctx, q, actor, req, source, target, resp)
 		}
 		params := db.CopyTermTopicsParams{
 			InstitutionID: actor.InstitutionID,
@@ -511,10 +571,63 @@ func (s *Service) CopyCurriculum(ctx context.Context, actor Actor, req CopyCurri
 		if err != nil {
 			return fmt.Errorf("failed to copy topics: %w", err)
 		}
-		return nil
+		return logCopy(ctx, q, actor, req, source, target, resp)
 	})
 	if err != nil {
 		return nil, err
 	}
 	return resp, nil
+}
+
+// blueprint names the (term, grade, course) a curriculum change belongs to.
+func blueprint(termID, gradeID, courseID int32) map[string]any {
+	return map[string]any{"academic_term_id": termID, "grade_id": gradeID, "course_id": courseID}
+}
+
+func dateString(d pgtype.Date) any {
+	if !d.Valid {
+		return nil
+	}
+	return d.Time.Format(time.DateOnly)
+}
+
+// logCurriculum records a change to a curriculum blueprint.
+func logCurriculum(ctx context.Context, q *db.Queries, actor Actor, action, resourceType string, id int64, label, summary string,
+	changes audit.Changes, metadata map[string]any) error {
+	return audit.LogTx(ctx, q, audit.Event{
+		InstitutionID: actor.InstitutionID,
+		Category:      audit.CategorySyllabus,
+		Action:        action,
+		ResourceType:  resourceType,
+		ResourceID:    audit.ID(id),
+		ResourceLabel: label,
+		Summary:       summary,
+		Changes:       changes,
+		Metadata:      metadata,
+	})
+}
+
+// logCopy records a copy of one term's blueprints into another, as one event.
+func logCopy(ctx context.Context, q *db.Queries, actor Actor, req CopyCurriculumRequest,
+	source, target db.GetSyllabusTermRow, resp *CopyCurriculumResponse) error {
+	return audit.LogTx(ctx, q, audit.Event{
+		InstitutionID: actor.InstitutionID,
+		Category:      audit.CategorySyllabus,
+		Action:        "syllabus.curriculum.copied",
+		ResourceType:  "term",
+		ResourceID:    audit.ID(target.ID),
+		ResourceLabel: target.Name,
+		Summary: fmt.Sprintf("Copied %d chapters and %d topics from %s into %s",
+			resp.CopiedUnits, resp.CopiedTopics, source.Name, target.Name),
+		Metadata: map[string]any{
+			"source_term_id":  source.ID,
+			"target_term_id":  target.ID,
+			"grade_id":        req.GradeID,
+			"course_id":       req.CourseID,
+			"copied_units":    resp.CopiedUnits,
+			"copied_topics":   resp.CopiedTopics,
+			"copied_courses":  len(resp.CopiedCourses),
+			"skipped_courses": len(resp.SkippedCourses),
+		},
+	})
 }

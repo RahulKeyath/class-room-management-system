@@ -11,6 +11,8 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/account"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/audit"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/db"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/dbx"
 )
@@ -47,6 +49,66 @@ type Service struct {
 	q    *db.Queries
 	// Set on a copy bound to a transaction (InTx), whose reads run in turn
 	serial bool
+	// Told of a student account whose tokens a change of enrolment revoked
+	onSessionsRevoked func(userID int64)
+}
+
+// SetOnSessionsRevoked registers fn to be told, once committed, when a
+// student account's login moves (deactivated on leaving, restored on
+// returning) so its cached session is cleared immediately.
+func (s *Service) SetOnSessionsRevoked(fn func(userID int64)) {
+	s.onSessionsRevoked = fn
+}
+
+// studentUserStatus maps enrollment_status to the backing login status.
+// Only actively enrolled students retain an active portal login; graduated,
+// transferred, and inactive students are deactivated.
+func studentUserStatus(enrollmentStatus string) string {
+	if enrollmentStatus == "active" {
+		return account.Active
+	}
+	return account.Inactive
+}
+
+// leftInstitution reports whether an enrolment status means the student has left.
+func leftInstitution(enrollmentStatus string) bool {
+	return enrollmentStatus == "inactive" || enrollmentStatus == "transferred" || enrollmentStatus == "graduated"
+}
+
+func nullableInt4(v pgtype.Int4) any {
+	if !v.Valid {
+		return nil
+	}
+	return v.Int32
+}
+
+func nullableInt8(v pgtype.Int8) any {
+	if !v.Valid {
+		return nil
+	}
+	return v.Int64
+}
+
+// syncLogin moves a student's login to follow their enrolment within q's
+// transaction, reporting whether it moved either way. Only an update
+// (reactivate) restores a login.
+func syncLogin(ctx context.Context, q *db.Queries, institutionID int32, userID int64, enrollmentStatus string, reactivate bool) (bool, error) {
+	change, err := account.Plan(ctx, q, institutionID, userID, studentUserStatus(enrollmentStatus), reactivate)
+	if errors.Is(err, account.ErrNotFound) {
+		return false, ErrNotFound
+	}
+	if err != nil {
+		return false, err
+	}
+	// A learner account administers nothing, but an institution may grant its
+	// role anything: Apply still refuses to sign out its last role manager
+	if err := account.Apply(ctx, q, institutionID, change, false); err != nil {
+		if errors.Is(err, account.ErrNotFound) {
+			return false, ErrNotFound
+		}
+		return false, err
+	}
+	return change.Changes, nil
 }
 
 // NewService creates a new student service.
@@ -279,9 +341,43 @@ func (s *Service) EnrollStudent(ctx context.Context, institutionID int32, req En
 			return nil, err
 		}
 	}
+	// Recording a student who has already left keeps them from signing in; it
+	// never reactivates a linked account
+	loginChanged, err := syncLogin(ctx, q, institutionID, userID, req.EnrollmentStatus, false)
+	if err != nil {
+		return nil, err
+	}
+	severity := audit.SeverityInfo
+	if leftInstitution(req.EnrollmentStatus) {
+		severity = audit.SeverityWarning
+	}
+	if err := audit.LogTx(ctx, q, audit.Event{
+		InstitutionID: institutionID,
+		Category:      audit.CategoryStudents,
+		Action:        "student.enrolled",
+		Severity:      severity,
+		ResourceType:  "student",
+		ResourceID:    audit.ID(created.ID),
+		ResourceLabel: req.FullName,
+		Summary:       fmt.Sprintf("Enrolled %s (admission %s)", req.FullName, req.AdmissionNumber),
+		Metadata: map[string]any{
+			"user_id":           userID,
+			"admission_number":  req.AdmissionNumber,
+			"grade_id":          nullableInt4(gradeID),
+			"section_id":        nullableInt8(sectionID),
+			"enrollment_status": req.EnrollmentStatus,
+			"guardian_linked":   req.Guardian != nil,
+			"login_disabled":    loginChanged,
+		},
+	}); err != nil {
+		return nil, err
+	}
 
 	if err := tx.Commit(ctx); err != nil {
 		return nil, mapWriteError("failed to commit enrolment", err)
+	}
+	if loginChanged && s.onSessionsRevoked != nil {
+		s.onSessionsRevoked(userID)
 	}
 	return s.GetProfile(ctx, institutionID, created.ID)
 }
@@ -308,6 +404,10 @@ func (s *Service) UpdateStudent(ctx context.Context, institutionID int32, studen
 	if err != nil {
 		return nil, err
 	}
+	accountBefore, err := q.GetUserByID(ctx, existing.UserID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch student account: %w", err)
+	}
 	if _, err := q.UpdateStudentProfile(ctx, db.UpdateStudentProfileParams{
 		ID:               studentID,
 		InstitutionID:    institutionID,
@@ -327,6 +427,11 @@ func (s *Service) UpdateStudent(ctx context.Context, institutionID int32, studen
 	if err := q.UpdateUserFullName(ctx, db.UpdateUserFullNameParams{ID: existing.UserID, FullName: req.FullName}); err != nil {
 		return nil, fmt.Errorf("failed to update student name: %w", err)
 	}
+	// Only an actively enrolled student signs in; leaving (or returning) moves the login with them
+	loginChanged, err := syncLogin(ctx, q, institutionID, existing.UserID, req.EnrollmentStatus, true)
+	if err != nil {
+		return nil, err
+	}
 
 	if existing.SectionID != sectionID {
 		if existing.SectionID.Valid {
@@ -341,8 +446,56 @@ func (s *Service) UpdateStudent(ctx context.Context, institutionID int32, studen
 		}
 	}
 
+	login := accountBefore.Status
+	if loginChanged {
+		login = studentUserStatus(req.EnrollmentStatus)
+	}
+	changes := audit.Changes{}.
+		Set("full_name", accountBefore.FullName, req.FullName).
+		Set("admission_number", existing.AdmissionNumber, req.AdmissionNumber).
+		Set("roll_number", existing.RollNumber.String, req.RollNumber).
+		Set("grade_id", nullableInt4(existing.GradeID), nullableInt4(gradeID)).
+		Set("section_id", nullableInt8(existing.SectionID), nullableInt8(sectionID)).
+		Set("enrollment_status", existing.EnrollmentStatus, req.EnrollmentStatus).
+		Set("login_status", accountBefore.Status, login)
+	if existing.EmergencyContact != req.EmergencyContact || existing.Address.String != req.Address ||
+		existing.DateOfBirth != dob || existing.Gender != req.Gender || existing.BloodGroup.String != req.BloodGroup {
+		changes["personal_details"] = map[string]any{"changed": true}
+	}
+	leaving := existing.EnrollmentStatus != req.EnrollmentStatus && leftInstitution(req.EnrollmentStatus)
+	severity := audit.SeverityInfo
+	if leaving || loginChanged {
+		severity = audit.SeverityWarning
+	}
+	summary := fmt.Sprintf("Updated student %s", req.FullName)
+	switch {
+	case existing.EnrollmentStatus != req.EnrollmentStatus:
+		summary += fmt.Sprintf(": %s → %s", existing.EnrollmentStatus, req.EnrollmentStatus)
+	case existing.SectionID != sectionID:
+		summary += ": moved to another section"
+	}
+	if err := audit.LogTx(ctx, q, audit.Event{
+		InstitutionID: institutionID,
+		Category:      audit.CategoryStudents,
+		Action:        "student.updated",
+		Severity:      severity,
+		ResourceType:  "student",
+		ResourceID:    audit.ID(studentID),
+		ResourceLabel: req.FullName,
+		Summary:       summary,
+		Changes:       changes,
+		Metadata:      map[string]any{"user_id": existing.UserID, "sessions_revoked": loginChanged && login != "active"},
+	}); err != nil {
+		return nil, err
+	}
+
 	if err := tx.Commit(ctx); err != nil {
 		return nil, mapWriteError("failed to commit student update", err)
+	}
+	if loginChanged && s.onSessionsRevoked != nil {
+		// The account's login moved (and its tokens, leaving, were revoked) in
+		// the transaction; its cached session goes now
+		s.onSessionsRevoked(existing.UserID)
 	}
 	return s.GetProfile(ctx, institutionID, studentID)
 }
@@ -357,7 +510,8 @@ func (s *Service) LinkGuardian(ctx context.Context, institutionID int32, student
 	defer tx.Rollback(ctx)
 	q := s.q.WithTx(tx)
 
-	if _, err := q.GetStudentForUpdate(ctx, db.GetStudentForUpdateParams{ID: studentID, InstitutionID: institutionID}); errors.Is(err, pgx.ErrNoRows) {
+	student, err := q.GetStudentForUpdate(ctx, db.GetStudentForUpdateParams{ID: studentID, InstitutionID: institutionID})
+	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	} else if err != nil {
 		return nil, fmt.Errorf("failed to fetch student: %w", err)
@@ -382,6 +536,31 @@ func (s *Service) LinkGuardian(ctx context.Context, institutionID int32, student
 
 	canPickup := req.CanPickup == nil || *req.CanPickup
 	if err := linkGuardian(ctx, q, studentID, guardianID, req.IsPrimary, canPickup); err != nil {
+		return nil, err
+	}
+	studentAccount, err := q.GetUserByID(ctx, student.UserID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch student account: %w", err)
+	}
+	metadata := map[string]any{
+		"guardian_id":  guardianID,
+		"is_primary":   req.IsPrimary,
+		"can_pickup":   canPickup,
+		"new_guardian": req.GuardianID == nil,
+	}
+	if req.Guardian != nil {
+		metadata["relationship"] = req.Guardian.Relationship
+	}
+	if err := audit.LogTx(ctx, q, audit.Event{
+		InstitutionID: institutionID,
+		Category:      audit.CategoryStudents,
+		Action:        "student.guardian.linked",
+		ResourceType:  "student",
+		ResourceID:    audit.ID(studentID),
+		ResourceLabel: studentAccount.FullName,
+		Summary:       fmt.Sprintf("Linked guardian #%d to %s", guardianID, studentAccount.FullName),
+		Metadata:      metadata,
+	}); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -432,10 +611,15 @@ func resolvePlacement(ctx context.Context, q *db.Queries, institutionID int32, g
 }
 
 // resolveAccount returns the institution's account for the email, creating it
-// with the role when it does not exist. An account that exists elsewhere or with
-// another role is never taken over.
+// with the role when it does not exist. Emails are unique per institution, so
+// an account with the same email at another institution is a separate person's
+// sign-in and is left alone; one in this institution with another role is never
+// taken over.
 func resolveAccount(ctx context.Context, q *db.Queries, institutionID int32, role, email, fullName, title string) (int64, error) {
-	existing, err := q.GetUserByEmail(ctx, email)
+	existing, err := q.GetUserByInstitutionAndEmail(ctx, db.GetUserByInstitutionAndEmailParams{
+		InstitutionID: institutionID,
+		Email:         email,
+	})
 	if err == nil {
 		if !existing.InstitutionID.Valid || existing.InstitutionID.Int32 != institutionID || existing.Role != role {
 			return 0, ErrEmailInUse
@@ -528,7 +712,7 @@ func mapWriteError(msg string, err error) error {
 			return ErrAdmissionTaken
 		case "students_user_id_key":
 			return ErrAlreadyEnrolled
-		case "users_email_key":
+		case "uq_users_institution_email", "uq_users_institution_lower_email", "users_email_key":
 			return ErrEmailInUse
 		}
 	}

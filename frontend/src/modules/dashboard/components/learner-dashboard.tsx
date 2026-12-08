@@ -46,6 +46,10 @@ import {
   type PillTone,
 } from "./dashboard-primitives";
 
+// Each card opens the page on the account's own (or its ward's) view, not
+// the faculty one an account that also teaches would open on
+const SELF_VIEW = { scope: "self" } as const;
+
 const TIERS: MasteryTier[] = [
   "Foundational",
   "Developing",
@@ -190,6 +194,7 @@ export function LearnerDashboard({
       <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
         <KpiCard
           to="/attendance"
+          search={SELF_VIEW}
           icon={CalendarCheck}
           tone="success"
           label={isParent ? "Ward Attendance" : "Attendance Rate"}
@@ -219,6 +224,7 @@ export function LearnerDashboard({
 
         <KpiCard
           to="/results"
+          search={SELF_VIEW}
           icon={Medal}
           tone="violet"
           label={percentile !== null ? "Class Standing" : "Overall Average"}
@@ -243,6 +249,7 @@ export function LearnerDashboard({
 
         <KpiCard
           to="/performance"
+          search={SELF_VIEW}
           icon={Target}
           tone="info"
           label="Academic Average"
@@ -274,6 +281,7 @@ export function LearnerDashboard({
 
         <KpiCard
           to="/results"
+          search={SELF_VIEW}
           icon={Sparkles}
           tone="violet"
           label="Tests & Results"
@@ -309,6 +317,7 @@ export function LearnerDashboard({
               : "Weighted score month by month"
           }
           to="/performance"
+          search={SELF_VIEW}
           linkLabel="Analytics"
           dimmed={analytics.isPlaceholderData}
         >
@@ -348,6 +357,7 @@ export function LearnerDashboard({
               : "Today's classes"
           }
           to="/timetable"
+          search={SELF_VIEW}
           linkLabel="Week"
           dimmed={myDay.isPlaceholderData}
         >
@@ -391,6 +401,7 @@ export function LearnerDashboard({
               : "New results first, then what's coming up"
           }
           to="/results"
+          search={SELF_VIEW}
           linkLabel="All tests"
           dimmed={testFeed.isPlaceholderData}
         >
@@ -444,6 +455,7 @@ export function LearnerDashboard({
               : "Subjects by weighted score"
           }
           to="/performance"
+          search={SELF_VIEW}
           linkLabel="Insights"
           dimmed={analytics.isPlaceholderData || reportCard.isPlaceholderData}
         >

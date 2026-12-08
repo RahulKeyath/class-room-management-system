@@ -61,11 +61,16 @@ FROM staff_profiles
 WHERE institution_id = $1
 GROUP BY status;
 
--- Teachers count by account role; departments by those still on the payroll
+-- Teachers are staff whose role grants teaching delivery (as in
+-- ListInstitutionTeachers); departments count those still on the payroll
 -- name: GetStaffWorkforce :one
 SELECT
     (SELECT COUNT(*) FROM staff_profiles sp JOIN users u ON sp.user_id = u.id
-     WHERE sp.institution_id = $1 AND sp.status = 'active' AND u.role = 'teacher') AS active_teachers,
+     WHERE sp.institution_id = $1 AND sp.status = 'active'
+       AND EXISTS (
+          SELECT 1 FROM roles r JOIN role_permissions rp ON rp.role_id = r.id
+          WHERE r.id = u.role_id AND r.status = 'active'
+            AND rp.permission_id IN ('attendance.mark', 'academics.grades', 'syllabus.deliver'))) AS active_teachers,
     (SELECT COUNT(DISTINCT sp.department_id) FROM staff_profiles sp
      WHERE sp.institution_id = $1 AND sp.status IN ('active', 'on_leave')) AS departments;
 
@@ -211,9 +216,11 @@ INSERT INTO course_assignments (
 )
 RETURNING *;
 
--- name: DeleteCourseAssignment :execrows
+-- Returns what was removed, for the audit trail
+-- name: DeleteCourseAssignment :one
 DELETE FROM course_assignments
-WHERE id = $1 AND institution_id = $2;
+WHERE id = $1 AND institution_id = $2
+RETURNING id, academic_term_id, course_id, section_id, teacher_id;
 
 -- Demo seeding: like the student seeds, statements match accounts by local part on each
 -- institution's own domain and skip rows that already exist.

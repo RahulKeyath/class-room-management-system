@@ -13,8 +13,8 @@ export interface DbPermission {
   category: string;
 }
 
-/** What the sign-in screen may know of a role: no status, no permissions. */
-export interface PublicRole {
+/** An institutional role as role management sees it: with its grants. */
+export interface DbInstitutionalRole {
   id: number;
   name: string;
   slug: string;
@@ -23,9 +23,6 @@ export interface PublicRole {
   color: string;
   iconName: string;
   institutionId: number;
-}
-
-export interface DbInstitutionalRole extends PublicRole {
   status: "active" | "inactive";
   isSystem: boolean;
   permissions: string[];
@@ -73,12 +70,6 @@ export const rolesApi = {
 
   // The platform-wide permission catalog
   getPermissions: () => fetchAPI<DbPermission[]>("/api/v1/permissions"),
-
-  // The sign-in screen's role picker (no sign-in needed): active roles only
-  getPublicInstitutionalRoles: (institutionId: number) =>
-    fetchAPI<PublicRole[]>(
-      `/api/v1/institutions/${encodeURIComponent(institutionId)}/public-roles`,
-    ),
 
   // Every role of the signed-in institution, inactive ones included
   getInstitutionalRoles: () =>

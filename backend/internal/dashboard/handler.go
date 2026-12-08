@@ -41,7 +41,7 @@ func (h *Handler) Summary(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	resp, err := h.service.Summary(r.Context(), Actor(actor), date, studentID, now)
+	resp, err := h.service.Summary(r.Context(), actor, date, studentID, now)
 	if err != nil {
 		writeServiceError(w, r, err)
 		return

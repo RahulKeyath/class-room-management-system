@@ -13,6 +13,9 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/auth"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/httpx"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/rbac"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/role"
 )
 
 const testSecret = "test-secret"
@@ -33,8 +36,10 @@ func signedRequest(t *testing.T, method, target string, body io.Reader, institut
 	return req
 }
 
-func TestRequireRole(t *testing.T) {
-	for role, want := range map[string]int{
+// Class registers need attendance.view, .mark or .edit: administrators,
+// staff and teachers by default, never learners
+func TestRegistersNeedAttendancePermissions(t *testing.T) {
+	for slug, want := range map[string]int{
 		"admin":   http.StatusNoContent,
 		"staff":   http.StatusNoContent,
 		"teacher": http.StatusNoContent,
@@ -43,10 +48,10 @@ func TestRequireRole(t *testing.T) {
 	} {
 		next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
 		rec := httptest.NewRecorder()
-		auth.AuthMiddleware(testSecret)(RequireRole("admin", "staff", "teacher")(next)).
-			ServeHTTP(rec, signedRequest(t, http.MethodGet, "/", nil, 3, 7, role))
+		auth.AuthMiddleware(testSecret, auth.WithPermissionsFor(func(c *auth.Claims) rbac.Set { return role.DefaultPermissionsFor(c.RoleSlug) }))(httpx.RequireAnyPermission(rbac.AttendanceView, rbac.AttendanceMark, rbac.AttendanceEdit)(next)).
+			ServeHTTP(rec, signedRequest(t, http.MethodGet, "/", nil, 3, 7, slug))
 		if rec.Code != want {
-			t.Errorf("role %s: got status %d, want %d", role, rec.Code, want)
+			t.Errorf("role %s: got status %d, want %d", slug, rec.Code, want)
 		}
 	}
 }

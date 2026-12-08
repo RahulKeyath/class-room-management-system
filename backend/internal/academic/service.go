@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/audit"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/db"
 )
 
@@ -110,6 +111,28 @@ func (s *Service) CreateTerm(ctx context.Context, institutionID int32, req Creat
 	if err != nil {
 		return nil, mapWriteError("failed to create term", err)
 	}
+	summary := fmt.Sprintf("Created term %s", row.Name)
+	if row.IsCurrent {
+		summary += " as the current term"
+	}
+	if err := audit.LogTx(ctx, q, audit.Event{
+		InstitutionID: institutionID,
+		Category:      audit.CategoryAcademics,
+		Action:        "academic.term.created",
+		ResourceType:  "term",
+		ResourceID:    audit.ID(row.ID),
+		ResourceLabel: row.Name,
+		Summary:       summary,
+		Metadata: map[string]any{
+			"code":       row.Code,
+			"start_date": req.StartDate,
+			"end_date":   req.EndDate,
+			"is_current": row.IsCurrent,
+			"status":     row.Status,
+		},
+	}); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, mapWriteError("failed to commit term", err)
 	}
@@ -144,6 +167,18 @@ func (s *Service) SetCurrentTerm(ctx context.Context, institutionID, termID int3
 	if err != nil {
 		return nil, mapWriteError("failed to set current term", err)
 	}
+	if err := audit.LogTx(ctx, q, audit.Event{
+		InstitutionID: institutionID,
+		Category:      audit.CategoryAcademics,
+		Action:        "academic.term.activated",
+		ResourceType:  "term",
+		ResourceID:    audit.ID(row.ID),
+		ResourceLabel: row.Name,
+		Summary:       fmt.Sprintf("Made %s the current term", row.Name),
+		Changes:       audit.Changes{}.Set("is_current", existing.IsCurrent, row.IsCurrent),
+	}); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, mapWriteError("failed to commit current term", err)
 	}
@@ -166,18 +201,34 @@ func (s *Service) ListGrades(ctx context.Context, institutionID int32) ([]GradeR
 
 // CreateGrade creates a grade level.
 func (s *Service) CreateGrade(ctx context.Context, institutionID int32, req CreateGradeRequest) (*GradeResponse, error) {
-	row, err := s.q.CreateGrade(ctx, db.CreateGradeParams{
-		InstitutionID: institutionID,
-		Name:          req.Name,
-		Code:          req.Code,
-		LevelOrder:    req.LevelOrder,
-		Curriculum:    req.Curriculum,
-		Description:   pgtype.Text{String: req.Description, Valid: true},
+	var grade GradeResponse
+	err := s.inTx(ctx, func(q *db.Queries) error {
+		row, err := q.CreateGrade(ctx, db.CreateGradeParams{
+			InstitutionID: institutionID,
+			Name:          req.Name,
+			Code:          req.Code,
+			LevelOrder:    req.LevelOrder,
+			Curriculum:    req.Curriculum,
+			Description:   pgtype.Text{String: req.Description, Valid: true},
+		})
+		if err != nil {
+			return mapWriteError("failed to create grade", err)
+		}
+		grade = toGradeResponse(row)
+		return audit.LogTx(ctx, q, audit.Event{
+			InstitutionID: institutionID,
+			Category:      audit.CategoryAcademics,
+			Action:        "academic.grade.created",
+			ResourceType:  "grade",
+			ResourceID:    audit.ID(row.ID),
+			ResourceLabel: row.Name,
+			Summary:       fmt.Sprintf("Created grade %s (%s)", row.Name, row.Code),
+			Metadata:      map[string]any{"code": row.Code, "level_order": row.LevelOrder, "curriculum": row.Curriculum},
+		})
 	})
 	if err != nil {
-		return nil, mapWriteError("failed to create grade", err)
+		return nil, err
 	}
-	grade := toGradeResponse(row)
 	return &grade, nil
 }
 
@@ -201,7 +252,14 @@ func (s *Service) ListSections(ctx context.Context, institutionID int32, termID 
 // CreateSection creates a class section. The foreign keys cannot tell tenants
 // apart, so the term, grade and teacher are each checked against the institution.
 func (s *Service) CreateSection(ctx context.Context, institutionID int32, req CreateSectionRequest) (*SectionResponse, error) {
-	term, err := s.q.GetAcademicTerm(ctx, db.GetAcademicTermParams{InstitutionID: institutionID, ID: req.AcademicTermID})
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	q := s.q.WithTx(tx)
+
+	term, err := q.GetAcademicTerm(ctx, db.GetAcademicTermParams{InstitutionID: institutionID, ID: req.AcademicTermID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("%w: academic_term_id is not part of this institution", ErrInvalidReference)
 	}
@@ -212,7 +270,7 @@ func (s *Service) CreateSection(ctx context.Context, institutionID int32, req Cr
 		return nil, ErrArchivedTerm
 	}
 
-	grade, err := s.q.GetGrade(ctx, db.GetGradeParams{InstitutionID: institutionID, ID: req.GradeID})
+	grade, err := q.GetGrade(ctx, db.GetGradeParams{InstitutionID: institutionID, ID: req.GradeID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("%w: grade_id is not part of this institution", ErrInvalidReference)
 	}
@@ -221,7 +279,7 @@ func (s *Service) CreateSection(ctx context.Context, institutionID int32, req Cr
 	}
 
 	row := db.ListSectionsWithDetailsRow{GradeName: grade.Name, GradeCode: grade.Code, LevelOrder: grade.LevelOrder}
-	if err := s.setTeacher(ctx, institutionID, req.TeacherID, &row); err != nil {
+	if err := setTeacher(ctx, q, institutionID, req.TeacherID, &row); err != nil {
 		return nil, err
 	}
 
@@ -242,9 +300,30 @@ func (s *Service) CreateSection(ctx context.Context, institutionID int32, req Cr
 	if req.TeacherID != nil {
 		params.TeacherID = pgtype.Int8{Int64: *req.TeacherID, Valid: true}
 	}
-	created, err := s.q.CreateSection(ctx, params)
+	created, err := q.CreateSection(ctx, params)
 	if err != nil {
 		return nil, mapWriteError("failed to create section", err)
+	}
+	if err := audit.LogTx(ctx, q, audit.Event{
+		InstitutionID: institutionID,
+		Category:      audit.CategoryAcademics,
+		Action:        "academic.section.created",
+		ResourceType:  "section",
+		ResourceID:    audit.ID(created.ID),
+		ResourceLabel: created.Name,
+		Summary:       fmt.Sprintf("Created section %s in %s", created.Name, term.Name),
+		Metadata: map[string]any{
+			"academic_term_id": req.AcademicTermID,
+			"grade_id":         req.GradeID,
+			"teacher_id":       req.TeacherID,
+			"capacity":         created.Capacity,
+			"room_number":      created.RoomNumber,
+		},
+	}); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, mapWriteError("failed to commit section", err)
 	}
 
 	row.ID = created.ID
@@ -262,22 +341,50 @@ func (s *Service) CreateSection(ctx context.Context, institutionID int32, req Cr
 
 // UpdateGrade replaces a grade level's details.
 func (s *Service) UpdateGrade(ctx context.Context, institutionID, gradeID int32, req UpdateGradeRequest) (*GradeResponse, error) {
-	row, err := s.q.UpdateGrade(ctx, db.UpdateGradeParams{
-		InstitutionID: institutionID,
-		ID:            gradeID,
-		Name:          req.Name,
-		Code:          req.Code,
-		LevelOrder:    req.LevelOrder,
-		Curriculum:    req.Curriculum,
-		Description:   pgtype.Text{String: req.Description, Valid: true},
+	var grade GradeResponse
+	err := s.inTx(ctx, func(q *db.Queries) error {
+		before, err := q.GetGrade(ctx, db.GetGradeParams{InstitutionID: institutionID, ID: gradeID})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return fmt.Errorf("failed to fetch grade: %w", err)
+		}
+		row, err := q.UpdateGrade(ctx, db.UpdateGradeParams{
+			InstitutionID: institutionID,
+			ID:            gradeID,
+			Name:          req.Name,
+			Code:          req.Code,
+			LevelOrder:    req.LevelOrder,
+			Curriculum:    req.Curriculum,
+			Description:   pgtype.Text{String: req.Description, Valid: true},
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return mapWriteError("failed to update grade", err)
+		}
+		grade = toGradeResponse(row)
+		return audit.LogTx(ctx, q, audit.Event{
+			InstitutionID: institutionID,
+			Category:      audit.CategoryAcademics,
+			Action:        "academic.grade.updated",
+			ResourceType:  "grade",
+			ResourceID:    audit.ID(row.ID),
+			ResourceLabel: row.Name,
+			Summary:       fmt.Sprintf("Updated grade %s", row.Name),
+			Changes: audit.Changes{}.
+				Set("name", before.Name, row.Name).
+				Set("code", before.Code, row.Code).
+				Set("level_order", before.LevelOrder, row.LevelOrder).
+				Set("curriculum", before.Curriculum, row.Curriculum).
+				Set("description", before.Description.String, row.Description.String),
+		})
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, ErrNotFound
-	}
 	if err != nil {
-		return nil, mapWriteError("failed to update grade", err)
+		return nil, err
 	}
-	grade := toGradeResponse(row)
 	return &grade, nil
 }
 
@@ -291,14 +398,19 @@ func (s *Service) DeleteGrade(ctx context.Context, institutionID, gradeID int32,
 	defer tx.Rollback(ctx)
 	q := s.q.WithTx(tx)
 
-	if !force {
-		count, err := q.CountSectionsForGrade(ctx, db.CountSectionsForGradeParams{InstitutionID: int4(institutionID), GradeID: int4(gradeID)})
-		if err != nil {
-			return fmt.Errorf("failed to count sections: %w", err)
-		}
-		if count > 0 {
-			return ErrGradeHasSections
-		}
+	grade, err := q.GetGrade(ctx, db.GetGradeParams{InstitutionID: institutionID, ID: gradeID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("failed to fetch grade: %w", err)
+	}
+	sections, err := q.CountSectionsForGrade(ctx, db.CountSectionsForGradeParams{InstitutionID: int4(institutionID), GradeID: int4(gradeID)})
+	if err != nil {
+		return fmt.Errorf("failed to count sections: %w", err)
+	}
+	if !force && sections > 0 {
+		return ErrGradeHasSections
 	}
 	deleted, err := q.DeleteGrade(ctx, db.DeleteGradeParams{InstitutionID: institutionID, ID: gradeID})
 	if err != nil {
@@ -306,6 +418,23 @@ func (s *Service) DeleteGrade(ctx context.Context, institutionID, gradeID int32,
 	}
 	if deleted == 0 {
 		return ErrNotFound
+	}
+	severity := audit.SeverityInfo
+	if sections > 0 {
+		severity = audit.SeverityWarning
+	}
+	if err := audit.LogTx(ctx, q, audit.Event{
+		InstitutionID: institutionID,
+		Category:      audit.CategoryAcademics,
+		Action:        "academic.grade.deleted",
+		Severity:      severity,
+		ResourceType:  "grade",
+		ResourceID:    audit.ID(gradeID),
+		ResourceLabel: grade.Name,
+		Summary:       fmt.Sprintf("Deleted grade %s", grade.Name),
+		Metadata:      map[string]any{"force": force, "sections_deleted": sections, "code": grade.Code},
+	}); err != nil {
+		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("failed to commit grade deletion: %w", err)
@@ -316,7 +445,21 @@ func (s *Service) DeleteGrade(ctx context.Context, institutionID, gradeID int32,
 // UpdateSection replaces a section's details and rebuilds its display name from
 // the grade it belongs to.
 func (s *Service) UpdateSection(ctx context.Context, institutionID int32, sectionID int64, req UpdateSectionRequest) (*SectionResponse, error) {
-	grade, err := s.q.GetSectionGrade(ctx, db.GetSectionGradeParams{InstitutionID: int4(institutionID), ID: sectionID})
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	q := s.q.WithTx(tx)
+
+	before, err := q.GetSectionForUpdate(ctx, db.GetSectionForUpdateParams{InstitutionID: int4(institutionID), ID: sectionID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch section: %w", err)
+	}
+	grade, err := q.GetSectionGrade(ctx, db.GetSectionGradeParams{InstitutionID: int4(institutionID), ID: sectionID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -325,7 +468,7 @@ func (s *Service) UpdateSection(ctx context.Context, institutionID int32, sectio
 	}
 
 	row := db.ListSectionsWithDetailsRow{GradeName: grade.Name, GradeCode: grade.Code, LevelOrder: grade.LevelOrder}
-	if err := s.setTeacher(ctx, institutionID, req.TeacherID, &row); err != nil {
+	if err := setTeacher(ctx, q, institutionID, req.TeacherID, &row); err != nil {
 		return nil, err
 	}
 
@@ -341,16 +484,36 @@ func (s *Service) UpdateSection(ctx context.Context, institutionID int32, sectio
 	if req.TeacherID != nil {
 		params.TeacherID = pgtype.Int8{Int64: *req.TeacherID, Valid: true}
 	}
-	updated, err := s.q.UpdateSection(ctx, params)
+	updated, err := q.UpdateSection(ctx, params)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, mapWriteError("failed to update section", err)
 	}
-	enrolled, err := s.q.CountEnrolmentsForSection(ctx, sectionID)
+	enrolled, err := q.CountEnrolmentsForSection(ctx, sectionID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to count enrolments: %w", err)
+	}
+	if err := audit.LogTx(ctx, q, audit.Event{
+		InstitutionID: institutionID,
+		Category:      audit.CategoryAcademics,
+		Action:        "academic.section.updated",
+		ResourceType:  "section",
+		ResourceID:    audit.ID(sectionID),
+		ResourceLabel: updated.Name,
+		Summary:       fmt.Sprintf("Updated section %s", updated.Name),
+		Changes: audit.Changes{}.
+			Set("name", before.Name, updated.Name).
+			Set("room_number", before.RoomNumber, updated.RoomNumber).
+			Set("capacity", before.Capacity, updated.Capacity).
+			Set("teacher_id", optionalID(before.TeacherID), optionalID(updated.TeacherID)).
+			Set("status", before.Status, updated.Status),
+	}); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, mapWriteError("failed to commit section", err)
 	}
 
 	row.ID = updated.ID
@@ -378,19 +541,18 @@ func (s *Service) DeleteSection(ctx context.Context, institutionID int32, sectio
 	q := s.q.WithTx(tx)
 
 	// Enrolments are counted by class id alone, so ownership is checked first
-	if _, err := q.GetSectionGrade(ctx, db.GetSectionGradeParams{InstitutionID: int4(institutionID), ID: sectionID}); errors.Is(err, pgx.ErrNoRows) {
+	section, err := q.GetSectionForUpdate(ctx, db.GetSectionForUpdateParams{InstitutionID: int4(institutionID), ID: sectionID})
+	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	} else if err != nil {
 		return fmt.Errorf("failed to fetch section: %w", err)
 	}
-	if !force {
-		count, err := q.CountEnrolmentsForSection(ctx, sectionID)
-		if err != nil {
-			return fmt.Errorf("failed to count enrolments: %w", err)
-		}
-		if count > 0 {
-			return ErrSectionHasEnrolments
-		}
+	enrolled, err := q.CountEnrolmentsForSection(ctx, sectionID)
+	if err != nil {
+		return fmt.Errorf("failed to count enrolments: %w", err)
+	}
+	if !force && enrolled > 0 {
+		return ErrSectionHasEnrolments
 	}
 	deleted, err := q.DeleteSection(ctx, db.DeleteSectionParams{InstitutionID: int4(institutionID), ID: sectionID})
 	// Assessments hold on to their section (ON DELETE NO ACTION)
@@ -404,6 +566,23 @@ func (s *Service) DeleteSection(ctx context.Context, institutionID int32, sectio
 	if deleted == 0 {
 		return ErrNotFound
 	}
+	severity := audit.SeverityInfo
+	if enrolled > 0 {
+		severity = audit.SeverityWarning
+	}
+	if err := audit.LogTx(ctx, q, audit.Event{
+		InstitutionID: institutionID,
+		Category:      audit.CategoryAcademics,
+		Action:        "academic.section.deleted",
+		Severity:      severity,
+		ResourceType:  "section",
+		ResourceID:    audit.ID(sectionID),
+		ResourceLabel: section.Name,
+		Summary:       fmt.Sprintf("Deleted section %s", section.Name),
+		Metadata:      map[string]any{"force": force, "enrolments_removed": enrolled},
+	}); err != nil {
+		return err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("failed to commit section deletion: %w", err)
 	}
@@ -412,11 +591,11 @@ func (s *Service) DeleteSection(ctx context.Context, institutionID int32, sectio
 
 // setTeacher fills in the section's class teacher, checking they are an active
 // teacher of the institution since the foreign key cannot tell tenants apart.
-func (s *Service) setTeacher(ctx context.Context, institutionID int32, teacherID *int64, row *db.ListSectionsWithDetailsRow) error {
+func setTeacher(ctx context.Context, q *db.Queries, institutionID int32, teacherID *int64, row *db.ListSectionsWithDetailsRow) error {
 	if teacherID == nil {
 		return nil
 	}
-	teacher, err := s.q.GetInstitutionTeacher(ctx, db.GetInstitutionTeacherParams{InstitutionID: int4(institutionID), ID: *teacherID})
+	teacher, err := q.GetInstitutionTeacher(ctx, db.GetInstitutionTeacherParams{InstitutionID: int4(institutionID), ID: *teacherID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("%w: teacher_id is not an active teacher of this institution", ErrInvalidReference)
 	}
@@ -425,6 +604,29 @@ func (s *Service) setTeacher(ctx context.Context, institutionID int32, teacherID
 	}
 	row.TeacherName = pgtype.Text{String: teacher.FullName, Valid: true}
 	row.TeacherEmail = pgtype.Text{String: teacher.Email, Valid: true}
+	return nil
+}
+
+func optionalID(v pgtype.Int8) any {
+	if !v.Valid {
+		return nil
+	}
+	return v.Int64
+}
+
+// inTx runs fn in a transaction, committing when it succeeds.
+func (s *Service) inTx(ctx context.Context, fn func(q *db.Queries) error) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	if err := fn(s.q.WithTx(tx)); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return mapWriteError("failed to commit", err)
+	}
 	return nil
 }
 

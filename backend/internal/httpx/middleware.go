@@ -44,7 +44,7 @@ func CORS(allowed []string, allowLocalhost bool) func(http.Handler) http.Handler
 				h.Set("Access-Control-Allow-Origin", origin)
 				h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 				h.Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Platform-Admin-Secret")
-				h.Set("Access-Control-Expose-Headers", "Retry-After, X-Request-Id")
+				h.Set("Access-Control-Expose-Headers", "Retry-After, X-Request-Id, Content-Disposition, X-Export-Count, X-Export-Truncated")
 				h.Set("Access-Control-Max-Age", "600")
 			}
 			// Preflights end here; without the headers above the browser refuses the call

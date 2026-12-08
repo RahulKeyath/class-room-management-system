@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/go-chi/chi/v5"
 
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/httpx"
 )
@@ -52,9 +55,14 @@ func NewHandler(service *Service, opts Options) *Handler {
 }
 
 // List handles GET /api/v1/institutions?q=, the public directory the sign-in
-// screen picks from.
+// screen searches. It is searched, never listed whole: a request without a
+// search term is refused. Runs of whitespace in the search count as one space.
 func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
-	search := strings.TrimSpace(r.URL.Query().Get("q"))
+	search := strings.Join(strings.Fields(r.URL.Query().Get("q")), " ")
+	if search == "" {
+		httpx.WriteError(w, http.StatusBadRequest, "a search term (q) is required")
+		return
+	}
 	if utf8.RuneCountInString(search) > maxSearchLen {
 		httpx.WriteError(w, http.StatusBadRequest, fmt.Sprintf("search must be at most %d characters", maxSearchLen))
 		return
@@ -65,6 +73,26 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, institutions)
+}
+
+// GetByID handles GET /api/v1/institutions/{id}: one directory entry, so the
+// sign-in screen can restore the institution last signed in to without
+// loading the directory.
+func (h *Handler) GetByID(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 32)
+	if err != nil || id <= 0 {
+		httpx.WriteError(w, http.StatusBadRequest, "invalid institution id")
+		return
+	}
+	inst, err := h.service.GetByID(r.Context(), int32(id))
+	switch {
+	case errors.Is(err, ErrNotFound):
+		httpx.WriteError(w, http.StatusNotFound, "institution not found")
+	case err != nil:
+		httpx.ServerError(w, r, err, "failed to fetch institution")
+	default:
+		httpx.WriteJSON(w, http.StatusOK, inst)
+	}
 }
 
 // Register handles POST /api/v1/institutions: onboarding an institution with

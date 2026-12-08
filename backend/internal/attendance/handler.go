@@ -20,9 +20,6 @@ const (
 	maxRemarksLen = 255
 )
 
-// RequireRole restricts a route to the given role slugs.
-var RequireRole = httpx.RequireRole
-
 // Handler exposes HTTP endpoints for the attendance domain.
 type Handler struct {
 	service *Service
@@ -140,7 +137,7 @@ func (h *Handler) GetStats(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	stats, err := h.service.GetStats(r.Context(), actor.InstitutionID, date, periodID)
+	stats, err := h.service.GetStats(r.Context(), actor, date, periodID)
 	if err != nil {
 		writeServiceError(w, r, err, "failed to load attendance totals")
 		return
@@ -158,7 +155,7 @@ func (h *Handler) ListAtRisk(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	resp, err := h.service.ListAtRisk(r.Context(), actor.InstitutionID, termID)
+	resp, err := h.service.ListAtRisk(r.Context(), actor, termID)
 	if err != nil {
 		writeServiceError(w, r, err, "failed to list at-risk students")
 		return
@@ -229,8 +226,7 @@ func normalizeBatch(req *BatchAttendanceRequest, now time.Time) (time.Time, stri
 }
 
 func actorFrom(w http.ResponseWriter, r *http.Request) (Actor, bool) {
-	actor, ok := httpx.ActorFrom(w, r)
-	return Actor(actor), ok
+	return httpx.ActorFrom(w, r)
 }
 
 // writeServiceError maps domain errors to responses; anything else stays internal.
@@ -239,7 +235,7 @@ func writeServiceError(w http.ResponseWriter, r *http.Request, err error, fallba
 	case errors.Is(err, ErrSectionNotFound), errors.Is(err, ErrPeriodNotFound), errors.Is(err, ErrStudentNotFound),
 		errors.Is(err, ErrTermNotFound), errors.Is(err, ErrNoHistory):
 		httpx.WriteError(w, http.StatusNotFound, err.Error())
-	case errors.Is(err, ErrNotAssigned):
+	case errors.Is(err, ErrNotAssigned), errors.Is(err, ErrOversightOnly):
 		httpx.WriteError(w, http.StatusForbidden, err.Error())
 	case errors.Is(err, ErrBreakPeriod), errors.Is(err, ErrStudentNotInSection), errors.Is(err, ErrDateOutsideTerm),
 		errors.Is(err, ErrInvalidReference):

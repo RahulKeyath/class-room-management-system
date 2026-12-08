@@ -154,7 +154,8 @@ export interface DashboardLearner {
 
 export interface DashboardSummary {
   role: string;
-  supported: boolean; // false for a custom role, which has no dashboard
+  /** false when the account's role opens no card at all */
+  supported: boolean;
   date: string;
   school?: DashboardSchool;
   teacher?: DashboardTeacher;
@@ -162,7 +163,7 @@ export interface DashboardSummary {
 }
 
 export const dashboardApi = {
-  // student_id is a parent's choice of child; the API ignores it for anyone else
+  // student_id is a guardian's choice of ward; the API ignores it for a student
   getDashboardSummary: (params: { date: string; student_id?: number }) =>
     fetchAPI<DashboardSummary>(
       `/api/v1/dashboard/summary?${queryString(params)}`,

@@ -1,12 +1,12 @@
 import { Outlet, useRouterState } from "@tanstack/react-router";
 import { SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import { AppSidebar } from "@/components/app-sidebar";
-import { RoleProvider } from "@/lib/role-context";
-import { useAuth } from "@/lib/auth-context";
+import { AuthProvider, useAuth } from "@/lib/auth-context";
 import { LogOut } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { LoginPage } from "@/components/login-page";
 import { QuickJump } from "@/components/quick-jump";
+import { NotificationBell } from "@/modules/announcements/components/notification-bell";
 import { toast } from "sonner";
 
 function HeaderBar() {
@@ -23,12 +23,13 @@ function HeaderBar() {
   return (
     <header className="sticky top-0 z-30 flex h-14 items-center gap-3 border-b bg-card/80 backdrop-blur px-4">
       <SidebarTrigger />
-      {/* Every page and task the role may open, from anywhere; no notifications
-          are shown until there is a notifications service to back them */}
+      {/* Every page and task the role may open, from anywhere */}
       <div className="flex min-w-0 flex-1 items-center">
         <QuickJump />
       </div>
       <div className="ml-auto flex items-center gap-2 sm:gap-3">
+        {/* Shown to accounts that receive notifications; polls its count */}
+        <NotificationBell />
         <div className="hidden sm:flex flex-col text-right leading-tight">
           <span className="text-sm font-medium">{user.name}</span>
           <span className="text-xs text-muted-foreground">{user.title}</span>
@@ -79,8 +80,8 @@ function AuthenticatedApp() {
 
 export function AppShell() {
   return (
-    <RoleProvider>
+    <AuthProvider>
       <AuthenticatedApp />
-    </RoleProvider>
+    </AuthProvider>
   );
 }

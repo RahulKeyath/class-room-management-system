@@ -206,9 +206,7 @@ export function SectionChecklistPanel({
       ? "This section is archived, so its progress is read-only."
       : data.term.status === "archived"
         ? "This term is archived, so its progress is read-only."
-        : user.role === "staff"
-          ? "Read-only: teachers and administrators record progress."
-          : null;
+        : "Read-only: recording progress needs syllabus delivery for a course you teach here, or curriculum authoring.";
 
   return (
     <div className="space-y-4">

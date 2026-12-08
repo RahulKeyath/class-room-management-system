@@ -155,8 +155,8 @@ function GradeRoster({ stats }: { stats: StudentStats }) {
 }
 
 export function StudentsDirectory() {
-  const { user } = useAuth();
-  const canManage = canManageStudents(user.role);
+  const { user, permissions } = useAuth();
+  const canManage = canManageStudents(permissions);
   const { grades, sections } = useAcademicOptions();
 
   const [search, setSearch] = useState("");

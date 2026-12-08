@@ -1,188 +1,219 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { useQuery } from "@tanstack/react-query";
-import { api, type PublicRole } from "@/lib/api";
+import { toast } from "sonner";
+import { api, apiErrorStatus } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
-import type { Role } from "@/lib/mock-data";
 import {
   type Institution,
+  clearLastInstitution,
   loadLastInstitutionId,
   saveLastInstitution,
 } from "@/lib/institutions";
 import {
-  type AuthStep,
   type Credentials,
-  DEMO_LOGIN_ENABLED,
-  getDemoCredentials,
-  notifyAuthResult,
-  CredentialsForm,
-  InstitutionStep,
+  type HelpTopic,
+  type LoginView,
+  type SignInFormError,
+  AuthHelpModal,
+  EMPTY_CREDENTIALS,
   LoginFooter,
-  LoginHeader,
   LoginShowcase,
   MobileBrand,
-  QuickLoginGrid,
   RegisterInstitutionStep,
-  RoleRibbon,
+  SignInForm,
 } from "@/components/auth";
 
-const NO_ROLES: PublicRole[] = [];
+/** The remembered institution, alone; forgotten once the directory no longer has it. */
+async function fetchRememberedInstitution(id: number): Promise<Institution> {
+  try {
+    return await api.getInstitution(id);
+  } catch (err) {
+    const status = apiErrorStatus(err);
+    if (status === 404 || status === 400) clearLastInstitution();
+    throw err;
+  }
+}
 
 export function LoginPage() {
   const { login } = useAuth();
 
-  const [step, setStep] = useState<AuthStep>("institution");
-  const [institution, setInstitution] = useState<Institution>();
-  const [remembered, setRemembered] = useState<Institution>();
-  const [selectedRole, setSelectedRole] = useState<Role>("admin");
-  const [credentials, setCredentials] = useState<Credentials>(() =>
-    getDemoCredentials("admin"),
-  );
-  const [isLoading, setIsLoading] = useState<boolean>(false);
-  const [helpOpen, setHelpOpen] = useState<boolean>(false);
+  const [view, setView] = useState<LoginView>("sign-in");
+  // undefined: nothing chosen yet, so the remembered institution (if any)
+  // stands; null: the user cleared the choice
+  const [choice, setChoice] = useState<Institution | null>();
+  const [credentials, setCredentials] =
+    useState<Credentials>(EMPTY_CREDENTIALS);
+  const [formError, setFormError] = useState<SignInFormError>();
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [helpTopic, setHelpTopic] = useState<HelpTopic | null>(null);
 
-  const { data: institutions } = useQuery({
-    queryKey: ["institutions"],
-    queryFn: api.getInstitutions,
+  const institutionInputRef = useRef<HTMLInputElement>(null);
+  const emailInputRef = useRef<HTMLInputElement>(null);
+  const passwordInputRef = useRef<HTMLInputElement>(null);
+
+  // localStorage is only available client-side, so the remembered institution
+  // is read after mount, then fetched alone: never the directory
+  const [rememberedId, setRememberedId] = useState<number>();
+  useEffect(() => setRememberedId(loadLastInstitutionId()), []);
+  const remembered = useQuery({
+    queryKey: ["institution", rememberedId],
+    queryFn: () => fetchRememberedInstitution(rememberedId!),
+    enabled: rememberedId !== undefined && choice === undefined,
+    retry: false,
+    staleTime: Infinity,
   });
 
-  // The role picker reads the public role list: active roles, nothing of what they grant
-  const { data: dbRoles, isLoading: isRolesLoading } = useQuery({
-    queryKey: ["public-roles", institution?.id],
-    queryFn: () => api.getPublicInstitutionalRoles(institution!.id),
-    enabled: !!institution?.id,
-  });
-  const roles = dbRoles ?? NO_ROLES;
+  const institution =
+    choice === undefined ? remembered.data : (choice ?? undefined);
+  const isRestoring =
+    choice === undefined && rememberedId !== undefined && remembered.isPending;
 
-  // localStorage is only available client-side, so resolve the remembered
-  // campus after mount — once, when the institution list first loads
-  const rememberedResolved = useRef(false);
-  useEffect(() => {
-    if (!institutions || rememberedResolved.current) return;
-    rememberedResolved.current = true;
-    const id = loadLastInstitutionId();
-    setRemembered(institutions.find((i) => i.id === id));
-  }, [institutions]);
+  const selectInstitution = useCallback((inst: Institution, email?: string) => {
+    setChoice(inst);
+    saveLastInstitution(inst);
+    setFormError(undefined);
+    if (email !== undefined) setCredentials((c) => ({ ...c, email }));
+    // On to the next empty field
+    const next =
+      (email ?? emailInputRef.current?.value)
+        ? passwordInputRef
+        : emailInputRef;
+    next.current?.focus();
+  }, []);
 
-  const authenticate = useCallback(
-    async (creds: Credentials, quick = false) => {
-      setIsLoading(true);
-      try {
-        notifyAuthResult(await login(creds), quick);
-      } finally {
-        setIsLoading(false);
-      }
-    },
-    [login],
-  );
+  // A password typed for one institution is never sent to another
+  const clearInstitution = useCallback(() => {
+    setChoice(null);
+    setCredentials((c) => ({ ...c, password: "" }));
+    setFormError(undefined);
+  }, []);
 
-  // When changing roles, automatically update suggested credentials
-  const handleRoleChange = useCallback(
-    (role: Role) => {
-      setSelectedRole(role);
-      setCredentials(getDemoCredentials(role, institution));
-    },
-    [institution],
-  );
+  const handleSubmit = useCallback(async () => {
+    if (isSubmitting) return;
+    if (!institution) {
+      setFormError({
+        target: "institution",
+        message: "Please search and select your institution first.",
+      });
+      institutionInputRef.current?.focus();
+      return;
+    }
+    const email = credentials.email.trim();
+    if (!email || !credentials.password) {
+      setFormError({
+        target: "credentials",
+        message: "Enter your email address and password.",
+      });
+      (email ? passwordInputRef : emailInputRef).current?.focus();
+      return;
+    }
 
-  // Roles differ per institution, so keep the selection within the loaded list
-  useEffect(() => {
-    if (!dbRoles || dbRoles.some((r) => r.slug === selectedRole)) return;
-    handleRoleChange(dbRoles[0]?.slug || "admin");
-  }, [dbRoles, selectedRole, handleRoleChange]);
+    setFormError(undefined);
+    setIsSubmitting(true);
+    const result = await login({
+      institutionId: institution.id,
+      email,
+      password: credentials.password,
+    });
+    if (result.ok) {
+      setIsSubmitting(false);
+      toast.success("Welcome back!", {
+        description: `Signed in to ${institution.name}.`,
+      });
+      return;
+    }
+    // Re-enabled before it can take the focus back
+    flushSync(() => {
+      setIsSubmitting(false);
+      setFormError({ target: "credentials", message: result.error });
+    });
+    passwordInputRef.current?.focus();
+  }, [credentials, institution, isSubmitting, login]);
 
-  const handleQuickLogin = useCallback(
-    (role: Role) => {
-      handleRoleChange(role);
-      void authenticate(getDemoCredentials(role, institution), true);
-    },
-    [institution, handleRoleChange, authenticate],
-  );
+  const fillDemoAccount = useCallback((creds: Credentials) => {
+    setCredentials(creds);
+    setFormError(undefined);
+    setHelpTopic(null);
+  }, []);
 
-  const handleSignIn = useCallback(
-    () => void authenticate(credentials),
-    [credentials, authenticate],
-  );
-
-  const handleSelectInstitution = useCallback(
-    (inst: Institution) => {
-      setInstitution(inst);
-      setRemembered(inst);
-      saveLastInstitution(inst);
-      setCredentials(getDemoCredentials(selectedRole, inst));
-      setStep("login");
-    },
-    [selectedRole],
-  );
-
-  const forget = useCallback(() => setRemembered(undefined), []);
-  const switchInstitution = useCallback(() => setStep("institution"), []);
-  const openHelp = useCallback(() => setHelpOpen(true), []);
-  const openRegister = useCallback(() => setStep("register-institution"), []);
+  const closeHelp = useCallback(() => setHelpTopic(null), []);
+  const openSupport = useCallback(() => setHelpTopic("access"), []);
+  const openPrivacy = useCallback(() => setHelpTopic("privacy"), []);
 
   return (
-    <div className="min-h-screen w-full flex bg-background text-foreground antialiased selection:bg-accent/20">
-      <LoginShowcase institution={institution} />
+    <div className="min-h-screen w-full flex bg-background text-foreground antialiased selection:bg-primary-glow/20">
+      {/* Registering is not signing in to anyone yet */}
+      <LoginShowcase
+        institution={view === "register" ? undefined : institution}
+      />
 
-      {/* ── Right Pristine Login Column ── */}
-      <div className="flex-1 lg:w-[60%] xl:w-[62%] flex flex-col justify-between p-6 sm:p-8 lg:p-8 xl:p-10 overflow-y-auto">
-        <div className="w-full max-w-2xl xl:max-w-3xl mx-auto my-auto py-2 sm:py-4">
-          <MobileBrand institution={institution} />
-
-          {step === "register-institution" ? (
-            <RegisterInstitutionStep
-              onCancel={switchInstitution}
-              onSuccess={handleSelectInstitution}
-            />
-          ) : step === "institution" || !institution ? (
-            <InstitutionStep
-              remembered={remembered}
-              onSelect={handleSelectInstitution}
-              onForgetRemembered={forget}
-              onRegisterClick={openRegister}
-            />
+      <main className="flex min-h-screen min-w-0 flex-1 flex-col">
+        <div className="flex flex-1 items-center justify-center px-4 py-10 sm:px-8 lg:px-12">
+          {view === "register" ? (
+            <div className="w-full max-w-2xl">
+              <RegisterInstitutionStep
+                onCancel={() => setView("sign-in")}
+                onSuccess={(inst, adminEmail) => {
+                  setView("sign-in");
+                  selectInstitution(inst, adminEmail);
+                }}
+              />
+            </div>
           ) : (
-            <div
-              key={institution.id}
-              className="animate-in fade-in slide-in-from-right-4 duration-300"
-            >
-              <LoginHeader
-                institution={institution}
-                roleOptions={roles}
-                isLoading={isRolesLoading}
-                helpOpen={helpOpen}
-                onHelpOpenChange={setHelpOpen}
-                onSwitchInstitution={switchInstitution}
-              />
-              <RoleRibbon
-                roles={roles}
-                selectedRole={selectedRole}
-                onRoleChange={handleRoleChange}
-                isLoading={isRolesLoading}
-              />
-              <CredentialsForm
-                institution={institution}
-                credentials={credentials}
-                roleLabel={roles.find((r) => r.slug === selectedRole)?.name}
-                isLoading={isLoading}
-                onCredentialsChange={setCredentials}
-                onSubmit={handleSignIn}
-                onForgotPassword={openHelp}
-              />
-              {/* Hidden for now; when restored it stays behind the demo-login flag:
-              {DEMO_LOGIN_ENABLED && (
-                <QuickLoginGrid
-                  roleOptions={roles}
-                  selectedRole={selectedRole}
-                  isLoading={isLoading}
-                  onQuickLogin={handleQuickLogin}
+            <div className="w-full max-w-md animate-in fade-in duration-300">
+              <MobileBrand institution={institution} />
+
+              <header className="mb-7">
+                <h1 className="font-serif text-3xl tracking-tight text-foreground">
+                  Sign in
+                </h1>
+                <p className="mt-1.5 text-sm text-muted-foreground">
+                  Choose your institution, then use the account it issued you.
+                </p>
+              </header>
+
+              <div className="rounded-2xl border border-border/80 bg-card/80 p-6 shadow-sm backdrop-blur-sm sm:p-8">
+                <SignInForm
+                  institution={institution}
+                  isRestoringInstitution={isRestoring}
+                  onSelectInstitution={selectInstitution}
+                  onClearInstitution={clearInstitution}
+                  credentials={credentials}
+                  onCredentialsChange={setCredentials}
+                  error={formError}
+                  isSubmitting={isSubmitting}
+                  onSubmit={() => void handleSubmit()}
+                  onForgotPassword={openSupport}
+                  institutionInputRef={institutionInputRef}
+                  emailInputRef={emailInputRef}
+                  passwordInputRef={passwordInputRef}
                 />
-              )} */}
+              </div>
+
+              <p className="mt-6 text-center text-xs text-muted-foreground">
+                Need to onboard a campus?{" "}
+                <button
+                  type="button"
+                  onClick={() => setView("register")}
+                  className="font-medium text-foreground underline-offset-4 hover:underline cursor-pointer"
+                >
+                  Register institution
+                </button>
+              </p>
             </div>
           )}
         </div>
 
-        <LoginFooter institution={institution} onOpenHelp={openHelp} />
-      </div>
+        <LoginFooter onOpenSupport={openSupport} onOpenPrivacy={openPrivacy} />
+      </main>
+
+      <AuthHelpModal
+        topic={helpTopic}
+        onClose={closeHelp}
+        institution={institution}
+        onUseDemoAccount={fillDemoAccount}
+      />
     </div>
   );
 }

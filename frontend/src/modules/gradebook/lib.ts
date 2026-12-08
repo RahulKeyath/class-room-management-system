@@ -1,4 +1,4 @@
-import type { AssessmentType } from "@/lib/api";
+import type { AssessmentType, GradebookScope } from "@/lib/api";
 
 export { sectionLabel } from "@/modules/attendance/lib";
 
@@ -126,3 +126,56 @@ export function rosterQueryKey(
 ) {
   return ["gradebook", "roster", institution, assessmentId];
 }
+
+/**
+ * The query keys of one student's results. The scope is part of each, so an
+ * account that both grades and has wards keeps its own results (scope "self")
+ * apart from its faculty look-ups, and panels reading the same results share
+ * one cache entry.
+ */
+export const learnerKeys = {
+  reportCard: (
+    institutionId: number | undefined,
+    termId: number | undefined,
+    studentId: number | undefined,
+    scope?: GradebookScope,
+  ) =>
+    [
+      "gradebook",
+      "report-card",
+      institutionId,
+      termId,
+      studentId,
+      scope ?? "any",
+    ] as const,
+  testFeed: (
+    institutionId: number | undefined,
+    termId: number | undefined,
+    studentId: number | undefined,
+    courseId: number | undefined,
+    scope?: GradebookScope,
+  ) =>
+    [
+      "gradebook",
+      "test-feed",
+      institutionId,
+      termId,
+      studentId,
+      courseId,
+      scope ?? "any",
+    ] as const,
+  performance: (
+    institutionId: number | undefined,
+    termId: number | undefined,
+    studentId: number | undefined,
+    scope?: GradebookScope,
+  ) =>
+    [
+      "gradebook",
+      "performance",
+      institutionId,
+      termId,
+      studentId,
+      scope ?? "any",
+    ] as const,
+};

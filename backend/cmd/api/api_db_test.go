@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -38,6 +39,7 @@ type env struct {
 	owner   *pgxpool.Pool // fixtures, bypasses row-level security
 	handler http.Handler
 	cfg     config.Config
+	app     *app
 }
 
 var remoteSeq atomic.Int64
@@ -97,7 +99,9 @@ func newEnv(t *testing.T, mutate ...func(*config.Config)) *env {
 	}
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	a := newApp(cfg, appPool, logger)
-	return &env{owner: owner, handler: a.router(), cfg: cfg}
+	// Before the pool closes (cleanups run last first)
+	t.Cleanup(func() { _ = a.auditWriter.Close(context.Background()) })
+	return &env{owner: owner, handler: a.router(), cfg: cfg, app: a}
 }
 
 // school is a throwaway institution with the default roles and one account per role.
@@ -433,46 +437,20 @@ func TestRoleRules(t *testing.T) {
 	expect(t, e.do(t, http.MethodDelete, fmt.Sprintf("/api/v1/institutional-roles/%d", created.ID), admin, nil), http.StatusConflict, "delete held role")
 }
 
-func TestPublicRoles(t *testing.T) {
+// No institution's roles are public: the sign-in screen's role list is gone,
+// and with it the names, keys and departments of every institution's roles
+func TestRolesAreNotPublic(t *testing.T) {
 	e := newEnv(t)
 	s := e.newSchool(t)
-	res := e.do(t, http.MethodGet, fmt.Sprintf("/api/v1/institutions/%d/public-roles", s.id), "", nil)
-	expect(t, res, http.StatusOK, "public roles")
-	if bytes.Contains(res.body, []byte(`"permissions"`)) || bytes.Contains(res.body, []byte(`"status"`)) {
-		t.Fatalf("public roles leak grants: %s", res.body)
-	}
-	slugsOf := func(res response) map[string]bool {
-		t.Helper()
-		var roles []role.PublicRole
-		res.decode(t, &roles)
-		slugs := map[string]bool{}
-		for _, r := range roles {
-			if r.InstitutionID != s.id {
-				t.Errorf("role %d belongs to institution %d", r.ID, r.InstitutionID)
-			}
-			slugs[r.Slug] = true
+	for _, token := range []string{"", s.token(t, "admin")} {
+		res := e.do(t, http.MethodGet, fmt.Sprintf("/api/v1/institutions/%d/public-roles", s.id), token, nil)
+		expect(t, res, http.StatusNotFound, "public roles")
+		if bytes.Contains(res.body, []byte("exam_coordinator")) || bytes.Contains(res.body, []byte("Academics")) {
+			t.Fatalf("a role leaked: %s", res.body)
 		}
-		if len(slugs) != len(roles) {
-			t.Errorf("duplicate roles listed: %s", res.body)
-		}
-		return slugs
 	}
-	// Every default role starts active, the parent role included
-	slugs := slugsOf(res)
-	if len(slugs) != len(role.DefaultInitialRoles) || !slugs["parent"] {
-		t.Errorf("listed %v, want all %d default roles", slugs, len(role.DefaultInitialRoles))
-	}
-
-	// An inactive role is not listed
-	expect(t, e.do(t, http.MethodPut, fmt.Sprintf("/api/v1/institutional-roles/%d", s.roleIDs["exam_coordinator"]), s.token(t, "admin"),
-		role.RoleRequest{Name: "Exam Coordinator", Status: "inactive"}), http.StatusOK, "deactivate exam coordinator")
-	res = e.do(t, http.MethodGet, fmt.Sprintf("/api/v1/institutions/%d/public-roles", s.id), "", nil)
-	expect(t, res, http.StatusOK, "public roles after deactivation")
-	slugs = slugsOf(res)
-	if len(slugs) != len(role.DefaultInitialRoles)-1 || slugs["exam_coordinator"] || !slugs["parent"] {
-		t.Errorf("listed %v, want %d roles without exam_coordinator", slugs, len(role.DefaultInitialRoles)-1)
-	}
-	expect(t, e.do(t, http.MethodGet, "/api/v1/institutions/abc/public-roles", "", nil), http.StatusBadRequest, "bad id")
+	// The institution itself is still public, for the sign-in screen
+	expect(t, e.do(t, http.MethodGet, fmt.Sprintf("/api/v1/institutions/%d", s.id), "", nil), http.StatusOK, "institution")
 }
 
 func TestSessionsFollowTheAccount(t *testing.T) {
@@ -637,7 +615,7 @@ func TestRegistration(t *testing.T) {
 	}
 
 	// The administrator signs in at once, as an admin of the new institution
-	res = e.do(t, http.MethodPost, "/api/v1/auth/login", "", map[string]string{"email": "ADA@" + tag + ".test", "password": "correct horse battery"})
+	res = e.do(t, http.MethodPost, "/api/v1/auth/login", "", map[string]any{"institution_id": created.ID, "email": "ADA@" + tag + ".test", "password": "correct horse battery"})
 	expect(t, res, http.StatusOK, "admin login")
 	var login auth.LoginResponse
 	res.decode(t, &login)
@@ -655,17 +633,39 @@ func TestRegistration(t *testing.T) {
 	// Taken codes or domains conflict
 	expect(t, e.do(t, http.MethodPost, "/api/v1/institutions", "", body), http.StatusConflict, "duplicate")
 
-	// A taken administrator email conflicts, and nothing of the institution is left behind
+	// Emails are unique per institution: a second institution registers with
+	// the same administrator email, and each sign-in reaches its own account
 	other := map[string]any{}
 	for k, v := range body {
 		other[k] = v
 	}
-	other["code"], other["domain"] = "X"+strings.ToUpper(tag[3:12]), "x"+tag+".test"
-	expect(t, e.do(t, http.MethodPost, "/api/v1/institutions", "", other), http.StatusConflict, "admin email taken")
-	var leftover int
-	if err := e.owner.QueryRow(ctx, "SELECT COUNT(*) FROM institutions WHERE domain = $1", "x"+tag+".test").Scan(&leftover); err != nil || leftover != 0 {
-		t.Fatalf("partial institution left behind: %d, %v", leftover, err)
+	other["code"], other["domain"], other["adminPassword"] = "X"+strings.ToUpper(tag[3:12]), "x"+tag+".test", "another long passphrase"
+	t.Cleanup(func() {
+		var id int32
+		if err := e.owner.QueryRow(ctx, "SELECT id FROM institutions WHERE domain = $1", "x"+tag+".test").Scan(&id); err == nil {
+			e.dropSchool(t, id)
+		}
+	})
+	res = e.do(t, http.MethodPost, "/api/v1/institutions", "", other)
+	expect(t, res, http.StatusCreated, "second institution, same admin email")
+	var second struct {
+		ID int32 `json:"id"`
 	}
+	res.decode(t, &second)
+	adminEmail := "ada@" + tag + ".test"
+	for _, c := range []struct {
+		institution int32
+		password    string
+	}{{created.ID, "correct horse battery"}, {second.ID, "another long passphrase"}} {
+		res = e.do(t, http.MethodPost, "/api/v1/auth/login", "", map[string]any{"institution_id": c.institution, "email": adminEmail, "password": c.password})
+		expect(t, res, http.StatusOK, fmt.Sprintf("admin login at %d", c.institution))
+		res.decode(t, &login)
+		if login.User.InstitutionID != c.institution {
+			t.Fatalf("signed in to %d, want %d", login.User.InstitutionID, c.institution)
+		}
+	}
+	res = e.do(t, http.MethodPost, "/api/v1/auth/login", "", map[string]any{"institution_id": second.ID, "email": adminEmail, "password": "correct horse battery"})
+	expect(t, res, http.StatusUnauthorized, "first institution's password at the second")
 }
 
 func TestRegistrationCanBeDisabled(t *testing.T) {
@@ -688,14 +688,186 @@ func TestRegistrationCanBeDisabled(t *testing.T) {
 func TestLoginBacksOffAfterRepeatedFailures(t *testing.T) {
 	e := newEnv(t)
 	s := e.newSchool(t)
-	email := "admin@" + s.domain
+	creds := map[string]any{"institution_id": s.id, "email": "admin@" + s.domain, "password": "wrong"}
 	for i := 0; i < 5; i++ {
-		expect(t, e.do(t, http.MethodPost, "/api/v1/auth/login", "", map[string]string{"email": email, "password": "wrong"}), http.StatusUnauthorized, "wrong password")
+		expect(t, e.do(t, http.MethodPost, "/api/v1/auth/login", "", creds), http.StatusUnauthorized, "wrong password")
 	}
-	res := e.do(t, http.MethodPost, "/api/v1/auth/login", "", map[string]string{"email": email, "password": "wrong"})
+	res := e.do(t, http.MethodPost, "/api/v1/auth/login", "", creds)
 	expect(t, res, http.StatusTooManyRequests, "after five failures")
 	if res.header.Get("Retry-After") == "" {
 		t.Error("no Retry-After")
+	}
+}
+
+// setPassword gives a fixture account a password, so it can sign in.
+func (e *env) setPassword(t *testing.T, userID int64, password string) {
+	t.Helper()
+	hash, err := auth.HashPassword(password)
+	if err != nil {
+		t.Fatalf("hash: %v", err)
+	}
+	if _, err := e.owner.Exec(context.Background(), "UPDATE users SET password_hash = $1 WHERE id = $2", hash, userID); err != nil {
+		t.Fatalf("set password: %v", err)
+	}
+}
+
+// addAccount gives the school an account with the email and password.
+func (e *env) addAccount(t *testing.T, s school, slug, email, password string) int64 {
+	t.Helper()
+	var id int64
+	if err := e.owner.QueryRow(context.Background(), `
+		INSERT INTO users (institution_id, role_id, email, full_name, role, status)
+		VALUES ($1, $2, $3, $4, $5, 'active') RETURNING id`,
+		s.id, s.roleIDs[slug], email, "Shared "+slug, slug).Scan(&id); err != nil {
+		t.Fatalf("fixture %s: %v", email, err)
+	}
+	e.setPassword(t, id, password)
+	return id
+}
+
+func login(t *testing.T, e *env, institutionID any, email, password string) response {
+	t.Helper()
+	body := map[string]any{"email": email, "password": password}
+	if institutionID != nil {
+		body["institution_id"] = institutionID
+	}
+	return e.do(t, http.MethodPost, "/api/v1/auth/login", "", body)
+}
+
+func TestLoginIsBoundToTheInstitution(t *testing.T) {
+	e := newEnv(t)
+	a, b := e.newSchool(t), e.newSchool(t)
+	email := "admin@" + a.domain
+	e.setPassword(t, a.accounts["admin"], "school-a-password")
+
+	res := login(t, e, a.id, email, "school-a-password")
+	expect(t, res, http.StatusOK, "own institution")
+	var ok auth.LoginResponse
+	res.decode(t, &ok)
+	if ok.User.InstitutionID != a.id {
+		t.Fatalf("signed in to %d, want %d", ok.User.InstitutionID, a.id)
+	}
+
+	// The right email and password at another institution, at one that does not
+	// exist, a wrong password and an unknown email are all refused alike
+	refusals := map[string]response{
+		"other institution":   login(t, e, b.id, email, "school-a-password"),
+		"unknown institution": login(t, e, int32(2_000_000_000), email, "school-a-password"),
+		"wrong password":      login(t, e, a.id, email, "not-the-password"),
+		"unknown email":       login(t, e, a.id, "nobody@"+a.domain, "school-a-password"),
+	}
+	for name, res := range refusals {
+		expect(t, res, http.StatusUnauthorized, name)
+		if body := strings.TrimSpace(string(res.body)); body != `{"error":"invalid email or password"}` {
+			t.Errorf("%s: body %s", name, body)
+		}
+	}
+
+	// The institution is required
+	expect(t, login(t, e, nil, email, "school-a-password"), http.StatusBadRequest, "no institution")
+	expect(t, login(t, e, 0, email, "school-a-password"), http.StatusBadRequest, "institution zero")
+}
+
+func TestOneEmailAtTwoInstitutions(t *testing.T) {
+	e := newEnv(t)
+	a, b := e.newSchool(t), e.newSchool(t)
+	// A student moves from A to B, keeping their personal email
+	email := fmt.Sprintf("transfer%d@gmail.test", time.Now().UnixNano())
+	idA := e.addAccount(t, a, "student", email, "password-at-a")
+	idB := e.addAccount(t, b, "student", strings.ToUpper(email[:1])+email[1:], "password-at-b")
+	if idA == idB {
+		t.Fatal("one account for two institutions")
+	}
+
+	for _, c := range []struct {
+		school   school
+		password string
+		userID   int64
+	}{{a, "password-at-a", idA}, {b, "password-at-b", idB}} {
+		res := login(t, e, c.school.id, email, c.password)
+		expect(t, res, http.StatusOK, fmt.Sprintf("sign in at %d", c.school.id))
+		var got auth.LoginResponse
+		res.decode(t, &got)
+		claims, err := auth.ParseToken(got.Token, testSecret)
+		if err != nil {
+			t.Fatalf("token: %v", err)
+		}
+		if got.User.InstitutionID != c.school.id || claims.InstitutionID != c.school.id || claims.UserID != c.userID {
+			t.Fatalf("at %d: user %+v, claims %+v", c.school.id, got.User, claims)
+		}
+		// The session is the institution's own account
+		res = e.do(t, http.MethodGet, "/api/v1/auth/me", got.Token, nil)
+		expect(t, res, http.StatusOK, "me")
+		var me auth.UserResponse
+		res.decode(t, &me)
+		if me.InstitutionID != c.school.id || me.ID != strconv.FormatInt(c.userID, 10) {
+			t.Fatalf("me at %d = %+v", c.school.id, me)
+		}
+	}
+
+	// A's password does not open B's account
+	expect(t, login(t, e, b.id, email, "password-at-a"), http.StatusUnauthorized, "A's password at B")
+
+	// Failed attempts at B lock B's account out, never A's. With A's password
+	// above, these make five failures at B.
+	for i := 0; i < 4; i++ {
+		expect(t, login(t, e, b.id, email, "wrong"), http.StatusUnauthorized, "wrong password at B")
+	}
+	expect(t, login(t, e, b.id, email, "password-at-b"), http.StatusTooManyRequests, "B after five failures")
+	expect(t, login(t, e, a.id, email, "password-at-a"), http.StatusOK, "A while B backs off")
+}
+
+func TestEnrolmentReusesAnEmailFromAnotherInstitution(t *testing.T) {
+	e := newEnv(t)
+	a, b := e.newSchool(t), e.newSchool(t)
+	email := fmt.Sprintf("moving%d@gmail.test", time.Now().UnixNano())
+	e.addAccount(t, a, "student", email, "password-at-a")
+
+	// B enrolls the student under the same email: a new account of B's own
+	enroll := map[string]any{"full_name": "Moving Student", "admission_number": "MV-1", "email": email}
+	expect(t, e.do(t, http.MethodPost, "/api/v1/students/enroll", b.token(t, "admin"), enroll), http.StatusCreated, "enrol at B")
+	var accounts int
+	if err := e.owner.QueryRow(context.Background(), "SELECT COUNT(DISTINCT institution_id) FROM users WHERE email = $1", email).Scan(&accounts); err != nil || accounts != 2 {
+		t.Fatalf("accounts across institutions = %d, %v", accounts, err)
+	}
+
+	// Within B the email stays one person's: a staff member cannot take it
+	staff := map[string]any{"full_name": "Taken", "email": strings.ToUpper(email), "role": "teacher", "employee_id": "EMP-MV-1", "designation": "Teacher"}
+	expect(t, e.do(t, http.MethodPost, "/api/v1/staff", b.token(t, "admin"), staff), http.StatusConflict, "email of B's student for B's staff")
+}
+
+func TestInstitutionDirectory(t *testing.T) {
+	e := newEnv(t)
+	s := e.newSchool(t)
+
+	// Searched, never listed whole
+	expect(t, e.do(t, http.MethodGet, "/api/v1/institutions", "", nil), http.StatusBadRequest, "no search")
+	expect(t, e.do(t, http.MethodGet, "/api/v1/institutions?q=%20%20", "", nil), http.StatusBadRequest, "blank search")
+
+	res := e.do(t, http.MethodGet, "/api/v1/institutions?q=%20"+s.domain+"%20", "", nil)
+	expect(t, res, http.StatusOK, "search")
+	var found []struct {
+		ID     int32  `json:"id"`
+		Domain string `json:"domain"`
+	}
+	res.decode(t, &found)
+	if len(found) != 1 || found[0].ID != s.id {
+		t.Fatalf("search for %s = %+v", s.domain, found)
+	}
+
+	res = e.do(t, http.MethodGet, fmt.Sprintf("/api/v1/institutions/%d", s.id), "", nil)
+	expect(t, res, http.StatusOK, "by id")
+	var one struct {
+		ID     int32  `json:"id"`
+		Domain string `json:"domain"`
+	}
+	res.decode(t, &one)
+	if one.ID != s.id || one.Domain != s.domain {
+		t.Fatalf("by id = %+v", one)
+	}
+	expect(t, e.do(t, http.MethodGet, "/api/v1/institutions/2000000000", "", nil), http.StatusNotFound, "unknown id")
+	for _, bad := range []string{"abc", "0", "-3", "99999999999"} {
+		expect(t, e.do(t, http.MethodGet, "/api/v1/institutions/"+bad, "", nil), http.StatusBadRequest, "id "+bad)
 	}
 }
 
@@ -715,6 +887,7 @@ func TestDemoSeedingStaysOffNonDemoInstitutions(t *testing.T) {
 
 	// With demo seeding off, startup seeds the permission catalog alone
 	a := newApp(config.Config{JWTSecret: testSecret}, e.owner, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	t.Cleanup(func() { _ = a.auditWriter.Close(context.Background()) })
 	var before, after int
 	_ = e.owner.QueryRow(ctx, "SELECT COUNT(*) FROM users").Scan(&before)
 	a.seed(ctx)

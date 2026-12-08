@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/rbac"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/tenant"
 )
 
@@ -16,6 +17,8 @@ const (
 	userIDKey        contextKey = "user_id"
 	institutionIDKey contextKey = "institution_id"
 	roleSlugKey      contextKey = "role_slug"
+	roleIDKey        contextKey = "role_id"
+	permissionsKey   contextKey = "permissions"
 )
 
 // ErrSessionRevoked is returned by a SessionValidator when a token no longer
@@ -23,9 +26,13 @@ const (
 var ErrSessionRevoked = errors.New("session is no longer valid")
 
 // SessionValidator confirms that a token's account is still active, in the
-// institution and role it names, and has not had its tokens revoked since.
+// institution and role it names, and has not had its tokens revoked since,
+// and says what that role grants.
 type SessionValidator interface {
 	ValidateSession(ctx context.Context, claims *Claims) error
+	// RolePermissions is what the institution's role grants, failing with
+	// ErrSessionRevoked when the role is missing or inactive.
+	RolePermissions(ctx context.Context, institutionID, roleID int32) (rbac.Set, error)
 }
 
 // Option configures AuthMiddleware.
@@ -33,12 +40,29 @@ type Option func(*middlewareConfig)
 
 type middlewareConfig struct {
 	validator SessionValidator
+	resolve   func(*Claims) rbac.Set
 }
 
 // WithSessionValidator checks every request's token against the account it
-// names, so suspensions, role changes and revocations take effect at once.
+// names, so suspensions, role changes and revocations take effect at once,
+// and authorizes it by what its role grants now. Production always uses it.
 func WithSessionValidator(v SessionValidator) Option {
 	return func(c *middlewareConfig) { c.validator = v }
+}
+
+// WithStaticPermissions grants every request the given permissions instead of
+// its role's, for unit tests of handlers that have no database. Without either
+// option a request is authenticated but granted nothing.
+func WithStaticPermissions(perms ...rbac.Permission) Option {
+	set := rbac.Of(perms...)
+	return WithPermissionsFor(func(*Claims) rbac.Set { return set })
+}
+
+// WithPermissionsFor grants each request what resolve returns for its token
+// instead of its role's, for unit tests of handlers that have no database
+// (resolving, say, a default role's grants from the token's role key).
+func WithPermissionsFor(resolve func(*Claims) rbac.Set) Option {
+	return func(c *middlewareConfig) { c.resolve = resolve }
 }
 
 // AuthMiddleware rejects requests without a valid bearer token and attaches
@@ -64,21 +88,36 @@ func AuthMiddleware(jwtSecret string, opts ...Option) func(http.Handler) http.Ha
 			}
 
 			ctx := tenant.WithInstitution(r.Context(), claims.InstitutionID)
+			var perms rbac.Set
+			if cfg.resolve != nil {
+				perms = cfg.resolve(claims)
+			}
 			if cfg.validator != nil {
-				if err := cfg.validator.ValidateSession(ctx, claims); err != nil {
+				err := cfg.validator.ValidateSession(ctx, claims)
+				if err == nil {
+					perms, err = cfg.validator.RolePermissions(ctx, claims.InstitutionID, claims.RoleID)
+				}
+				if err != nil {
 					if errors.Is(err, ErrSessionRevoked) {
 						writeUnauthorized(w)
 						return
 					}
 					slog.ErrorContext(ctx, "failed to validate session", "error", err, "user_id", claims.UserID)
-					http.Error(w, `{"error":"service temporarily unavailable"}`, http.StatusServiceUnavailable)
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusServiceUnavailable)
+					_, _ = w.Write([]byte(`{"error":"service temporarily unavailable"}`))
 					return
 				}
+			}
+			if perms == nil {
+				perms = rbac.Set{}
 			}
 
 			ctx = context.WithValue(ctx, userIDKey, claims.UserID)
 			ctx = context.WithValue(ctx, institutionIDKey, claims.InstitutionID)
 			ctx = context.WithValue(ctx, roleSlugKey, claims.RoleSlug)
+			ctx = context.WithValue(ctx, roleIDKey, claims.RoleID)
+			ctx = context.WithValue(ctx, permissionsKey, perms)
 			if slot, ok := ctx.Value(identitySlotKey{}).(*Identity); ok {
 				*slot = Identity{UserID: claims.UserID, InstitutionID: claims.InstitutionID, Role: claims.RoleSlug}
 			}
@@ -105,10 +144,30 @@ func InstitutionIDFromContext(ctx context.Context) (int32, bool) {
 	return id, ok
 }
 
-// RoleSlugFromContext returns the authenticated user's role slug.
+// RoleSlugFromContext returns the authenticated user's role slug. It is for
+// display and logging only; authorize with PermissionsFromContext.
 func RoleSlugFromContext(ctx context.Context) (string, bool) {
 	slug, ok := ctx.Value(roleSlugKey).(string)
 	return slug, ok
+}
+
+// RoleIDFromContext returns the authenticated user's role.
+func RoleIDFromContext(ctx context.Context) (int32, bool) {
+	id, ok := ctx.Value(roleIDKey).(int32)
+	return id, ok
+}
+
+// PermissionsFromContext returns what the authenticated user's role grants.
+// It is false (and the set empty) outside AuthMiddleware.
+func PermissionsFromContext(ctx context.Context) (rbac.Set, bool) {
+	perms, ok := ctx.Value(permissionsKey).(rbac.Set)
+	return perms, ok
+}
+
+// WithPermissions returns ctx carrying perms as the request's grants, for
+// tests that call handlers or middleware without AuthMiddleware.
+func WithPermissions(ctx context.Context, perms rbac.Set) context.Context {
+	return context.WithValue(ctx, permissionsKey, perms)
 }
 
 // Identity is who a request was made by, once AuthMiddleware has run.

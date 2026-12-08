@@ -23,7 +23,7 @@ type failureRecord struct {
 	last  time.Time
 }
 
-// LoginThrottle tracks failed sign-ins per email, in memory.
+// LoginThrottle tracks failed sign-ins per account key (see throttleKey), in memory.
 type LoginThrottle struct {
 	mu       sync.Mutex
 	failures map[string]failureRecord
@@ -35,17 +35,17 @@ func NewLoginThrottle() *LoginThrottle {
 	return &LoginThrottle{failures: make(map[string]failureRecord), now: time.Now}
 }
 
-// Wait returns how long sign-ins to email must wait, or zero.
-func (t *LoginThrottle) Wait(email string) time.Duration {
+// Wait returns how long sign-ins to the account must wait, or zero.
+func (t *LoginThrottle) Wait(key string) time.Duration {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	rec, ok := t.failures[email]
+	rec, ok := t.failures[key]
 	if !ok {
 		return 0
 	}
 	now := t.now()
 	if now.Sub(rec.last) > failureWindow {
-		delete(t.failures, email)
+		delete(t.failures, key)
 		return 0
 	}
 	if rec.count < freeFailures {
@@ -61,8 +61,8 @@ func (t *LoginThrottle) Wait(email string) time.Duration {
 	return 0
 }
 
-// Fail records a failed sign-in to email.
-func (t *LoginThrottle) Fail(email string) {
+// Fail records a failed sign-in to the account.
+func (t *LoginThrottle) Fail(key string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	now := t.now()
@@ -76,18 +76,18 @@ func (t *LoginThrottle) Fail(email string) {
 			clear(t.failures)
 		}
 	}
-	rec := t.failures[email]
+	rec := t.failures[key]
 	if now.Sub(rec.last) > failureWindow {
 		rec.count = 0
 	}
 	rec.count++
 	rec.last = now
-	t.failures[email] = rec
+	t.failures[key] = rec
 }
 
-// Succeed clears email's failures.
-func (t *LoginThrottle) Succeed(email string) {
+// Succeed clears the account's failures.
+func (t *LoginThrottle) Succeed(key string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	delete(t.failures, email)
+	delete(t.failures, key)
 }

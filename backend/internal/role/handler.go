@@ -14,7 +14,6 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/httpx"
-	"github.com/RahulKeyath/class-room-management-system/backend/internal/tenant"
 )
 
 const (
@@ -148,23 +147,6 @@ func (h *Handler) ListPermissions(w http.ResponseWriter, r *http.Request) {
 }
 
 /* ── Roles ───────────────────────────────────────────────── */
-
-// ListPublicRoles handles GET /api/v1/institutions/{id}/public-roles, the
-// unauthenticated role picker of the sign-in screen: active roles only, and
-// nothing of what they grant.
-func (h *Handler) ListPublicRoles(w http.ResponseWriter, r *http.Request) {
-	id, ok := httpx.PathID(w, r, "id", 32, "invalid institution id")
-	if !ok {
-		return
-	}
-	institutionID := int32(id)
-	roles, err := h.service.ListPublicRoles(tenant.WithInstitution(r.Context(), institutionID), institutionID)
-	if err != nil {
-		writeServiceError(w, r, err, "failed to list roles")
-		return
-	}
-	httpx.WriteJSON(w, http.StatusOK, roles)
-}
 
 // ListRoles handles GET /api/v1/institutional-roles: every role of the
 // signed-in institution, inactive ones included, with its permissions.
@@ -359,7 +341,7 @@ func writeServiceError(w http.ResponseWriter, r *http.Request, err error, fallba
 	case errors.Is(err, ErrUnknownPermission):
 		httpx.WriteError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, ErrSlugTaken), errors.Is(err, ErrDepartmentTaken), errors.Is(err, ErrSystemRole),
-		errors.Is(err, ErrRoleInUse):
+		errors.Is(err, ErrRoleInUse), errors.Is(err, ErrLastRoleAdmin):
 		httpx.WriteError(w, http.StatusConflict, err.Error())
 	default:
 		httpx.ServerError(w, r, err, fallback)

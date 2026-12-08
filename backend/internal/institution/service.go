@@ -11,15 +11,21 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/audit"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/auth"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/db"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/tenant"
 )
 
+// ErrNotFound is returned when no institution has the requested id.
+var ErrNotFound = errors.New("institution not found")
+
 // ErrDuplicate is returned when the code or domain is already registered.
 var ErrDuplicate = errors.New("institution code or domain already registered")
 
-// ErrAdminEmailTaken is returned when the administrator's email already has an account.
+// ErrAdminEmailTaken is returned when the administrator's email already has an
+// account at the institution. Accounts at other institutions do not count:
+// emails are unique per institution.
 var ErrAdminEmailTaken = errors.New("the administrator email already has an account")
 
 const defaultGradient = "from-blue-500 to-indigo-600"
@@ -77,26 +83,24 @@ func scanInstitution(row rowScanner) (Institution, error) {
 	return i, err
 }
 
-// List retrieves the institution directory ordered by name: all of it, or
-// with a search term at most maxSearchResults matches by name, short name,
-// code, city or domain.
+// List searches the institution directory: at most maxSearchResults matches
+// by name, short name, code, city or domain, ordered by name. An empty search
+// matches nothing; the directory is never listed whole.
 func (s *Service) List(ctx context.Context, search string) ([]Institution, error) {
-	query := `SELECT ` + selectColumns + ` FROM institutions ORDER BY name ASC`
-	var args []any
-	if search != "" {
-		query = `SELECT ` + selectColumns + ` FROM institutions
-			WHERE name ILIKE $1 OR short_name ILIKE $1 OR code ILIKE $1 OR city ILIKE $1 OR domain ILIKE $1
-			ORDER BY name ASC LIMIT $2`
-		pattern := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(search) + "%"
-		args = []any{pattern, maxSearchResults}
+	institutions := make([]Institution, 0)
+	if search == "" {
+		return institutions, nil
 	}
-	rows, err := s.pool.Query(ctx, query, args...)
+	query := `SELECT ` + selectColumns + ` FROM institutions
+		WHERE name ILIKE $1 OR short_name ILIKE $1 OR code ILIKE $1 OR city ILIKE $1 OR domain ILIKE $1
+		ORDER BY name ASC LIMIT $2`
+	pattern := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(search) + "%"
+	rows, err := s.pool.Query(ctx, query, pattern, maxSearchResults)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch institutions: %w", err)
 	}
 	defer rows.Close()
 
-	institutions := make([]Institution, 0)
 	for rows.Next() {
 		i, err := scanInstitution(rows)
 		if err != nil {
@@ -105,6 +109,18 @@ func (s *Service) List(ctx context.Context, search string) ([]Institution, error
 		institutions = append(institutions, i)
 	}
 	return institutions, rows.Err()
+}
+
+// GetByID returns one institution's directory entry.
+func (s *Service) GetByID(ctx context.Context, id int32) (*Institution, error) {
+	i, err := scanInstitution(s.pool.QueryRow(ctx, `SELECT `+selectColumns+` FROM institutions WHERE id = $1`, id))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch institution: %w", err)
+	}
+	return &i, nil
 }
 
 func (s *Service) insert(ctx context.Context, q rowQuerier, i Institution) (*Institution, error) {
@@ -179,18 +195,36 @@ func (s *Service) Register(ctx context.Context, req CreateInstitutionRequest) (*
 	if err != nil {
 		return nil, fmt.Errorf("failed to find admin role for institution %d: %w", created.ID, err)
 	}
-	if _, err := q.CreateInstitutionAdmin(ctx, db.CreateInstitutionAdminParams{
+	adminUserID, err := q.CreateInstitutionAdmin(ctx, db.CreateInstitutionAdminParams{
 		InstitutionID: pgtype.Int4{Int32: created.ID, Valid: true},
 		RoleID:        pgtype.Int4{Int32: adminRoleID, Valid: true},
 		Email:         req.AdminEmail,
 		PasswordHash:  passwordHash,
 		FullName:      req.AdminName,
-	}); err != nil {
+	})
+	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 			return nil, ErrAdminEmailTaken
 		}
 		return nil, fmt.Errorf("failed to create administrator: %w", err)
+	}
+	// The trail starts with the institution: registered, by its first administrator
+	if err := audit.LogTx(ctx, q, audit.Event{
+		InstitutionID:   created.ID,
+		Category:        audit.CategorySystem,
+		Action:          "institution.registered",
+		ActorUserID:     audit.Ptr(adminUserID),
+		ActorRoleID:     audit.Ptr(adminRoleID),
+		ActorRoleSlug:   "admin",
+		ActorIdentifier: req.AdminEmail,
+		ResourceType:    "institution",
+		ResourceID:      audit.ID(created.ID),
+		ResourceLabel:   created.Name,
+		Summary:         fmt.Sprintf("Registered %s, with %s as its first administrator", created.Name, req.AdminEmail),
+		Metadata:        map[string]any{"code": created.Code, "domain": created.Domain, "type": created.Type},
+	}); err != nil {
+		return nil, err
 	}
 
 	if err := tx.Commit(ctx); err != nil {

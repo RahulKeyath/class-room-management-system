@@ -33,6 +33,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import {
   api,
   apiErrorMessage,
+  type GradebookScope,
   type StudentTestFeedResponse,
   type StudentTestItem,
   type TestFeedFilter,
@@ -46,6 +47,7 @@ import {
   formatDate,
   formatMarks,
   formatPct,
+  learnerKeys,
   typeLabel,
 } from "../lib";
 import { useSchool } from "../use-school";
@@ -501,28 +503,25 @@ function TestGrid({ tests }: { tests: StudentTestItem[] }) {
 export function TestResultsFeed({
   termId,
   studentId,
+  scope,
 }: {
   termId: number | undefined;
   studentId: number | undefined;
+  /** "self": the account's own (or its ward's), even when it also grades */
+  scope?: GradebookScope;
 }) {
-  const { user } = useAuth();
+  const { user, can } = useAuth();
   const [courseId, setCourseId] = useState<number | undefined>();
   const [tab, setTab] = useState<FeedTab>("all");
   const [search, setSearch] = useState("");
 
-  const feedKey = (course: number | undefined) => [
-    "gradebook",
-    "test-feed",
-    user.institution_id,
-    termId,
-    studentId,
-    course,
-  ];
+  const feedKey = (course: number | undefined) =>
+    learnerKeys.testFeed(user.institution_id, termId, studentId, course, scope);
   // Every course's tests: the course choices, and the feed until a course is chosen
   const everyCourse = useQuery({
     queryKey: feedKey(undefined),
     queryFn: () =>
-      api.getStudentTestFeed({ term_id: termId, student_id: studentId }),
+      api.getStudentTestFeed({ term_id: termId, student_id: studentId, scope }),
   });
   const oneCourse = useQuery({
     queryKey: feedKey(courseId),
@@ -531,12 +530,17 @@ export function TestResultsFeed({
         term_id: termId,
         student_id: studentId,
         course_id: courseId,
+        scope,
       }),
     enabled: courseId !== undefined,
     placeholderData: keepPreviousData,
   });
   const feed = courseId === undefined ? everyCourse : oneCourse;
-  const faculty = user.role !== "student" && user.role !== "parent";
+  // Graders see results as soon as they are recorded; learners (and anyone
+  // reading their own, in self scope) once released
+  const faculty =
+    scope !== "self" &&
+    can({ any: ["academics.grades", "gradebook.oversight"] });
 
   if (feed.error) {
     return (

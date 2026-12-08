@@ -30,7 +30,6 @@ import {
   X,
   Plus,
 } from "lucide-react";
-import { AVAILABLE_PERMISSIONS } from "../data/mock-roles";
 import {
   ROLE_ICONS,
   PRESET_COLORS,
@@ -75,7 +74,8 @@ export function RoleDialog({
   onSave,
   departments = DEFAULT_DEPARTMENTS,
   onAddDepartment,
-  permissions = AVAILABLE_PERMISSIONS,
+  // The live catalog (GET /api/v1/permissions): every permission the API knows
+  permissions = [],
   isLoadingPermissions = false,
 }: RoleDialogProps) {
   const isEditing = Boolean(roleToEdit);

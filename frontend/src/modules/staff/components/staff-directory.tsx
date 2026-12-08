@@ -95,9 +95,9 @@ function MetricCard({
 }
 
 export function StaffDirectory() {
-  const { user } = useAuth();
-  const canManage = canManageStaff(user.role);
-  const canAssign = canAssignCourses(user.role);
+  const { user, permissions } = useAuth();
+  const canManage = canManageStaff(permissions);
+  const canAssign = canAssignCourses(permissions);
   const departments = useDepartments();
 
   const [search, setSearch] = useState("");
@@ -398,9 +398,7 @@ export function StaffDirectory() {
                             </div>
                           ) : (
                             <span className="text-xs text-muted-foreground italic">
-                              {member.role === "teacher"
-                                ? "No classes this term"
-                                : "Non-teaching"}
+                              No classes this term
                             </span>
                           )}
                         </TableCell>

@@ -210,9 +210,11 @@ SET academic_term_id = $3,
 WHERE id = $1 AND institution_id = $2
 RETURNING *;
 
--- name: DeleteTimetableSlot :execrows
+-- Returns what was removed, for the audit trail
+-- name: DeleteTimetableSlot :one
 DELETE FROM timetable_slots
-WHERE id = $1 AND institution_id = $2;
+WHERE id = $1 AND institution_id = $2
+RETURNING *;
 
 -- Slots that would double-book the section, teacher or room; the slot being
 -- edited is excluded so it never conflicts with itself
@@ -245,11 +247,26 @@ JOIN grades g ON c.grade_id = g.id
 JOIN academic_terms t ON c.academic_term_id = t.id
 WHERE c.institution_id = $1 AND c.id = $2;
 
--- Unlike GetInstitutionTeacher, former teachers are kept so their past schedules stay viewable
+-- Unlike GetInstitutionTeacher, former teachers (any account with slots) are
+-- kept so their past schedules stay viewable
 -- name: GetTimetableTeacher :one
-SELECT id, full_name, email, title
-FROM users
-WHERE institution_id = $1 AND id = $2 AND role = 'teacher';
+SELECT u.id, u.full_name, u.email, u.title
+FROM users u
+WHERE u.institution_id = $1 AND u.id = $2
+  AND (EXISTS (
+          SELECT 1 FROM roles r JOIN role_permissions rp ON rp.role_id = r.id
+          WHERE r.id = u.role_id AND r.status = 'active'
+            AND rp.permission_id IN ('attendance.mark', 'academics.grades', 'syllabus.deliver'))
+       OR EXISTS (SELECT 1 FROM timetable_slots ts WHERE ts.teacher_id = u.id AND ts.institution_id = $1));
+
+-- Whether the account teaches anything: timetable slots, subject assignments
+-- or a homeroom
+-- name: UserHasTeachingAssignments :one
+SELECT (
+    EXISTS (SELECT 1 FROM timetable_slots ts WHERE ts.teacher_id = sqlc.arg(user_id)::BIGINT AND ts.institution_id = sqlc.arg(institution_id)::INT)
+    OR EXISTS (SELECT 1 FROM course_assignments ca WHERE ca.teacher_id = sqlc.arg(user_id)::BIGINT AND ca.institution_id = sqlc.arg(institution_id)::INT AND ca.status = 'active')
+    OR EXISTS (SELECT 1 FROM classes c WHERE c.teacher_id = sqlc.arg(user_id)::BIGINT AND c.institution_id = sqlc.arg(institution_id)::INT)
+)::BOOLEAN AS teaches;
 
 -- name: GetStudentSectionByUser :one
 SELECT id, section_id

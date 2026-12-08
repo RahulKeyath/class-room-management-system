@@ -3,13 +3,15 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 
-/** The signed-in user's institution, from the public list the sign-in page loads (cached). */
+/** The signed-in user's institution, fetched alone (and cached) by its id. */
 export function useSchool() {
   const { user } = useAuth();
-  const institutions = useQuery({
-    queryKey: ["institutions"],
-    queryFn: api.getInstitutions,
+  const institutionId = user.institution_id;
+  const { data } = useQuery({
+    queryKey: ["institution", institutionId],
+    queryFn: () => api.getInstitution(institutionId!),
+    enabled: Boolean(institutionId),
     staleTime: Infinity,
   });
-  return institutions.data?.find((i) => i.id === user.institution_id);
+  return data;
 }

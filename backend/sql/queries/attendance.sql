@@ -103,7 +103,8 @@ DO UPDATE SET
     marked_by_user_id = EXCLUDED.marked_by_user_id,
     updated_at = NOW();
 
--- School-wide totals for a date; a student is counted once, by their current section's record
+-- School-wide totals for a date; a student is counted once, by their current
+-- section's record. With teacher_id set, only the sections they teach count.
 -- name: GetDailyAttendanceMetrics :one
 SELECT
     COUNT(DISTINCT s.id)::BIGINT AS total_enrolled,
@@ -122,7 +123,13 @@ LEFT JOIN attendance_records ar ON ar.student_id = s.id
     )
 WHERE s.institution_id = sqlc.arg(institution_id)
   AND s.section_id IS NOT NULL
-  AND s.enrollment_status = 'active';
+  AND s.enrollment_status = 'active'
+  AND (
+      sqlc.narg(teacher_id)::BIGINT IS NULL
+      OR EXISTS (SELECT 1 FROM classes c WHERE c.id = s.section_id AND c.teacher_id = sqlc.narg(teacher_id)::BIGINT)
+      OR EXISTS (SELECT 1 FROM timetable_slots ts WHERE ts.section_id = s.section_id AND ts.teacher_id = sqlc.narg(teacher_id)::BIGINT)
+      OR EXISTS (SELECT 1 FROM course_assignments ca WHERE ca.section_id = s.section_id AND ca.teacher_id = sqlc.narg(teacher_id)::BIGINT AND ca.status = 'active')
+  );
 
 -- Every active section of a term with its attendance for the date. A teacher
 -- (teacher_id set) only sees the sections they teach.

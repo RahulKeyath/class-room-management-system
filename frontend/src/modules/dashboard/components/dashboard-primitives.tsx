@@ -15,6 +15,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import type { SectionAttendanceStats } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { sectionLabel } from "@/modules/attendance/lib";
+import type { StudentSearch } from "@/modules/gradebook/student-param";
 import type { FeaturePath } from "../feature-catalog";
 import type { Tone } from "../lib";
 import type { CardQuery } from "../use-dashboard-data";
@@ -143,6 +144,7 @@ export function BentoCard({
   title,
   description,
   to,
+  search,
   linkLabel = "Open",
   action,
   className,
@@ -154,6 +156,8 @@ export function BentoCard({
   title: string;
   description?: ReactNode;
   to?: FeaturePath;
+  /** The view to open there: `{ scope: "self" }`, the account's own. */
+  search?: StudentSearch;
   linkLabel?: string;
   action?: ReactNode;
   className?: string;
@@ -192,6 +196,7 @@ export function BentoCard({
           {to && (
             <Link
               to={to}
+              search={search}
               className="group/link inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               {linkLabel}
@@ -220,6 +225,7 @@ export function BentoCard({
  */
 export function KpiCard({
   to,
+  search,
   icon: Icon,
   tone = "info",
   label,
@@ -234,6 +240,8 @@ export function KpiCard({
   dimmed,
 }: {
   to: FeaturePath;
+  /** The view to open there: `{ scope: "self" }`, the account's own. */
+  search?: StudentSearch;
   icon: LucideIcon;
   tone?: Tone | "info" | "violet";
   label: string;
@@ -252,6 +260,7 @@ export function KpiCard({
   return (
     <Link
       to={to}
+      search={search}
       className={cn(
         SURFACE,
         "group relative flex min-w-0 flex-col p-4 transition-all duration-300 hover:-translate-y-0.5 hover:shadow-[var(--shadow-elegant)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring sm:p-5",

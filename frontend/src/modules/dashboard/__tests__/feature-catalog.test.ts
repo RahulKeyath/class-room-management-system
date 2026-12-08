@@ -1,107 +1,380 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import {
-  ROUTE_ACCESS,
+  NO_PERMISSIONS,
+  PERMISSIONS as P,
+  PERMISSION_IDS,
+  gatePermissions,
+  type PermissionSet,
+} from "@/lib/permissions";
+import {
+  DEFAULT_ROLES,
+  customRole,
+  grantsOf,
+  type DefaultRole,
+} from "@/lib/__tests__/role-grants";
+import {
+  FEATURE_DEFINITIONS,
+  FEATURE_PATHS,
+  FEATURE_REGISTRY,
+  canOpen,
   featuresFor,
+  navFor,
   searchFeatures,
   type Feature,
   type FeaturePath,
 } from "../feature-catalog";
-import { STANDARD_ROLES, type StandardRole } from "../lib";
 
-const everything = (role: string): Feature[] => {
-  const f = featuresFor(role);
+const everything = (perms: PermissionSet): Feature[] => {
+  const f = featuresFor(perms);
   return [...f.modules, ...f.workflows];
 };
 
-describe("ROUTE_ACCESS", () => {
-  it("is the portal's access policy, page by page", () => {
-    // A change here changes who reaches a page; it must be deliberate
-    expect(ROUTE_ACCESS).toEqual({
-      "/students": ["admin", "staff", "teacher"],
+const routesDir = fileURLToPath(new URL("../../../routes", import.meta.url));
+// Pages every visitor reaches: the sign-in page, the dashboard (any signed-in
+// account; it shows what the account's grants open) and the root layout
+const OPEN_ROUTES = new Set(["__root.tsx", "index.tsx", "login.tsx"]);
+
+describe("FEATURE_REGISTRY", () => {
+  it("has an entry, with a gate, for every page under src/routes", () => {
+    const pages = readdirSync(routesDir).filter(
+      (f) => f.endsWith(".tsx") && !OPEN_ROUTES.has(f),
+    );
+    expect(pages.length).toBeGreaterThan(0);
+    for (const file of pages) {
+      const path = `/${file.replace(/\.tsx$/, "")}`;
+      expect(FEATURE_PATHS, `${file} has no FEATURE_REGISTRY entry`).toContain(
+        path,
+      );
+      // ...and the page guards itself by that entry
+      const source = readFileSync(`${routesDir}/${file}`, "utf8");
+      expect(
+        source,
+        `${file} must render <PermissionGuard path="${path}">`,
+      ).toContain(`<PermissionGuard path="${path}">`);
+    }
+    // Nor does the registry list a page that is gone
+    for (const path of FEATURE_PATHS)
+      expect(readdirSync(routesDir)).toContain(`${path.slice(1)}.tsx`);
+  });
+
+  it.each(FEATURE_PATHS)(
+    "gives %s a non-empty gate of known permissions",
+    (path) => {
+      const perms = gatePermissions(FEATURE_REGISTRY[path].access);
+      expect(perms.length).toBeGreaterThan(0);
+      for (const p of perms) expect(PERMISSION_IDS).toContain(p);
+    },
+  );
+
+  it("gates every page by permission, as the API does", () => {
+    expect(
+      Object.fromEntries(
+        FEATURE_PATHS.map((path) => [
+          path,
+          DEFAULT_ROLES.filter((r) => canOpen(grantsOf(r), path)),
+        ]),
+      ),
+    ).toEqual({
+      "/students": ["admin", "teacher", "staff", "exam_coordinator"],
       "/staff": ["admin", "staff"],
-      "/attendance": ["admin", "staff", "teacher", "student", "parent"],
+      "/academics": ["admin", "teacher", "staff", "exam_coordinator"],
       "/roles": ["admin"],
-      "/academics": ["admin", "staff"],
-      "/timetable": ["admin", "staff", "teacher", "student", "parent"],
-      "/results": ["admin", "staff", "teacher", "student", "parent"],
-      "/performance": ["admin", "staff", "teacher", "student", "parent"],
-      "/syllabus": ["admin", "staff", "teacher", "student", "parent"],
+      "/audit-logs": ["admin"],
+      "/attendance": DEFAULT_ROLES,
+      "/timetable": DEFAULT_ROLES,
+      "/schedules": DEFAULT_ROLES,
+      "/announcements": DEFAULT_ROLES,
+      "/results": DEFAULT_ROLES,
+      "/performance": DEFAULT_ROLES,
+      "/syllabus": ["admin", "teacher", "student", "staff", "parent"],
     });
   });
 });
 
-describe("featuresFor", () => {
-  it.each(STANDARD_ROLES)(
-    "offers %s only pages its route admits",
-    (role: StandardRole) => {
-      const features = everything(role);
-      expect(features.length).toBeGreaterThan(0);
-      for (const f of features) expect(ROUTE_ACCESS[f.to]).toContain(role);
-      // Every page the role may reach has a tile
-      const tiles = new Set(featuresFor(role).modules.map((f) => f.to));
-      for (const [path, roles] of Object.entries(ROUTE_ACCESS))
-        expect(tiles.has(path as FeaturePath)).toBe(roles.includes(role));
-    },
-  );
+describe("the audit trail", () => {
+  it("opens to system.audit, alone or with other grants, and to nothing else", () => {
+    const auditor = customRole(P.SystemAudit);
+    expect(canOpen(auditor, "/audit-logs")).toBe(true);
+    expect(featuresFor(auditor).modules.map((f) => f.to)).toEqual([
+      "/audit-logs",
+    ]);
+    expect(navFor(auditor)).toEqual([
+      {
+        label: "Management",
+        items: [FEATURE_REGISTRY["/audit-logs"]],
+      },
+    ]);
 
-  it.each([
-    ["/roles", ["admin"]],
-    ["/staff", ["admin", "staff"]],
-    ["/academics", ["admin", "staff"]],
-    ["/students", ["admin", "staff", "teacher"]],
-    ["/syllabus", ["admin", "staff", "teacher", "student", "parent"]],
-  ] as const)("never offers %s beyond %j", (path, allowed) => {
-    for (const role of STANDARD_ROLES) {
-      const offered = everything(role).some((f) => f.to === path);
-      expect(offered, `${role} offered ${path}`).toBe(
-        (allowed as readonly string[]).includes(role),
-      );
+    const registrar = customRole(P.SystemAudit, P.StudentsView, P.StaffView);
+    expect(canOpen(registrar, "/audit-logs")).toBe(true);
+    expect(featuresFor(registrar).modules.map((f) => f.to)).toContain(
+      "/audit-logs",
+    );
+
+    // Managing roles or accounts is not reading their history
+    for (const perms of [
+      customRole(P.SystemRoles),
+      customRole(P.SystemUsers, P.StaffEdit),
+      customRole(P.AttendanceEdit, P.GradebookOversight),
+    ]) {
+      expect(canOpen(perms, "/audit-logs")).toBe(false);
+      expect(everything(perms).some((f) => f.to === "/audit-logs")).toBe(false);
     }
   });
 
-  it.each(["librarian", "", "Admin", "ADMIN", "teacher ", "superuser"])(
-    "gives the custom role %j nothing",
-    (role) => {
-      expect(featuresFor(role)).toEqual({ modules: [], workflows: [] });
+  it("is found by search", () => {
+    const titles = searchFeatures(everything(grantsOf("admin")), "audit").map(
+      (f) => f.title,
+    );
+    expect(titles[0]).toBe("Audit & Activity Logs");
+  });
+});
+
+describe("announcements", () => {
+  const tile = (perms: PermissionSet) =>
+    featuresFor(perms).modules.find((f) => f.to === "/announcements");
+  const broadcast = (perms: PermissionSet) =>
+    featuresFor(perms).workflows.some(
+      (f) => f.id === "workflow-broadcast-announcement",
+    );
+
+  it.each([
+    ["admin", "Announcements & Broadcasts", true],
+    ["staff", "Announcements & Broadcasts", true],
+    ["exam_coordinator", "Announcements & Broadcasts", true],
+    ["teacher", "Class Announcements", true],
+    ["student", "Announcements", false],
+    ["parent", "Announcements", false],
+  ] as const)("gives %s the tile %j, broadcasting %s", (role, title, sends) => {
+    expect(tile(grantsOf(role))?.title).toBe(title);
+    expect(broadcast(grantsOf(role))).toBe(sends);
+  });
+
+  it("opens to any one of its grants, and to nothing else", () => {
+    for (const p of [
+      P.AnnouncementsRead,
+      P.AnnouncementsSend,
+      P.AnnouncementsManage,
+    ])
+      expect(canOpen(customRole(p), "/announcements")).toBe(true);
+    // Reading is not sending
+    expect(broadcast(customRole(P.AnnouncementsRead))).toBe(false);
+    expect(broadcast(customRole(P.AnnouncementsSend))).toBe(true);
+    for (const perms of [
+      customRole(P.SystemRoles, P.SystemAudit),
+      customRole(P.StudentsEdit, P.StaffEdit),
+    ])
+      expect(canOpen(perms, "/announcements")).toBe(false);
+  });
+
+  it("is found by search", () => {
+    const titles = searchFeatures(
+      everything(grantsOf("teacher")),
+      "announcement",
+    ).map((f) => f.title);
+    expect(titles[0]).toBe("Class Announcements");
+    expect(titles).toContain("Broadcast an Announcement");
+  });
+});
+
+describe("schedules", () => {
+  const tile = (perms: PermissionSet) =>
+    featuresFor(perms).modules.find((f) => f.to === "/schedules");
+  const workflows = (perms: PermissionSet) =>
+    featuresFor(perms)
+      .workflows.filter((f) => f.to === "/schedules")
+      .map((f) => f.id);
+
+  it.each([
+    [
+      "admin",
+      "Exams, Events & Venues",
+      ["workflow-book-exam", "workflow-manage-venues"],
+    ],
+    [
+      "staff",
+      "Exams, Events & Venues",
+      ["workflow-book-exam", "workflow-manage-venues"],
+    ],
+    [
+      "exam_coordinator",
+      "Exams, Events & Venues",
+      ["workflow-book-exam", "workflow-manage-venues"],
+    ],
+    ["teacher", "Tests & Exams", ["workflow-book-exam"]],
+    ["student", "My Exams & Events", []],
+    ["parent", "My Exams & Events", []],
+  ] as const)("gives %s the tile %j and the tasks %j", (role, title, tasks) => {
+    expect(tile(grantsOf(role))?.title).toBe(title);
+    expect(workflows(grantsOf(role))).toEqual(tasks);
+  });
+
+  it("opens to any one of its grants, and to nothing else", () => {
+    for (const p of [
+      P.SchedulingSelf,
+      P.SchedulingView,
+      P.SchedulingBook,
+      P.SchedulingManage,
+    ])
+      expect(canOpen(customRole(p), "/schedules")).toBe(true);
+    // Viewing is not booking, and booking is not managing venues
+    expect(workflows(customRole(P.SchedulingView))).toEqual([]);
+    expect(workflows(customRole(P.SchedulingBook))).toEqual([
+      "workflow-book-exam",
+    ]);
+    for (const perms of [
+      customRole(P.AcademicsTimetableManage, P.AnnouncementsManage),
+      customRole(P.SystemRoles),
+    ])
+      expect(canOpen(perms, "/schedules")).toBe(false);
+  });
+
+  it("is in the classroom group, and found by search", () => {
+    expect(FEATURE_REGISTRY["/schedules"].nav).toMatchObject({
+      label: "Schedules",
+      group: "Classroom",
+    });
+    const titles = searchFeatures(everything(grantsOf("teacher")), "exam").map(
+      (f) => f.title,
+    );
+    expect(titles).toContain("Tests & Exams");
+    expect(titles).toContain("Book an Exam or Event");
+    expect(
+      searchFeatures(everything(grantsOf("admin")), "venues").map(
+        (f) => f.title,
+      ),
+    ).toContain("Classrooms & Campus Venues");
+  });
+});
+
+describe("feature definitions", () => {
+  it.each(FEATURE_DEFINITIONS.map((d) => [d.id, d] as const))(
+    "%s has a gate of known permissions and a page",
+    (_, def) => {
+      const perms = gatePermissions(def.access);
+      expect(perms.length).toBeGreaterThan(0);
+      for (const p of perms) expect(PERMISSION_IDS).toContain(p);
+      expect(FEATURE_PATHS).toContain(def.to);
     },
   );
+});
+
+describe("featuresFor", () => {
+  it.each(DEFAULT_ROLES)(
+    "offers %s exactly the pages it may open",
+    (role: DefaultRole) => {
+      const perms = grantsOf(role);
+      const features = everything(perms);
+      expect(features.length).toBeGreaterThan(0);
+      for (const f of features) expect(canOpen(perms, f.to)).toBe(true);
+      // Every page the role may reach has a tile
+      const tiles = new Set(featuresFor(perms).modules.map((f) => f.to));
+      for (const path of FEATURE_PATHS)
+        expect(tiles.has(path as FeaturePath)).toBe(canOpen(perms, path));
+    },
+  );
+
+  it("gives an account whose role grants nothing nothing", () => {
+    expect(featuresFor(NO_PERMISSIONS)).toEqual({ modules: [], workflows: [] });
+    expect(navFor(NO_PERMISSIONS)).toEqual([]);
+  });
+
+  it("gives a custom role the pages its grants open, and no others", () => {
+    const dean = customRole(
+      P.AcademicsGrades,
+      P.GradebookOversight,
+      P.StudentsView,
+    );
+    const tiles = featuresFor(dean).modules.map((f) => f.to);
+    expect(tiles).toEqual(["/results", "/performance", "/students"]);
+    // The same pages in the sidebar
+    const nav = navFor(dean).flatMap((g) => g.items.map((i) => i.path));
+    expect(nav.sort()).toEqual(["/performance", "/results", "/students"]);
+    for (const closed of ["/roles", "/staff"] as const) {
+      expect(canOpen(dean, closed)).toBe(false);
+      expect(everything(dean).some((f) => f.to === closed)).toBe(false);
+    }
+    // Described by what it can do: school-wide results
+    const results = featuresFor(dean).modules.find((f) => f.to === "/results");
+    expect(results?.title).toBe("Results & Gradebook");
+  });
+
+  it("follows grants, not role keys: a grant added or removed moves the tile", () => {
+    const clerk = customRole(P.AttendanceView, P.AttendanceMark);
+    expect(featuresFor(clerk).modules.map((f) => f.to)).toEqual([
+      "/attendance",
+    ]);
+    const tile = featuresFor(clerk).modules[0];
+    expect(tile.description).toBe(
+      "Mark attendance for the class in front of you",
+    );
+    // With oversight, the same page is described as the school's
+    const overseer = customRole(P.AttendanceView, P.AttendanceEdit);
+    expect(featuresFor(overseer).modules[0].description).toMatch(/Oversight/);
+    expect(featuresFor(overseer).modules[0].badge).toBe("at-risk");
+  });
 
   it.each([
     ["admin", "Curriculum & Syllabus"],
     ["staff", "Curriculum & Syllabus"],
     ["teacher", "Syllabus"],
     ["student", "My Syllabus"],
-    ["parent", "Ward Syllabus"],
+    ["parent", "My Syllabus"],
   ] as const)("gives %s the syllabus tile %j", (role, title) => {
-    const tile = featuresFor(role).modules.find((f) => f.to === "/syllabus");
+    const perms = grantsOf(role);
+    const tile = featuresFor(perms).modules.find((f) => f.to === "/syllabus");
     expect(tile?.title).toBe(title);
     // Its search task comes along
-    expect(featuresFor(role).workflows.some((f) => f.to === "/syllabus")).toBe(
+    expect(featuresFor(perms).workflows.some((f) => f.to === "/syllabus")).toBe(
       true,
     );
   });
 
-  it.each(["librarian", "registrar", "Parent"])(
-    "never offers /syllabus to the custom role %j",
-    (role) => {
-      const f = featuresFor(role);
-      expect(
-        [...f.modules, ...f.workflows].some((x) => x.to === "/syllabus"),
-      ).toBe(false);
-    },
-  );
+  it("names pages by capability: a teacher's students are their own", () => {
+    const tile = (perms: PermissionSet) =>
+      featuresFor(perms).modules.find((f) => f.to === "/students")?.title;
+    expect(tile(grantsOf("teacher"))).toBe("My Students");
+    expect(tile(grantsOf("admin"))).toBe("Students");
+    // Grading while overseeing the school is not teaching one's own students
+    expect(tile(grantsOf("exam_coordinator"))).toBe("Students");
+  });
 
-  it("names pages for the role: a teacher's students are their own", () => {
-    const tile = (role: string) =>
-      featuresFor(role).modules.find((f) => f.to === "/students")?.title;
-    expect(tile("teacher")).toBe("My Students");
-    expect(tile("admin")).toBe("Students");
+  it("badges a learner's results and nobody else's", () => {
+    const badge = (perms: PermissionSet) =>
+      featuresFor(perms).modules.find((f) => f.to === "/results")?.badge;
+    expect(badge(grantsOf("student"))).toBe("new-results");
+    expect(badge(grantsOf("parent"))).toBe("new-results");
+    expect(badge(grantsOf("teacher"))).toBeUndefined();
+    expect(badge(grantsOf("admin"))).toBeUndefined();
+  });
+});
+
+describe("navFor", () => {
+  it("groups an administrator's pages and leaves learners the classroom and academics", () => {
+    expect(navFor(grantsOf("admin")).map((g) => g.label)).toEqual([
+      "Management",
+      "Classroom",
+      "Academics",
+    ]);
+    const student = navFor(grantsOf("student"));
+    expect(student.map((g) => g.label)).toEqual(["Classroom", "Academics"]);
+    expect(student.flatMap((g) => g.items.map((i) => i.nav.label))).toEqual([
+      "Attendance",
+      "Timetable",
+      "Schedules",
+      "Announcements",
+      "Results",
+      "Performance",
+      "Syllabus",
+    ]);
   });
 });
 
 describe("searchFeatures", () => {
-  const admin = everything("admin");
+  const admin = everything(grantsOf("admin"));
   const titles = (q: string, features = admin) =>
     searchFeatures(features, q).map((f) => f.title);
 
@@ -137,10 +410,12 @@ describe("searchFeatures", () => {
     expect(titles("roles and permissions")[0]).toBe("Roles & Permissions");
   });
 
-  it("only searches what the role was offered", () => {
-    expect(titles("roles", everything("teacher"))).not.toContain(
+  it("only searches what the account was offered", () => {
+    expect(titles("roles", everything(grantsOf("teacher")))).not.toContain(
       "Roles & Permissions",
     );
-    expect(searchFeatures(everything("librarian"), "attendance")).toEqual([]);
+    expect(searchFeatures(everything(NO_PERMISSIONS), "attendance")).toEqual(
+      [],
+    );
   });
 });

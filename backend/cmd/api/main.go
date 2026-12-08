@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/audit"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/config"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/institution"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/tenant"
@@ -45,6 +46,18 @@ func main() {
 	}
 	cancelMigrate()
 	logger.Info("database migrations verified and applied")
+
+	// ── Provision the audit trail's monthly partitions (as the owner) ──
+	// A failure is only logged: until a month's partition exists its events
+	// land in the default partition, which loses none.
+	partitionCtx, cancelPartitions := context.WithTimeout(context.Background(), time.Minute)
+	if err := audit.EnsurePartitions(partitionCtx, cfg.MigrationDatabaseURL, cfg.AuditRetentionMonths, logger); err != nil {
+		logger.Warn("audit partition maintenance failed", "error", err)
+	}
+	cancelPartitions()
+	maintenanceCtx, stopMaintenance := context.WithCancel(context.Background())
+	defer stopMaintenance()
+	go audit.RunMaintenance(maintenanceCtx, cfg.MigrationDatabaseURL, cfg.AuditRetentionMonths, audit.MaintenanceInterval, logger)
 
 	// ── Connect to PostgreSQL ───────────────────────────────────────
 	connectCtx, cancelConnect := context.WithTimeout(context.Background(), 10*time.Second)
@@ -94,6 +107,12 @@ func main() {
 	if err := srv.Shutdown(shutdownCtx); err != nil {
 		fatal("server forced to shut down", err)
 	}
+	stopMaintenance()
+	// Every request has finished; what they queued for the audit trail is
+	// written before the pool closes (deferred above)
+	if err := a.auditWriter.Close(shutdownCtx); err != nil {
+		logger.Warn("audit events left unwritten at shutdown", "error", err)
+	}
 	logger.Info("server exited gracefully")
 }
 
@@ -135,6 +154,9 @@ func (a *app) seed(ctx context.Context) {
 	counted("demo attendance", func() (int64, error) { return a.attendanceService.SeedDemoAttendance(ctx) })
 	counted("demo gradebook", func() (int64, error) { return a.gradebookService.SeedDemoGradebook(ctx) })
 	counted("demo syllabus", func() (int64, error) { return a.syllabusService.SeedDemoSyllabus(ctx) })
+	counted("demo venues and schedules", func() (int64, error) {
+		return a.schedulingService.SeedDemoSchedules(ctx, institution.DemoDomains())
+	})
 }
 
 // newPool opens the pool requests are served from. Every connection taken

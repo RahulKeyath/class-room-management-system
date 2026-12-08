@@ -10,7 +10,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"github.com/RahulKeyath/class-room-management-system/backend/internal/auth"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/httpx"
 )
 
@@ -22,9 +21,6 @@ const (
 	maxPeriodNumber = 50
 	maxSortOrder    = 1000
 )
-
-// RequireRole restricts a route to the given role slugs.
-var RequireRole = httpx.RequireRole
 
 // Handler exposes HTTP endpoints for the timetable domain.
 type Handler struct {
@@ -158,16 +154,10 @@ func (h *Handler) DayTimetable(w http.ResponseWriter, r *http.Request) {
 
 // MyDayTimetable handles GET /api/v1/timetable/my/day?date=&student_id=
 func (h *Handler) MyDayTimetable(w http.ResponseWriter, r *http.Request) {
-	institutionID, ok := httpx.InstitutionIDFrom(w, r)
+	actor, ok := httpx.ActorFrom(w, r)
 	if !ok {
 		return
 	}
-	userID, ok := auth.UserIDFromContext(r.Context())
-	if !ok {
-		httpx.WriteError(w, http.StatusUnauthorized, "unauthorized")
-		return
-	}
-	role, _ := auth.RoleSlugFromContext(r.Context())
 	now := nowFunc()
 	date, ok := httpx.QueryDate(w, r, now)
 	if !ok {
@@ -177,7 +167,7 @@ func (h *Handler) MyDayTimetable(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	day, err := h.service.MyDayTimetable(r.Context(), institutionID, userID, role, date, studentID, now)
+	day, err := h.service.MyDayTimetable(r.Context(), actor, date, studentID, now)
 	if err != nil {
 		writeServiceError(w, r, err, "failed to load your day")
 		return
@@ -231,16 +221,10 @@ func (h *Handler) TeacherTimetable(w http.ResponseWriter, r *http.Request) {
 
 // MyTimetable handles GET /api/v1/timetable/my?term_id=&student_id=
 func (h *Handler) MyTimetable(w http.ResponseWriter, r *http.Request) {
-	institutionID, ok := httpx.InstitutionIDFrom(w, r)
+	actor, ok := httpx.ActorFrom(w, r)
 	if !ok {
 		return
 	}
-	userID, ok := auth.UserIDFromContext(r.Context())
-	if !ok {
-		httpx.WriteError(w, http.StatusUnauthorized, "unauthorized")
-		return
-	}
-	role, _ := auth.RoleSlugFromContext(r.Context())
 	termID, ok := httpx.QueryID32(w, r, "term_id")
 	if !ok {
 		return
@@ -249,7 +233,7 @@ func (h *Handler) MyTimetable(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	grid, err := h.service.MyTimetable(r.Context(), institutionID, userID, role, termID, studentID)
+	grid, err := h.service.MyTimetable(r.Context(), actor, termID, studentID)
 	if err != nil {
 		writeServiceError(w, r, err, "failed to load your timetable")
 		return

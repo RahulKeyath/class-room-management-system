@@ -313,9 +313,11 @@ function GradeCard({
 }
 
 export function AcademicsManager() {
-  const { user } = useAuth();
+  const { user, can } = useAuth();
   const queryClient = useQueryClient();
-  const isAdmin = user.role === "admin";
+  // Changing terms, grades and sections needs academics.manage; anyone else
+  // who may open the page reads it
+  const isAdmin = can("academics.manage");
 
   const [termId, setTermId] = useState<number | undefined>();
   const [dialog, setDialog] = useState<"term" | "grade" | "section" | null>(
@@ -444,12 +446,7 @@ export function AcademicsManager() {
               <Plus className="h-4 w-4" />
               New Term
             </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              asChild
-              className="gap-1.5"
-            >
+            <Button size="sm" variant="outline" asChild className="gap-1.5">
               <Link to="/timetable">
                 <CalendarDays className="h-4 w-4" />
                 Timetable

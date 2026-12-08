@@ -39,47 +39,12 @@ export function getInstitutionInitials(inst: Institution): string {
     .join("");
 }
 
-export function filterInstitutions(
-  institutions: Institution[],
-  query: string,
-): Institution[] {
-  const q = query.trim().toLowerCase();
-  if (!q) return institutions;
-  return institutions.filter((i) =>
-    [i.name, i.code, i.city, i.campus, i.domain, i.type].some((f) =>
-      f.toLowerCase().includes(q),
-    ),
-  );
-}
-
-/** Exact lookup by institutional code, domain (with or without subdomain / email), or id. */
-export function findInstitutionByCodeOrDomain(
-  institutions: Institution[],
-  input: string,
-): Institution | undefined {
-  const q = input
-    .trim()
-    .toLowerCase()
-    .replace(/^https?:\/\//, "")
-    .replace(/^.*@/, "")
-    .replace(/\/.*$/, "");
-  if (!q) return undefined;
-  const numQ = Number(q);
-  return institutions.find(
-    (i) =>
-      i.code.toLowerCase() === q ||
-      (!Number.isNaN(numQ) && i.id === numQ) ||
-      i.domain === q ||
-      q.endsWith(`.${i.domain}`),
-  );
-}
-
 export function loadLastInstitutionId(): number | undefined {
   try {
     const raw = localStorage.getItem(LAST_INSTITUTION_KEY);
     if (!raw) return undefined;
     const num = Number(raw);
-    return Number.isFinite(num) ? num : undefined;
+    return Number.isInteger(num) && num > 0 ? num : undefined;
   } catch {
     return undefined;
   }
@@ -88,6 +53,15 @@ export function loadLastInstitutionId(): number | undefined {
 export function saveLastInstitution(inst: Institution) {
   try {
     localStorage.setItem(LAST_INSTITUTION_KEY, String(inst.id));
+  } catch {
+    // Ignore
+  }
+}
+
+/** Forgets the remembered institution, e.g. once the directory no longer has it. */
+export function clearLastInstitution() {
+  try {
+    localStorage.removeItem(LAST_INSTITUTION_KEY);
   } catch {
     // Ignore
   }

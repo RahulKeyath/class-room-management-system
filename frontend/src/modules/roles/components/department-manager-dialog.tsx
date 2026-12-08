@@ -91,7 +91,7 @@ export function DepartmentManagerDialog({
   const filteredDepartments = useMemo(() => {
     if (!searchFilter.trim()) return departments;
     return departments.filter((d) =>
-      d.toLowerCase().includes(searchFilter.toLowerCase())
+      d.toLowerCase().includes(searchFilter.toLowerCase()),
     );
   }, [departments, searchFilter]);
 
@@ -137,7 +137,10 @@ export function DepartmentManagerDialog({
       toast.error("Department name cannot be empty");
       return;
     }
-    if (trimmed.toLowerCase() === oldName.toLowerCase() && trimmed === oldName) {
+    if (
+      trimmed.toLowerCase() === oldName.toLowerCase() &&
+      trimmed === oldName
+    ) {
       setEditingDeptName(null);
       return;
     }
@@ -192,7 +195,8 @@ export function DepartmentManagerDialog({
                 Manage Departments
               </DialogTitle>
               <DialogDescription className="text-xs text-muted-foreground mt-0.5">
-                Organize roles into custom operational departments. Create, rename, or delete departments.
+                Organize roles into custom operational departments. Create,
+                rename, or delete departments.
               </DialogDescription>
             </div>
           </div>
@@ -201,7 +205,10 @@ export function DepartmentManagerDialog({
         <div className="p-5 space-y-4 overflow-y-auto flex-1">
           {/* Add Department Section */}
           <div className="p-3.5 rounded-xl bg-muted/30 border border-border/60 space-y-2">
-            <Label htmlFor="new-department-input" className="text-xs font-bold text-foreground uppercase tracking-wider flex items-center gap-1.5">
+            <Label
+              htmlFor="new-department-input"
+              className="text-xs font-bold text-foreground uppercase tracking-wider flex items-center gap-1.5"
+            >
               <Plus className="h-3.5 w-3.5 text-accent" />
               Add New Department
             </Label>
@@ -252,7 +259,9 @@ export function DepartmentManagerDialog({
                 const isDeleting = deletingDeptName === dept;
 
                 if (isDeleting) {
-                  const otherDepartments = departments.filter((d) => d !== dept);
+                  const otherDepartments = departments.filter(
+                    (d) => d !== dept,
+                  );
                   return (
                     <div
                       key={dept}
@@ -267,7 +276,11 @@ export function DepartmentManagerDialog({
                         <div className="space-y-2 text-xs">
                           <p className="text-muted-foreground text-[11px]">
                             There {count === 1 ? "is" : "are"}{" "}
-                            <span className="font-bold text-foreground">{count}</span> {count === 1 ? "role" : "roles"} assigned to this department. Select where to move them:
+                            <span className="font-bold text-foreground">
+                              {count}
+                            </span>{" "}
+                            {count === 1 ? "role" : "roles"} assigned to this
+                            department. Select where to move them:
                           </p>
                           <div className="flex items-center gap-2">
                             <Select
@@ -289,7 +302,8 @@ export function DepartmentManagerDialog({
                         </div>
                       ) : (
                         <p className="text-[11px] text-muted-foreground">
-                          No roles are assigned to this department. It can be safely removed.
+                          No roles are assigned to this department. It can be
+                          safely removed.
                         </p>
                       )}
 

@@ -225,9 +225,10 @@ func (q *Queries) DeleteTimetablePeriod(ctx context.Context, arg DeleteTimetable
 	return result.RowsAffected(), nil
 }
 
-const deleteTimetableSlot = `-- name: DeleteTimetableSlot :execrows
+const deleteTimetableSlot = `-- name: DeleteTimetableSlot :one
 DELETE FROM timetable_slots
 WHERE id = $1 AND institution_id = $2
+RETURNING id, institution_id, academic_term_id, section_id, day_of_week, period_id, course_id, teacher_id, room_number, created_at, updated_at
 `
 
 type DeleteTimetableSlotParams struct {
@@ -235,12 +236,24 @@ type DeleteTimetableSlotParams struct {
 	InstitutionID int32 `json:"institution_id"`
 }
 
-func (q *Queries) DeleteTimetableSlot(ctx context.Context, arg DeleteTimetableSlotParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteTimetableSlot, arg.ID, arg.InstitutionID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+// Returns what was removed, for the audit trail
+func (q *Queries) DeleteTimetableSlot(ctx context.Context, arg DeleteTimetableSlotParams) (TimetableSlot, error) {
+	row := q.db.QueryRow(ctx, deleteTimetableSlot, arg.ID, arg.InstitutionID)
+	var i TimetableSlot
+	err := row.Scan(
+		&i.ID,
+		&i.InstitutionID,
+		&i.AcademicTermID,
+		&i.SectionID,
+		&i.DayOfWeek,
+		&i.PeriodID,
+		&i.CourseID,
+		&i.TeacherID,
+		&i.RoomNumber,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const getAcademicTermForDate = `-- name: GetAcademicTermForDate :one
@@ -455,9 +468,14 @@ func (q *Queries) GetTimetableSlot(ctx context.Context, arg GetTimetableSlotPara
 }
 
 const getTimetableTeacher = `-- name: GetTimetableTeacher :one
-SELECT id, full_name, email, title
-FROM users
-WHERE institution_id = $1 AND id = $2 AND role = 'teacher'
+SELECT u.id, u.full_name, u.email, u.title
+FROM users u
+WHERE u.institution_id = $1 AND u.id = $2
+  AND (EXISTS (
+          SELECT 1 FROM roles r JOIN role_permissions rp ON rp.role_id = r.id
+          WHERE r.id = u.role_id AND r.status = 'active'
+            AND rp.permission_id IN ('attendance.mark', 'academics.grades', 'syllabus.deliver'))
+       OR EXISTS (SELECT 1 FROM timetable_slots ts WHERE ts.teacher_id = u.id AND ts.institution_id = $1))
 `
 
 type GetTimetableTeacherParams struct {
@@ -472,7 +490,8 @@ type GetTimetableTeacherRow struct {
 	Title    string `json:"title"`
 }
 
-// Unlike GetInstitutionTeacher, former teachers are kept so their past schedules stay viewable
+// Unlike GetInstitutionTeacher, former teachers (any account with slots) are
+// kept so their past schedules stay viewable
 func (q *Queries) GetTimetableTeacher(ctx context.Context, arg GetTimetableTeacherParams) (GetTimetableTeacherRow, error) {
 	row := q.db.QueryRow(ctx, getTimetableTeacher, arg.InstitutionID, arg.ID)
 	var i GetTimetableTeacherRow
@@ -1303,4 +1322,26 @@ func (q *Queries) UpdateTimetableSlot(ctx context.Context, arg UpdateTimetableSl
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const userHasTeachingAssignments = `-- name: UserHasTeachingAssignments :one
+SELECT (
+    EXISTS (SELECT 1 FROM timetable_slots ts WHERE ts.teacher_id = $1::BIGINT AND ts.institution_id = $2::INT)
+    OR EXISTS (SELECT 1 FROM course_assignments ca WHERE ca.teacher_id = $1::BIGINT AND ca.institution_id = $2::INT AND ca.status = 'active')
+    OR EXISTS (SELECT 1 FROM classes c WHERE c.teacher_id = $1::BIGINT AND c.institution_id = $2::INT)
+)::BOOLEAN AS teaches
+`
+
+type UserHasTeachingAssignmentsParams struct {
+	UserID        int64 `json:"user_id"`
+	InstitutionID int32 `json:"institution_id"`
+}
+
+// Whether the account teaches anything: timetable slots, subject assignments
+// or a homeroom
+func (q *Queries) UserHasTeachingAssignments(ctx context.Context, arg UserHasTeachingAssignmentsParams) (bool, error) {
+	row := q.db.QueryRow(ctx, userHasTeachingAssignments, arg.UserID, arg.InstitutionID)
+	var teaches bool
+	err := row.Scan(&teaches)
+	return teaches, err
 }

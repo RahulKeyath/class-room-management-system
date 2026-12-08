@@ -5,13 +5,19 @@ import {
   CalendarCheck,
   CalendarClock,
   CalendarDays,
+  CalendarPlus,
+  CalendarRange,
   ClipboardCheck,
+  FileClock,
   FileText,
   GraduationCap,
   KeyRound,
   Layers,
   ListChecks,
+  MapPin,
+  Megaphone,
   School,
+  Send,
   ShieldCheck,
   Sparkles,
   TrendingUp,
@@ -21,7 +27,15 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
-import { isStandardRole, type StandardRole } from "./lib";
+import {
+  CAPABILITIES,
+  PERMISSIONS as P,
+  hasCapability,
+  satisfiesGate,
+  type Capability,
+  type PermissionGate,
+  type PermissionSet,
+} from "@/lib/permissions";
 
 /** The routes the dashboard links to. */
 export type FeaturePath =
@@ -29,29 +43,148 @@ export type FeaturePath =
   | "/staff"
   | "/attendance"
   | "/roles"
+  | "/audit-logs"
   | "/academics"
   | "/timetable"
+  | "/schedules"
+  | "/announcements"
   | "/results"
   | "/performance"
   | "/syllabus";
 
+/** The sidebar's groups, in order. */
+export const NAV_GROUPS = ["Management", "Classroom", "Academics"] as const;
+export type NavGroup = (typeof NAV_GROUPS)[number];
+
+/** A page of the portal, as everything that links to it knows it. */
+export interface RouteDefinition {
+  path: FeaturePath;
+  /** The page's name, for the notice an account it is closed to sees */
+  title: string;
+  /** Who may open it. Mirrors the API's policies for the page's own calls. */
+  access: PermissionGate;
+  nav: { label: string; icon: LucideIcon; group: NavGroup };
+}
+
 /**
- * Who reaches each route. Mirrors the API's role gates (backend router.go),
- * the sidebar (app-sidebar.tsx) and the pages' own guards (students.tsx,
- * staff.tsx). Nothing is offered to a role outside its route's list, whatever
- * an item below claims, and a custom role reaches none of them.
+ * The portal's one list of pages and who reaches each, by permission. The
+ * routes' guards (PermissionGuard), the sidebar, the dashboard's tiles and
+ * search all read it, so a page is offered exactly where it opens. A new page
+ * needs an entry here (a test fails for a route without one) and its API
+ * routes a policy (router_test.go fails for one without).
  */
-export const ROUTE_ACCESS: Record<FeaturePath, readonly StandardRole[]> = {
-  "/students": ["admin", "staff", "teacher"],
-  "/staff": ["admin", "staff"],
-  "/attendance": ["admin", "staff", "teacher", "student", "parent"],
-  "/roles": ["admin"],
-  "/academics": ["admin", "staff"],
-  "/timetable": ["admin", "staff", "teacher", "student", "parent"],
-  "/results": ["admin", "staff", "teacher", "student", "parent"],
-  "/performance": ["admin", "staff", "teacher", "student", "parent"],
-  "/syllabus": ["admin", "staff", "teacher", "student", "parent"],
+export const FEATURE_REGISTRY: Record<FeaturePath, RouteDefinition> = {
+  "/students": {
+    path: "/students",
+    title: "Student directory",
+    access: CAPABILITIES.viewStudents,
+    nav: { label: "Students", icon: GraduationCap, group: "Management" },
+  },
+  "/staff": {
+    path: "/staff",
+    title: "Staff directory",
+    access: CAPABILITIES.viewStaff,
+    nav: { label: "Staff", icon: Users, group: "Management" },
+  },
+  "/academics": {
+    path: "/academics",
+    title: "Academic structure",
+    access: { any: [P.AcademicsView, P.AcademicsManage] },
+    nav: { label: "Academics", icon: School, group: "Management" },
+  },
+  "/roles": {
+    path: "/roles",
+    title: "Roles & access control",
+    access: CAPABILITIES.manageRoles,
+    nav: { label: "Roles", icon: ShieldCheck, group: "Management" },
+  },
+  "/audit-logs": {
+    path: "/audit-logs",
+    title: "Audit & Activity Logs",
+    access: CAPABILITIES.viewAuditLogs,
+    nav: { label: "Audit Logs", icon: FileClock, group: "Management" },
+  },
+  "/attendance": {
+    path: "/attendance",
+    title: "Attendance",
+    access: {
+      any: [
+        P.AttendanceView,
+        P.AttendanceMark,
+        P.AttendanceEdit,
+        P.AttendanceSelf,
+      ],
+    },
+    nav: { label: "Attendance", icon: CalendarCheck, group: "Classroom" },
+  },
+  "/timetable": {
+    path: "/timetable",
+    title: "Timetable",
+    access: {
+      any: [
+        P.AcademicsTimetable,
+        P.AcademicsTimetableManage,
+        P.AcademicsTimetableSelf,
+      ],
+    },
+    nav: { label: "Timetable", icon: CalendarDays, group: "Classroom" },
+  },
+  "/schedules": {
+    path: "/schedules",
+    title: "Exams & Events",
+    access: CAPABILITIES.viewMySchedule,
+    nav: { label: "Schedules", icon: CalendarRange, group: "Classroom" },
+  },
+  "/announcements": {
+    path: "/announcements",
+    title: "Announcements",
+    access: CAPABILITIES.viewNotifications,
+    nav: { label: "Announcements", icon: Megaphone, group: "Classroom" },
+  },
+  "/results": {
+    path: "/results",
+    title: "Results",
+    access: { any: [P.AcademicsGrades, P.GradebookOversight, P.GradebookSelf] },
+    nav: { label: "Results", icon: Trophy, group: "Academics" },
+  },
+  "/performance": {
+    path: "/performance",
+    title: "Performance",
+    access: { any: [P.AcademicsGrades, P.GradebookOversight, P.GradebookSelf] },
+    nav: { label: "Performance", icon: TrendingUp, group: "Academics" },
+  },
+  "/syllabus": {
+    path: "/syllabus",
+    title: "Syllabus",
+    access: {
+      any: [
+        P.SyllabusView,
+        P.SyllabusManage,
+        P.SyllabusDeliver,
+        P.SyllabusSelf,
+      ],
+    },
+    nav: { label: "Syllabus", icon: BookOpen, group: "Academics" },
+  },
 };
+
+/** Every page, in the sidebar's order. */
+export const FEATURE_PATHS = Object.keys(FEATURE_REGISTRY) as FeaturePath[];
+
+/** Whether an account's grants open a page. */
+export function canOpen(perms: PermissionSet, path: FeaturePath): boolean {
+  return satisfiesGate(perms, FEATURE_REGISTRY[path].access);
+}
+
+/** The sidebar's groups for an account: the pages it may open, empty groups left out. */
+export function navFor(perms: PermissionSet) {
+  return NAV_GROUPS.map((group) => ({
+    label: group,
+    items: FEATURE_PATHS.map((path) => FEATURE_REGISTRY[path]).filter(
+      (r) => r.nav.group === group && canOpen(perms, r.path),
+    ),
+  })).filter((g) => g.items.length > 0);
+}
 
 export type FeatureCategory =
   | "Academics"
@@ -74,25 +207,32 @@ export type FeatureTone =
 /** A live count a tile may carry, from a query the dashboard already makes. */
 export type FeatureBadgeKey = "new-results" | "at-risk" | "live-session";
 
-/** One value for everyone, or one per role (with an optional default). */
-type ByRole<T> = T | (Partial<Record<StandardRole, T>> & { default?: T });
+/**
+ * One value for everyone, or one by what the account can do: the first case
+ * whose capability its grants bring, else the default. Copy follows
+ * capability, so a custom role is described by what it can do.
+ */
+type ByCapability<T> =
+  | T
+  | { cases: readonly (readonly [Capability, T])[]; default: T };
 
 interface FeatureDefinition {
   id: string;
   /** A module is a top-level page (a tile); a workflow is a task inside one (search only). */
   kind: "module" | "workflow";
   to: FeaturePath;
-  roles: readonly StandardRole[];
-  title: ByRole<string>;
-  description: ByRole<string>;
-  category: ByRole<FeatureCategory>;
+  /** Who is offered it, on top of who may open its page */
+  access: PermissionGate;
+  title: ByCapability<string>;
+  description: ByCapability<string>;
+  category: ByCapability<FeatureCategory>;
   icon: LucideIcon;
   tone: FeatureTone;
   keywords: readonly string[];
-  badge?: Partial<Record<StandardRole, FeatureBadgeKey>>;
+  badge?: ByCapability<FeatureBadgeKey | undefined>;
 }
 
-/** A feature as one role sees it. */
+/** A feature as one account sees it. */
 export interface Feature {
   id: string;
   kind: "module" | "workflow";
@@ -106,13 +246,8 @@ export interface Feature {
   badge?: FeatureBadgeKey;
 }
 
-const ALL_ROLES: readonly StandardRole[] = [
-  "admin",
-  "staff",
-  "teacher",
-  "student",
-  "parent",
-];
+/** A module is offered to whoever may open its page. */
+const routeAccess = (path: FeaturePath) => FEATURE_REGISTRY[path].access;
 
 /** The top-level pages, in the order of the launcher's tiles. */
 const MODULES: FeatureDefinition[] = [
@@ -120,44 +255,67 @@ const MODULES: FeatureDefinition[] = [
     id: "module-attendance",
     kind: "module",
     to: "/attendance",
-    roles: ALL_ROLES,
+    access: routeAccess("/attendance"),
     title: "Attendance",
     description: {
-      admin: "Oversight · today's register and chronic absence",
-      staff: "Oversight · today's register and chronic absence",
-      teacher: "Mark attendance for the class in front of you",
-      student: "My attendance · record, rate and streak",
-      parent: "Ward attendance · record, rate and streak",
+      cases: [
+        [
+          "attendanceOversight",
+          "Oversight · today's register and chronic absence",
+        ],
+        ["takeAttendance", "Mark attendance for the class in front of you"],
+        ["attendanceRegisters", "Class registers and attendance figures"],
+        ["attendanceSelf", "Attendance record, rate and streak"],
+      ],
+      default: "Attendance records",
     },
     category: {
-      teacher: "Academics",
-      student: "Portal",
-      parent: "Portal",
+      cases: [
+        ["attendanceOversight", "Operations"],
+        ["attendanceRegisters", "Academics"],
+        ["attendanceSelf", "Portal"],
+      ],
       default: "Operations",
     },
     icon: CalendarCheck,
     tone: "emerald",
     keywords: ["attendance", "present", "absent", "late", "register", "streak"],
-    badge: { admin: "at-risk", staff: "at-risk", teacher: "live-session" },
+    badge: {
+      cases: [
+        ["attendanceOversight", "at-risk"],
+        ["takeAttendance", "live-session"],
+      ],
+      default: undefined,
+    },
   },
   {
     id: "module-results",
     kind: "module",
     to: "/results",
-    roles: ALL_ROLES,
+    access: routeAccess("/results"),
     title: {
-      student: "My Results",
-      parent: "Academic Results",
-      default: "Results & Gradebook",
+      cases: [
+        ["gradebookOversight", "Results & Gradebook"],
+        ["grading", "Grading & Marks"],
+        ["gradebookSelf", "My Results"],
+      ],
+      default: "Results",
     },
     description: {
-      admin: "Assessments, marks entry and report cards",
-      staff: "Assessments, marks entry and report cards",
-      teacher: "Set assessments, enter marks and publish",
-      student: "Test results, report card and class rank",
-      parent: "Your ward's test results and report card",
+      cases: [
+        ["gradebookOversight", "Assessments, marks entry and report cards"],
+        ["grading", "Set assessments, enter marks and publish"],
+        ["gradebookSelf", "Test results, report card and class rank"],
+      ],
+      default: "Test results and report cards",
     },
-    category: { student: "Portal", parent: "Portal", default: "Academics" },
+    category: {
+      cases: [
+        ["grading", "Academics"],
+        ["gradebookSelf", "Portal"],
+      ],
+      default: "Academics",
+    },
     icon: Trophy,
     tone: "violet",
     keywords: [
@@ -168,20 +326,27 @@ const MODULES: FeatureDefinition[] = [
       "gradebook",
       "tests",
     ],
-    badge: { student: "new-results", parent: "new-results" },
+    badge: {
+      cases: [
+        ["grading", undefined],
+        ["gradebookSelf", "new-results"],
+      ],
+      default: undefined,
+    },
   },
   {
     id: "module-performance",
     kind: "module",
     to: "/performance",
-    roles: ALL_ROLES,
+    access: routeAccess("/performance"),
     title: "Performance Analytics",
     description: {
-      admin: "School mastery bands and score trends",
-      staff: "School mastery bands and score trends",
-      teacher: "Student insights across your subjects",
-      student: "Personal growth, mastery and trends",
-      parent: "Ward growth, mastery and trends",
+      cases: [
+        ["gradebookOversight", "School mastery bands and score trends"],
+        ["grading", "Student insights across your subjects"],
+        ["gradebookSelf", "Personal growth, mastery and trends"],
+      ],
+      default: "Growth, mastery and trends",
     },
     category: "Analytics",
     icon: TrendingUp,
@@ -192,31 +357,146 @@ const MODULES: FeatureDefinition[] = [
     id: "module-timetable",
     kind: "module",
     to: "/timetable",
-    roles: ALL_ROLES,
+    access: routeAccess("/timetable"),
     title: "Timetable",
     description: {
-      admin: "Master schedule for every section",
-      staff: "Master schedule for every section",
-      teacher: "My schedule · periods, classes and rooms",
-      student: "My schedule · today's and this week's classes",
-      parent: "Ward schedule · classes and teachers",
+      cases: [
+        ["manageTimetable", "Master schedule for every section"],
+        ["teaching", "My schedule · periods, classes and rooms"],
+        ["browseTimetables", "Every section's and teacher's schedule"],
+        ["timetableSelf", "Today's and this week's classes"],
+      ],
+      default: "Class schedules",
     },
-    category: { student: "Portal", parent: "Portal", default: "Operations" },
+    category: {
+      cases: [
+        ["browseTimetables", "Operations"],
+        ["timetableSelf", "Portal"],
+      ],
+      default: "Operations",
+    },
     icon: CalendarDays,
     tone: "indigo",
     keywords: ["timetable", "schedule", "periods", "classes", "rooms"],
   },
   {
+    id: "module-schedules",
+    kind: "module",
+    to: "/schedules",
+    access: routeAccess("/schedules"),
+    title: {
+      cases: [
+        ["manageScheduling", "Exams, Events & Venues"],
+        ["bookSchedules", "Tests & Exams"],
+      ],
+      default: "My Exams & Events",
+    },
+    description: {
+      cases: [
+        [
+          "manageScheduling",
+          "Book exam halls and campus areas, assign invigilators",
+        ],
+        [
+          "bookSchedules",
+          "Schedule tests for your classes in a free classroom",
+        ],
+        ["browseSchedules", "The school's exam calendar and free rooms"],
+      ],
+      default: "Upcoming tests, exams and events, with where and when",
+    },
+    category: {
+      cases: [
+        ["manageScheduling", "Operations"],
+        ["bookSchedules", "Academics"],
+      ],
+      default: "Portal",
+    },
+    icon: CalendarRange,
+    tone: "teal",
+    keywords: [
+      "schedule",
+      "exam",
+      "test",
+      "event",
+      "date sheet",
+      "venue",
+      "room",
+      "hall",
+      "invigilator",
+      "calendar",
+    ],
+  },
+  {
+    id: "module-announcements",
+    kind: "module",
+    to: "/announcements",
+    access: routeAccess("/announcements"),
+    title: {
+      cases: [
+        ["manageAnnouncements", "Announcements & Broadcasts"],
+        ["sendAnnouncements", "Class Announcements"],
+      ],
+      default: "Announcements",
+    },
+    description: {
+      cases: [
+        [
+          "manageAnnouncements",
+          "School-wide notices, scheduling, pinning and alerts",
+        ],
+        [
+          "sendAnnouncements",
+          "Message the classes you teach and their families",
+        ],
+      ],
+      default: "Notices from school, results and attendance alerts",
+    },
+    category: {
+      cases: [
+        ["manageAnnouncements", "Operations"],
+        ["sendAnnouncements", "Academics"],
+      ],
+      default: "Portal",
+    },
+    icon: Megaphone,
+    tone: "rose",
+    keywords: [
+      "announcements",
+      "notices",
+      "notifications",
+      "alerts",
+      "circular",
+      "messages",
+      "inbox",
+    ],
+  },
+  {
     id: "module-students",
     kind: "module",
     to: "/students",
-    roles: ["admin", "staff", "teacher"],
-    title: { teacher: "My Students", default: "Students" },
-    description: {
-      teacher: "Student profiles and guardian contacts",
-      default: "Directory, enrollment and class placement",
+    access: routeAccess("/students"),
+    title: {
+      // A teacher's students are their own; a school overseer's are everyone's
+      cases: [
+        ["manageStudents", "Students"],
+        ["gradebookOversight", "Students"],
+        ["attendanceOversight", "Students"],
+        ["teaching", "My Students"],
+      ],
+      default: "Students",
     },
-    category: { teacher: "Academics", default: "Operations" },
+    description: {
+      cases: [["manageStudents", "Directory, enrollment and class placement"]],
+      default: "Student profiles and guardian contacts",
+    },
+    category: {
+      cases: [
+        ["manageStudents", "Operations"],
+        ["teaching", "Academics"],
+      ],
+      default: "Operations",
+    },
     icon: GraduationCap,
     tone: "teal",
     keywords: ["students", "directory", "profiles", "learners"],
@@ -225,9 +505,12 @@ const MODULES: FeatureDefinition[] = [
     id: "module-staff",
     kind: "module",
     to: "/staff",
-    roles: ["admin", "staff"],
+    access: routeAccess("/staff"),
     title: "Staff & Courses",
-    description: "Directory, onboarding and the course catalog",
+    description: {
+      cases: [["manageStaff", "Directory, onboarding and the course catalog"]],
+      default: "Faculty profiles and teaching assignments",
+    },
     category: "Operations",
     icon: Users,
     tone: "amber",
@@ -237,9 +520,14 @@ const MODULES: FeatureDefinition[] = [
     id: "module-academics",
     kind: "module",
     to: "/academics",
-    roles: ["admin", "staff"],
+    access: routeAccess("/academics"),
     title: "Academics",
-    description: "Terms, grades, sections and class teachers",
+    description: {
+      cases: [
+        ["manageAcademics", "Terms, grades, sections and class teachers"],
+      ],
+      default: "Terms, grades and sections at a glance",
+    },
     category: "Academics",
     icon: School,
     tone: "slate",
@@ -249,7 +537,7 @@ const MODULES: FeatureDefinition[] = [
     id: "module-roles",
     kind: "module",
     to: "/roles",
-    roles: ["admin"],
+    access: routeAccess("/roles"),
     title: "Roles & Permissions",
     description: "Access control matrix and departments",
     category: "Administration",
@@ -258,25 +546,61 @@ const MODULES: FeatureDefinition[] = [
     keywords: ["roles", "permissions", "access", "departments"],
   },
   {
+    id: "module-audit-logs",
+    kind: "module",
+    to: "/audit-logs",
+    access: routeAccess("/audit-logs"),
+    title: "Audit & Activity Logs",
+    description: "Sign-ins, refused requests and every change, by whom",
+    category: "Administration",
+    icon: FileClock,
+    tone: "slate",
+    keywords: [
+      "audit",
+      "logs",
+      "activity",
+      "security",
+      "history",
+      "sign-ins",
+      "compliance",
+    ],
+  },
+  {
     id: "module-syllabus",
     kind: "module",
     to: "/syllabus",
-    roles: ALL_ROLES,
+    access: routeAccess("/syllabus"),
     title: {
-      admin: "Curriculum & Syllabus",
-      staff: "Curriculum & Syllabus",
-      teacher: "Syllabus",
-      student: "My Syllabus",
-      parent: "Ward Syllabus",
+      cases: [
+        ["syllabusOversight", "Curriculum & Syllabus"],
+        ["deliverSyllabus", "Syllabus"],
+        ["syllabusSelf", "My Syllabus"],
+      ],
+      default: "Syllabus",
     },
     description: {
-      admin: "Set chapters per grade and compare section progress",
-      staff: "Grade curricula and section-by-section completion",
-      teacher: "Tick off topics as your classes cover them",
-      student: "Chapters covered and still to come, by subject",
-      parent: "Your ward's chapter-by-chapter progress",
+      cases: [
+        [
+          "manageCurriculum",
+          "Set chapters per grade and compare section progress",
+        ],
+        [
+          "syllabusOversight",
+          "Grade curricula and section-by-section completion",
+        ],
+        ["deliverSyllabus", "Tick off topics as your classes cover them"],
+        ["syllabusSelf", "Chapters covered and still to come, by subject"],
+      ],
+      default: "Syllabus progress",
     },
-    category: { student: "Portal", parent: "Portal", default: "Academics" },
+    category: {
+      cases: [
+        ["syllabusOversight", "Academics"],
+        ["deliverSyllabus", "Academics"],
+        ["syllabusSelf", "Portal"],
+      ],
+      default: "Academics",
+    },
     icon: BookOpen,
     tone: "emerald",
     keywords: ["syllabus", "curriculum", "units", "topics", "chapters"],
@@ -289,7 +613,7 @@ const WORKFLOWS: FeatureDefinition[] = [
     id: "workflow-attendance-oversight",
     kind: "workflow",
     to: "/attendance",
-    roles: ["admin", "staff"],
+    access: CAPABILITIES.attendanceOversight,
     title: "Attendance Oversight & At-Risk Alerts",
     description:
       "Sections still unmarked today and students below the threshold",
@@ -310,7 +634,7 @@ const WORKFLOWS: FeatureDefinition[] = [
     id: "workflow-take-attendance",
     kind: "workflow",
     to: "/attendance",
-    roles: ["teacher"],
+    access: CAPABILITIES.takeAttendance,
     title: "Take Class Attendance",
     description: "Open the register for the period under way or your homeroom",
     category: "Academics",
@@ -329,11 +653,8 @@ const WORKFLOWS: FeatureDefinition[] = [
     id: "workflow-attendance-history",
     kind: "workflow",
     to: "/attendance",
-    roles: ["student", "parent"],
-    title: {
-      parent: "Ward Attendance History",
-      default: "My Attendance History",
-    },
+    access: CAPABILITIES.attendanceSelf,
+    title: "Attendance History",
     description: "Day-by-day record, attendance rate and current streak",
     category: "Portal",
     icon: CalendarClock,
@@ -351,7 +672,7 @@ const WORKFLOWS: FeatureDefinition[] = [
     id: "workflow-gradebook",
     kind: "workflow",
     to: "/results",
-    roles: ["admin", "staff", "teacher"],
+    access: CAPABILITIES.grading,
     title: "Assessment & Gradebook Manager",
     description: "Create assessments, enter marks and release results",
     category: "Academics",
@@ -371,15 +692,25 @@ const WORKFLOWS: FeatureDefinition[] = [
     id: "workflow-report-cards",
     kind: "workflow",
     to: "/results",
-    roles: ALL_ROLES,
+    access: routeAccess("/results"),
     title: "Official Report Cards",
     description: {
-      admin: "Term report cards, school overview and grade cohorts",
-      staff: "Term report cards, school overview and grade cohorts",
-      teacher: "Report cards of the students you teach",
+      cases: [
+        [
+          "gradebookOversight",
+          "Term report cards, school overview and grade cohorts",
+        ],
+        ["grading", "Report cards of the students you teach"],
+      ],
       default: "Term report card with subject grades, GPA and rank",
     },
-    category: { student: "Portal", parent: "Portal", default: "Academics" },
+    category: {
+      cases: [
+        ["grading", "Academics"],
+        ["gradebookSelf", "Portal"],
+      ],
+      default: "Academics",
+    },
     icon: Award,
     tone: "violet",
     keywords: [
@@ -395,7 +726,7 @@ const WORKFLOWS: FeatureDefinition[] = [
     id: "workflow-test-feed",
     kind: "workflow",
     to: "/results",
-    roles: ["student", "parent"],
+    access: CAPABILITIES.gradebookSelf,
     title: "New & Upcoming Tests",
     description:
       "Results published in the last day, pending and upcoming tests",
@@ -408,12 +739,16 @@ const WORKFLOWS: FeatureDefinition[] = [
     id: "workflow-mastery-growth",
     kind: "workflow",
     to: "/performance",
-    roles: ALL_ROLES,
+    access: routeAccess("/performance"),
     title: "Mastery & Growth Analytics",
     description: {
-      admin: "Mastery bands, grade comparisons and the school's trajectory",
-      staff: "Mastery bands, grade comparisons and the school's trajectory",
-      teacher: "A student's subject mastery, stability and growth",
+      cases: [
+        [
+          "gradebookOversight",
+          "Mastery bands, grade comparisons and the school's trajectory",
+        ],
+        ["grading", "A student's subject mastery, stability and growth"],
+      ],
       default: "Subject mastery, consistency and month-by-month growth",
     },
     category: "Analytics",
@@ -432,7 +767,7 @@ const WORKFLOWS: FeatureDefinition[] = [
     id: "workflow-bell-schedule",
     kind: "workflow",
     to: "/timetable",
-    roles: ["admin", "staff"],
+    access: CAPABILITIES.manageTimetable,
     title: "Bell Schedule & Room Conflicts",
     description:
       "Periods, timetable slots and clash checks for teachers and rooms",
@@ -442,10 +777,89 @@ const WORKFLOWS: FeatureDefinition[] = [
     keywords: ["periods", "slots", "clash", "calendar", "bell", "rooms"],
   },
   {
+    id: "workflow-book-exam",
+    kind: "workflow",
+    to: "/schedules",
+    access: CAPABILITIES.bookSchedules,
+    title: "Book an Exam or Event",
+    description: {
+      cases: [
+        [
+          "manageScheduling",
+          "Reserve a hall or area for any class, with an invigilator",
+        ],
+      ],
+      default: "Schedule a test for your classes in a free classroom",
+    },
+    category: {
+      cases: [["manageScheduling", "Operations"]],
+      default: "Academics",
+    },
+    icon: CalendarPlus,
+    tone: "teal",
+    keywords: [
+      "book",
+      "schedule exam",
+      "schedule test",
+      "reserve room",
+      "date sheet",
+      "clash",
+    ],
+  },
+  {
+    id: "workflow-manage-venues",
+    kind: "workflow",
+    to: "/schedules",
+    access: CAPABILITIES.manageScheduling,
+    title: "Classrooms & Campus Venues",
+    description: "Exam halls, labs and areas: capacity and availability",
+    category: "Operations",
+    icon: MapPin,
+    tone: "teal",
+    keywords: [
+      "venues",
+      "rooms",
+      "classrooms",
+      "exam hall",
+      "auditorium",
+      "capacity",
+    ],
+  },
+  {
+    id: "workflow-broadcast-announcement",
+    kind: "workflow",
+    to: "/announcements",
+    access: CAPABILITIES.sendAnnouncements,
+    title: "Broadcast an Announcement",
+    description: {
+      cases: [
+        [
+          "manageAnnouncements",
+          "Publish, schedule or pin a notice to any audience",
+        ],
+      ],
+      default: "Send a notice to the sections and students you teach",
+    },
+    category: {
+      cases: [["manageAnnouncements", "Operations"]],
+      default: "Academics",
+    },
+    icon: Send,
+    tone: "rose",
+    keywords: [
+      "broadcast",
+      "notice",
+      "circular",
+      "message parents",
+      "schedule",
+      "pin",
+    ],
+  },
+  {
     id: "workflow-roles",
     kind: "workflow",
     to: "/roles",
-    roles: ["admin"],
+    access: CAPABILITIES.manageRoles,
     title: "Roles, Permissions & Departments",
     description: "Who can do what, system-protected roles and departments",
     category: "Administration",
@@ -457,7 +871,7 @@ const WORKFLOWS: FeatureDefinition[] = [
     id: "workflow-terms-sections",
     kind: "workflow",
     to: "/academics",
-    roles: ["admin", "staff"],
+    access: routeAccess("/academics"),
     title: "Terms, Grades & Sections",
     description: "Academic years, grade levels, sections and class teachers",
     category: "Academics",
@@ -475,7 +889,7 @@ const WORKFLOWS: FeatureDefinition[] = [
     id: "workflow-enrollment",
     kind: "workflow",
     to: "/students",
-    roles: ["admin", "staff"],
+    access: CAPABILITIES.manageStudents,
     title: "Student Enrollment & Guardians",
     description: "Enroll students, place them in sections and link guardians",
     category: "Operations",
@@ -487,7 +901,7 @@ const WORKFLOWS: FeatureDefinition[] = [
     id: "workflow-student-lookup",
     kind: "workflow",
     to: "/students",
-    roles: ["teacher"],
+    access: CAPABILITIES.viewStudents,
     title: "Look Up a Student",
     description: "A student's profile, section and guardian contacts",
     category: "Academics",
@@ -499,7 +913,7 @@ const WORKFLOWS: FeatureDefinition[] = [
     id: "workflow-staff-directory",
     kind: "workflow",
     to: "/staff",
-    roles: ["admin", "staff"],
+    access: CAPABILITIES.viewStaff,
     title: "Staff Directory & Course Catalog",
     description: "Faculty profiles, onboarding and teaching assignments",
     category: "Operations",
@@ -517,22 +931,39 @@ const WORKFLOWS: FeatureDefinition[] = [
     id: "workflow-curriculum",
     kind: "workflow",
     to: "/syllabus",
-    roles: ALL_ROLES,
+    access: routeAccess("/syllabus"),
     title: {
-      admin: "Curriculum Planner & Section Oversight",
-      staff: "Section Syllabus Oversight",
-      teacher: "Curriculum Progress",
-      student: "Curriculum Progress",
-      parent: "Ward Curriculum Progress",
+      cases: [
+        ["manageCurriculum", "Curriculum Planner & Section Oversight"],
+        ["syllabusOversight", "Section Syllabus Oversight"],
+      ],
+      default: "Curriculum Progress",
     },
     description: {
-      admin:
-        "Chapters, topic weights, copying a term and sections falling behind",
-      staff: "Which sections are ahead or behind in each subject",
-      teacher: "Mark topics covered, add teaching notes, finish chapters",
+      cases: [
+        [
+          "manageCurriculum",
+          "Chapters, topic weights, copying a term and sections falling behind",
+        ],
+        [
+          "syllabusOversight",
+          "Which sections are ahead or behind in each subject",
+        ],
+        [
+          "deliverSyllabus",
+          "Mark topics covered, add teaching notes, finish chapters",
+        ],
+      ],
       default: "Topics covered and still to come in each subject",
     },
-    category: { student: "Portal", parent: "Portal", default: "Academics" },
+    category: {
+      cases: [
+        ["syllabusOversight", "Academics"],
+        ["deliverSyllabus", "Academics"],
+        ["syllabusSelf", "Portal"],
+      ],
+      default: "Academics",
+    },
     icon: BookOpen,
     tone: "emerald",
     keywords: [
@@ -547,33 +978,37 @@ const WORKFLOWS: FeatureDefinition[] = [
   },
 ];
 
-function pick<T>(value: ByRole<T>, role: StandardRole): T {
-  if (typeof value !== "object" || value === null) return value;
-  const byRole = value as Partial<Record<StandardRole, T>> & { default?: T };
-  const chosen = byRole[role] ?? byRole.default;
-  if (chosen === undefined) {
-    throw new Error(`feature catalog: no value for role "${role}"`);
-  }
-  return chosen;
+/** Every feature the catalog defines, for checking it is well formed. */
+export const FEATURE_DEFINITIONS: readonly FeatureDefinition[] = [
+  ...MODULES,
+  ...WORKFLOWS,
+];
+
+function pick<T>(value: ByCapability<T>, perms: PermissionSet): T {
+  if (typeof value !== "object" || value === null || !("cases" in value))
+    return value as T;
+  for (const [capability, chosen] of value.cases)
+    if (hasCapability(perms, capability)) return chosen;
+  return value.default;
 }
 
-/** A feature is offered only when both it and its route admit the role. */
-function admits(def: FeatureDefinition, role: StandardRole) {
-  return def.roles.includes(role) && ROUTE_ACCESS[def.to].includes(role);
+/** A feature is offered only when both it and its page admit the account. */
+function admits(def: FeatureDefinition, perms: PermissionSet) {
+  return satisfiesGate(perms, def.access) && canOpen(perms, def.to);
 }
 
-function resolve(def: FeatureDefinition, role: StandardRole): Feature {
+function resolve(def: FeatureDefinition, perms: PermissionSet): Feature {
   return {
     id: def.id,
     kind: def.kind,
     to: def.to,
-    title: pick(def.title, role),
-    description: pick(def.description, role),
-    category: pick(def.category, role),
+    title: pick(def.title, perms),
+    description: pick(def.description, perms),
+    category: pick(def.category, perms),
     icon: def.icon,
     tone: def.tone,
     keywords: def.keywords,
-    badge: def.badge?.[role],
+    badge: def.badge === undefined ? undefined : pick(def.badge, perms),
   };
 }
 
@@ -584,20 +1019,18 @@ export interface RoleFeatures {
   workflows: Feature[];
 }
 
-const NO_FEATURES: RoleFeatures = { modules: [], workflows: [] };
-
 /**
- * What a role may open from the dashboard. A custom role (any slug outside the
- * five standard ones) gets nothing: no page is open to every signed-in account.
+ * What an account may open from the dashboard, by what its role grants:
+ * any role, standard or custom, is offered the pages its permissions open,
+ * and one granting none of them nothing.
  */
-export function featuresFor(role: string): RoleFeatures {
-  if (!isStandardRole(role)) return NO_FEATURES;
+export function featuresFor(perms: PermissionSet): RoleFeatures {
   return {
-    modules: MODULES.filter((d) => admits(d, role)).map((d) =>
-      resolve(d, role),
+    modules: MODULES.filter((d) => admits(d, perms)).map((d) =>
+      resolve(d, perms),
     ),
-    workflows: WORKFLOWS.filter((d) => admits(d, role)).map((d) =>
-      resolve(d, role),
+    workflows: WORKFLOWS.filter((d) => admits(d, perms)).map((d) =>
+      resolve(d, perms),
     ),
   };
 }

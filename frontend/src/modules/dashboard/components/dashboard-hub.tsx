@@ -3,18 +3,13 @@ import { Info } from "lucide-react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { useAuth } from "@/lib/auth-context";
+import { roleLabel } from "@/lib/role-label";
+import { hasCapability, type PermissionSet } from "@/lib/permissions";
 import { WardSelect } from "@/modules/gradebook/components/pickers";
 import { isNotYourChild } from "@/modules/gradebook/lib";
-import { useStudentParam } from "@/modules/gradebook/student-param";
+import { useWardParam } from "@/modules/gradebook/student-param";
 import { featuresFor } from "../feature-catalog";
-import {
-  firstName,
-  isLearnerRole,
-  isStandardRole,
-  localIsoDate,
-  seesSchool,
-  type StandardRole,
-} from "../lib";
+import { expectedSections, firstName, localIsoDate } from "../lib";
 import {
   learnerCards,
   schoolCards,
@@ -31,28 +26,30 @@ import {
 import { LearnerDashboard } from "./learner-dashboard";
 import { TeacherDashboard } from "./teacher-dashboard";
 
-const PORTAL: Record<StandardRole, { label: string; intro: string }> = {
-  admin: {
-    label: "Administrator",
-    intro: "Here's what's happening across the school today.",
-  },
-  staff: {
-    label: "Staff",
-    intro: "Campus operations, records and today's register at a glance.",
-  },
-  teacher: {
-    label: "Teacher",
-    intro: "Your classes, registers and grading queue — all in one place.",
-  },
-  student: {
-    label: "Student",
-    intro: "Stay on top of your timetable, results and progress.",
-  },
-  parent: {
-    label: "Parent",
-    intro: "Your ward's attendance, results and today's classes.",
-  },
-};
+/** The banner's line, by what the account's dashboard is mostly about. */
+function intro(perms: PermissionSet, guardian: boolean) {
+  if (
+    hasCapability(perms, "attendanceOversight") ||
+    hasCapability(perms, "gradebookOversight")
+  )
+    return "Here's what's happening across the school today.";
+  if (hasCapability(perms, "teaching"))
+    return "Your classes, registers and grading queue — all in one place.";
+  if (hasCapability(perms, "viewStudents") || hasCapability(perms, "viewStaff"))
+    return "Campus operations and records at a glance.";
+  if (guardian) return "Your ward's attendance, results and today's classes.";
+  return "Stay on top of your timetable, results and progress.";
+}
+
+/** What each part of the school's figures needs, as the API builds them. */
+function schoolCardAccess(perms: PermissionSet) {
+  return {
+    students: hasCapability(perms, "viewStudents"),
+    staff: hasCapability(perms, "viewStaff"),
+    attendance: hasCapability(perms, "attendanceOversight"),
+    results: hasCapability(perms, "gradebookOversight"),
+  };
+}
 
 function greeting(hour: number) {
   if (hour < 12) return "Good morning";
@@ -119,40 +116,38 @@ function Hero({
   );
 }
 
-/** A role the portal has no dashboard for: say so, and call nothing. */
-function CustomRoleNotice({ role }: { role: string }) {
+/** A role that opens nothing the dashboard shows: say so. */
+function NothingToShowNotice({ role }: { role: string }) {
   return (
     <Alert className="rounded-2xl border-border/60 bg-card">
       <Info className="h-4 w-4" />
-      <AlertTitle>No dashboard for this role yet</AlertTitle>
+      <AlertTitle>Nothing to show yet</AlertTitle>
       <AlertDescription>
-        Your account signs in with the custom role “{role}”, which has no portal
-        view of its own, so there is nothing to show here. Ask an administrator
-        to give your account one of the standard portal roles to see live
-        figures and shortcuts.
+        Your role{role ? ` “${roleLabel(role)}”` : ""} does not include any of
+        the permissions the portal's pages need, so there is nothing to show
+        here. Ask an administrator to grant your role the access you need.
       </AlertDescription>
     </Alert>
   );
 }
 
 /**
- * The dashboard: a welcome banner with feature search, the role's pages as
- * tiles, and the role's live figures. Everything follows the signed-in
- * account's role, never the "View as" preview, since every request runs as
- * the account.
+ * The dashboard: a welcome banner with feature search, the pages the
+ * account's permissions open as tiles, and the live figures the server built
+ * for them: the school's, the account's own teaching, its own (or its ward's)
+ * learning, or any mix, whatever its role is called.
  */
 export function DashboardHub() {
-  const { user } = useAuth();
+  const { user, permissions } = useAuth();
   const now = useNow();
   const todayIso = localIsoDate(now);
-  const role = user.role;
-  const standard = isStandardRole(role);
-  const features = useMemo(() => featuresFor(role), [role]);
+  const features = useMemo(() => featuresFor(permissions), [permissions]);
 
-  // A parent's chosen child; students always see their own
-  const [wardParam, setWardId] = useStudentParam();
-  const isParent = role === "parent";
-  const wardId = isParent ? wardParam : undefined;
+  // A guardian's chosen ward; the server ignores it for a student
+  const [wardParam, setWardId] = useWardParam();
+  const wardId = hasCapability(permissions, "gradebookSelf")
+    ? wardParam
+    : undefined;
 
   // Every card's figures, in one request; each portal reads its own
   const summary = useDashboardSummary(todayIso, wardId);
@@ -171,39 +166,54 @@ export function DashboardHub() {
   // Who the learner widgets are about: the child chosen, else the one shown
   const learnerData = summary.data?.learner;
   const wards = learnerData?.wards;
+  // An account is a guardian when it has wards, whatever its role is called
+  const isParent = (wards?.length ?? 0) > 0;
   const shownId = wardId ?? learnerData?.active_student_id;
   const ward = wards?.find((w) => w.student_id === shownId);
   const learnerName = ward?.full_name ?? learnerData?.student_name;
   const learnerClass = ward?.class_name ?? learnerData?.class_name;
 
+  // The parts the server built; until it answers, those the grants bring
+  const expected = expectedSections(permissions);
+  const shows = summary.data
+    ? {
+        school: !!summary.data.school,
+        teacher: !!summary.data.teacher,
+        learner: !!summary.data.learner,
+      }
+    : expected;
+
   // Live counts for the tiles, from the summary the dashboard already loads
   const badges: DockBadges = {};
   const atRiskCount = school.atRisk.data?.total ?? 0;
-  if (seesSchool(role) && atRiskCount > 0)
+  if (shows.school && atRiskCount > 0)
     badges["at-risk"] = { label: `${atRiskCount} At-Risk`, tone: "warning" };
-  if (role === "teacher" && teacher.activeSession.data?.has_active_session)
+  if (shows.teacher && teacher.activeSession.data?.has_active_session)
     badges["live-session"] = {
       label: "Live Session",
       tone: "live",
       pulse: true,
     };
   const newResults = learner.testFeed.data?.summary.new_this_week ?? 0;
-  if (isLearnerRole(role) && newResults > 0)
+  if (shows.learner && newResults > 0)
     badges["new-results"] = { label: `${newResults} New`, tone: "violet" };
 
-  let subtitle: ReactNode = standard
-    ? PORTAL[role].intro
-    : "You're signed in, but your role has no dashboard yet.";
-  if (isParent && learnerName) {
+  const hasFeatures = features.modules.length + features.workflows.length > 0;
+  const showsAnything = hasFeatures || summary.data?.supported !== false;
+  const onlyLearner = !shows.school && !shows.teacher && !!learnerData;
+  let subtitle: ReactNode = showsAnything
+    ? intro(permissions, isParent)
+    : "You're signed in, but your role opens nothing here yet.";
+  if (onlyLearner && isParent && learnerName) {
     subtitle = (
       <>
         Viewing <span className="font-semibold text-white">{learnerName}</span>
         {learnerClass ? ` · ${learnerClass}` : ""} —{" "}
-        {PORTAL.parent.intro.toLowerCase()}
+        {intro(permissions, true).toLowerCase()}
       </>
     );
-  } else if (role === "student" && learnerClass) {
-    subtitle = `${learnerClass} · ${PORTAL.student.intro}`;
+  } else if (onlyLearner && learnerClass) {
+    subtitle = `${learnerClass} · ${intro(permissions, false)}`;
   }
 
   return (
@@ -211,7 +221,7 @@ export function DashboardHub() {
       <Hero
         now={now}
         name={user.name}
-        portal={standard ? `${PORTAL[role].label} portal` : undefined}
+        portal={user.role ? `${roleLabel(user.role)} portal` : undefined}
         institution={user.institution?.name}
         subtitle={subtitle}
         aside={
@@ -221,24 +231,20 @@ export function DashboardHub() {
             </div>
           ) : undefined
         }
-        search={
-          features.modules.length + features.workflows.length > 0 ? (
-            <FeatureSearch features={features} />
-          ) : undefined
-        }
+        search={hasFeatures ? <FeatureSearch features={features} /> : undefined}
       />
 
-      {standard ? (
+      {hasFeatures ? (
         <FeatureDock modules={features.modules} badges={badges} />
       ) : (
-        <CustomRoleNotice role={role} />
+        <NothingToShowNotice role={user.role} />
       )}
 
-      {seesSchool(role) && <AdminDashboard q={school} />}
-      {role === "teacher" && <TeacherDashboard q={teacher} now={now} />}
-      {isLearnerRole(role) && (
-        <LearnerDashboard q={learner} isParent={isParent} />
+      {shows.school && (
+        <AdminDashboard q={school} show={schoolCardAccess(permissions)} />
       )}
+      {shows.teacher && <TeacherDashboard q={teacher} now={now} />}
+      {shows.learner && <LearnerDashboard q={learner} isParent={isParent} />}
     </div>
   );
 }

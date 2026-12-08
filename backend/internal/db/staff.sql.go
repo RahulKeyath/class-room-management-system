@@ -234,9 +234,10 @@ func (q *Queries) CreateStaffProfile(ctx context.Context, arg CreateStaffProfile
 	return i, err
 }
 
-const deleteCourseAssignment = `-- name: DeleteCourseAssignment :execrows
+const deleteCourseAssignment = `-- name: DeleteCourseAssignment :one
 DELETE FROM course_assignments
 WHERE id = $1 AND institution_id = $2
+RETURNING id, academic_term_id, course_id, section_id, teacher_id
 `
 
 type DeleteCourseAssignmentParams struct {
@@ -244,12 +245,26 @@ type DeleteCourseAssignmentParams struct {
 	InstitutionID int32 `json:"institution_id"`
 }
 
-func (q *Queries) DeleteCourseAssignment(ctx context.Context, arg DeleteCourseAssignmentParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteCourseAssignment, arg.ID, arg.InstitutionID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+type DeleteCourseAssignmentRow struct {
+	ID             int64 `json:"id"`
+	AcademicTermID int32 `json:"academic_term_id"`
+	CourseID       int32 `json:"course_id"`
+	SectionID      int64 `json:"section_id"`
+	TeacherID      int64 `json:"teacher_id"`
+}
+
+// Returns what was removed, for the audit trail
+func (q *Queries) DeleteCourseAssignment(ctx context.Context, arg DeleteCourseAssignmentParams) (DeleteCourseAssignmentRow, error) {
+	row := q.db.QueryRow(ctx, deleteCourseAssignment, arg.ID, arg.InstitutionID)
+	var i DeleteCourseAssignmentRow
+	err := row.Scan(
+		&i.ID,
+		&i.AcademicTermID,
+		&i.CourseID,
+		&i.SectionID,
+		&i.TeacherID,
+	)
+	return i, err
 }
 
 const getCourse = `-- name: GetCourse :one
@@ -518,7 +533,11 @@ func (q *Queries) GetStaffProfileByUserID(ctx context.Context, userID int64) (St
 const getStaffWorkforce = `-- name: GetStaffWorkforce :one
 SELECT
     (SELECT COUNT(*) FROM staff_profiles sp JOIN users u ON sp.user_id = u.id
-     WHERE sp.institution_id = $1 AND sp.status = 'active' AND u.role = 'teacher') AS active_teachers,
+     WHERE sp.institution_id = $1 AND sp.status = 'active'
+       AND EXISTS (
+          SELECT 1 FROM roles r JOIN role_permissions rp ON rp.role_id = r.id
+          WHERE r.id = u.role_id AND r.status = 'active'
+            AND rp.permission_id IN ('attendance.mark', 'academics.grades', 'syllabus.deliver'))) AS active_teachers,
     (SELECT COUNT(DISTINCT sp.department_id) FROM staff_profiles sp
      WHERE sp.institution_id = $1 AND sp.status IN ('active', 'on_leave')) AS departments
 `
@@ -528,7 +547,8 @@ type GetStaffWorkforceRow struct {
 	Departments    int64 `json:"departments"`
 }
 
-// Teachers count by account role; departments by those still on the payroll
+// Teachers are staff whose role grants teaching delivery (as in
+// ListInstitutionTeachers); departments count those still on the payroll
 func (q *Queries) GetStaffWorkforce(ctx context.Context, institutionID int32) (GetStaffWorkforceRow, error) {
 	row := q.db.QueryRow(ctx, getStaffWorkforce, institutionID)
 	var i GetStaffWorkforceRow

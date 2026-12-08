@@ -51,7 +51,6 @@ import {
   SlidersHorizontal,
 } from "lucide-react";
 import { toast } from "sonner";
-import { INITIAL_ROLES, AVAILABLE_PERMISSIONS } from "../data/mock-roles";
 import { getRoleIcon, getRoleColorTokens } from "../lib/role-visuals";
 import type {
   UserRoleItem,
@@ -63,8 +62,8 @@ import { RoleDialog } from "./role-dialog";
 import { RoleDeleteDialog } from "./role-delete-dialog";
 import { RoleDetailsPanel } from "./role-details-panel";
 import { DepartmentManagerDialog } from "./department-manager-dialog";
-import { useRole } from "@/lib/role-context";
 import { api, apiErrorMessage, type DbInstitutionalRole } from "@/lib/api";
+import { useAuth } from "@/lib/auth-context";
 
 const mapDbRoleToItem = (dbRole: DbInstitutionalRole): UserRoleItem => ({
   id: String(dbRole.id),
@@ -83,15 +82,22 @@ const mapDbRoleToItem = (dbRole: DbInstitutionalRole): UserRoleItem => ({
 });
 
 export function RolesManager() {
+  const { user, refreshProfile } = useAuth();
+  // The signed-in account's own role: editing it changes this session's access
+  const isOwnRole = (role: { id: string; slug: string }) =>
+    Number(role.id) === user.role_id || role.slug === user.role;
+  // Reload the account's permissions so the portal follows its new grants at
+  // once (a role it can no longer sign in with signs it out)
+  const refreshOwnAccess = () => refreshProfile().catch(() => {});
+
   // Departments loaded directly from the database table 'departments'
   const [departments, setDepartments] = useState<string[]>([]);
   const [isLoadingDepartments, setIsLoadingDepartments] = useState(true);
 
-  // Permissions loaded directly from the database table 'permissions'
-  const [permissions, setPermissions] = useState<PermissionDefinition[]>(
-    AVAILABLE_PERMISSIONS,
-  );
-  const [isLoadingPermissions, setIsLoadingPermissions] = useState(false);
+  // The live permission catalog (GET /api/v1/permissions), so a permission
+  // the API adds appears in the editor without a frontend change
+  const [permissions, setPermissions] = useState<PermissionDefinition[]>([]);
+  const [isLoadingPermissions, setIsLoadingPermissions] = useState(true);
 
   // Institutional roles loaded directly from the database tables 'roles' and 'role_permissions'
   const [roles, setRoles] = useState<UserRoleItem[]>([]);
@@ -114,11 +120,10 @@ export function RolesManager() {
     try {
       setIsLoadingPermissions(true);
       const data = await api.getPermissions();
-      if (Array.isArray(data) && data.length > 0) {
-        setPermissions(data as PermissionDefinition[]);
-      }
+      if (Array.isArray(data)) setPermissions(data as PermissionDefinition[]);
     } catch (e) {
       console.error("Failed to load permissions from database:", e);
+      toast.error("Failed to load the permission catalog");
     } finally {
       setIsLoadingPermissions(false);
     }
@@ -178,8 +183,6 @@ export function RolesManager() {
     null,
   );
 
-  const { role: currentSessionRole, setRole: setSessionRole } = useRole();
-
   /* ── Derived Statistics ─────────────────────────────────── */
   const stats = useMemo(() => {
     const total = roles.length;
@@ -234,6 +237,7 @@ export function RolesManager() {
 
       const updatedItem = mapDbRoleToItem(updatedDbRole);
       setRoles((prev) => prev.map((r) => (r.id === roleId ? updatedItem : r)));
+      if (isOwnRole(target) || isOwnRole(updatedItem)) await refreshOwnAccess();
 
       toast.success(
         `Role '${target.name}' is now ${nextStatus === "active" ? "Activated" : "Deactivated"}`,
@@ -273,6 +277,8 @@ export function RolesManager() {
         setRoles((prev) =>
           prev.map((r) => (r.id === editingRole.id ? updatedItem : r)),
         );
+        if (isOwnRole(editingRole) || isOwnRole(updatedItem))
+          await refreshOwnAccess();
         toast.success(`Role '${formData.name}' updated in database`);
         setEditingRole(null);
       } else {
@@ -399,6 +405,8 @@ export function RolesManager() {
             updatedIds.includes(r.id) ? { ...r, status: nextStatus } : r,
           ),
         );
+        if (targets.some((r) => updatedIds.includes(r.id) && isOwnRole(r)))
+          await refreshOwnAccess();
       }
     }
   };

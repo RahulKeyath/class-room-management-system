@@ -8,13 +8,12 @@ import {
   ScrollText,
 } from "lucide-react";
 
-import { RoleNotice } from "@/components/route-role-guard";
+import { AccessUnavailableNotice } from "@/components/route-guard";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { api } from "@/lib/api";
+import { api, type GradebookScope } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
-import { ROUTE_ACCESS } from "@/modules/dashboard/feature-catalog";
-import { institutionalReportKey, isNotYourChild } from "../lib";
-import { useStudentParam } from "../student-param";
+import { institutionalReportKey, isNotYourChild, learnerKeys } from "../lib";
+import { useScopeParam, useStudentParam, useWardParam } from "../student-param";
 import {
   AdminStudentFilter,
   SelectedStudentBanner,
@@ -68,54 +67,43 @@ function PrintButton({ view, disabled }: { view: string; disabled: boolean }) {
 }
 
 /**
- * Faculty look up any student in a section they can see, and read their
- * report card or their tests one by one. A subject teacher sees only the tests
- * of the courses they teach the student; the report card is the class
- * teacher's. Administrators and staff see the school's report until they
- * search for a student.
+ * Graders look up any student in a section they can see, and read their
+ * report card or their tests one by one. Without gradebook oversight, a
+ * subject teacher sees only the tests of the courses they teach the student;
+ * the report card is the class teacher's. With oversight, the school's report
+ * shows until a student is searched for.
  */
 function FacultyReportCards() {
-  const { user } = useAuth();
-  const seesSchool = user.role === "admin" || user.role === "staff";
+  const { user, can } = useAuth();
+  const seesSchool = can("gradebook.oversight");
   const [termId, setTermId] = useState<number | undefined>();
   const [gradeId, setGradeId] = useState<number | undefined>();
   const [studentId, setStudentId] = useStudentParam();
   const overview = seesSchool && studentId === undefined;
   // Teachers open on the tests, which every teacher of the student may see
-  const [view, setView] = useState(
-    user.role === "teacher" ? "tests" : "report-card",
-  );
+  const [view, setView] = useState(seesSchool ? "report-card" : "tests");
 
   // Shares its cache with the feed; says whether every course may be seen
   const feed = useQuery({
-    queryKey: [
-      "gradebook",
-      "test-feed",
+    queryKey: learnerKeys.testFeed(
       user.institution_id,
       termId,
       studentId,
       undefined,
-    ],
+    ),
     queryFn: () =>
       api.getStudentTestFeed({ term_id: termId, student_id: studentId }),
     enabled: studentId !== undefined,
   });
   const subjectOnly = feed.data?.access === "subject";
   const shown = subjectOnly ? "tests" : view;
-  // A teacher's report card waits until the feed says they may see it, so a
-  // subject teacher never asks for one only to be refused
+  // Without oversight, the report card waits until the feed says it may be
+  // seen, so a subject teacher never asks for one only to be refused
   const cardAllowed =
-    studentId !== undefined &&
-    (user.role !== "teacher" || feed.data?.access === "full");
+    studentId !== undefined && (seesSchool || feed.data?.access === "full");
   // Shares its cache with the report card panel; read for the print button
   const card = useQuery({
-    queryKey: [
-      "gradebook",
-      "report-card",
-      user.institution_id,
-      termId,
-      studentId,
-    ],
+    queryKey: learnerKeys.reportCard(user.institution_id, termId, studentId),
     queryFn: () => api.getStudentReportCard(termId, studentId),
     enabled: cardAllowed && shown === "report-card",
   });
@@ -202,42 +190,54 @@ function FacultyReportCards() {
 }
 
 /**
- * A student's own results, or a parent's child's: every test once its results
- * are published, and the official report card for the term.
+ * A learner's own results, or a guardian's ward's: every test once its
+ * results are published, and the official report card for the term. In scope
+ * "self" (a tab beside the gradebook, for an account that also grades) the
+ * account's own are read as a learner's, never as a faculty look-up.
  */
-function LearnerResults() {
+function LearnerResults({ scope }: { scope?: GradebookScope }) {
   const { user } = useAuth();
+  const Heading = scope === "self" ? "h2" : "h1";
   const [termId, setTermId] = useState<number | undefined>();
-  const [wardParam, setWardId] = useStudentParam();
+  // A guardian's choice of ward; the server ignores it for a student, who
+  // always sees their own. Beside the gradebook, ?student_id= is the student
+  // faculty looked up, never a ward; for a learner alone it can only be an
+  // older link's ward.
+  const [wardId, setWardId] = useWardParam({
+    allowLegacyStudentParam: scope !== "self",
+  });
   const [view, setView] = useState("tests");
-  const isParent = user.role === "parent";
-  // Students always see their own, whatever the URL says
-  const wardId = isParent ? wardParam : undefined;
 
   // Both share their caches with the panels below; read here for the header,
   // the children to switch between and the print button. Either names the
   // children, so the switch stays when one fails, and while the next child's
   // results load.
   const card = useQuery({
-    queryKey: ["gradebook", "report-card", user.institution_id, termId, wardId],
-    queryFn: () => api.getStudentReportCard(termId, wardId),
+    queryKey: learnerKeys.reportCard(
+      user.institution_id,
+      termId,
+      wardId,
+      scope,
+    ),
+    queryFn: () => api.getStudentReportCard(termId, wardId, scope),
     placeholderData: keepPreviousData,
   });
   const feed = useQuery({
-    queryKey: [
-      "gradebook",
-      "test-feed",
+    queryKey: learnerKeys.testFeed(
       user.institution_id,
       termId,
       wardId,
       undefined,
-    ],
+      scope,
+    ),
     queryFn: () =>
-      api.getStudentTestFeed({ term_id: termId, student_id: wardId }),
+      api.getStudentTestFeed({ term_id: termId, student_id: wardId, scope }),
     placeholderData: keepPreviousData,
   });
   const student = card.data ?? feed.data;
   const wards = card.data?.wards ?? feed.data?.wards;
+  // A guardian is an account with wards, whatever its role is called
+  const isParent = (wards?.length ?? 0) > 0;
   // Only a child who is not theirs (a stale link) falls back to the first;
   // any other failure leaves the choice alone
   useEffect(() => {
@@ -252,10 +252,10 @@ function LearnerResults() {
     <Tabs value={view} onValueChange={setView} className="space-y-6">
       <div className="no-print flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
         <div>
-          <h1 className="flex items-center gap-2 text-2xl font-semibold">
+          <Heading className="flex items-center gap-2 text-2xl font-semibold">
             <Medal className="h-6 w-6 text-primary" />
             {isParent ? "Academic Results" : "My Results"}
-          </h1>
+          </Heading>
           <p className="flex items-center gap-1.5 text-sm text-muted-foreground">
             {student ? (
               <>
@@ -294,37 +294,49 @@ function LearnerResults() {
           key={`${termId}-${wardId}`}
           termId={termId}
           studentId={wardId}
+          scope={scope}
         />
       </TabsContent>
       <TabsContent value="report-card" className="mt-0">
-        <ReportCardPanel termId={termId} studentId={wardId} />
+        <ReportCardPanel termId={termId} studentId={wardId} scope={scope} />
       </TabsContent>
     </Tabs>
   );
 }
 
 /**
- * Results for whoever is signed in: faculty run the gradebook and look up any
- * student's results; students and parents see their own (or their child's).
+ * Results for whoever is signed in, by what their role grants: graders run
+ * the gradebook and look up students' results; an account with self-service
+ * sees its own (or its ward's), in a tab of its own when it also grades.
  */
 export function ResultsManager() {
-  const { user } = useAuth();
-  const seesSchool = user.role === "admin" || user.role === "staff";
+  const { can } = useAuth();
+  const seesSchool = can("gradebook.oversight");
+  // The faculty look-up only: a ward is kept apart (useWardParam)
   const [studentId] = useStudentParam();
+  // ?scope=self opens the account's own (or its ward's) results, on a reload
+  // or from a learner dashboard's link, as well as on picking the tab
+  const [scopeParam, setScopeParam] = useScopeParam();
   // Administrators and staff open on the school's results, as does anyone
   // arriving with a student chosen (from /performance, say)
-  const [tab, setTab] = useState(
+  const [facultyTab, setFacultyTab] = useState(
     seesSchool || studentId !== undefined ? "report-cards" : "gradebook",
   );
 
-  // Faculty are named outright, so a custom role (which the route turns away)
-  // never reaches the gradebook's faculty calls, even when this is mounted directly
-  const isFaculty =
-    user.role === "admin" || user.role === "staff" || user.role === "teacher";
-  if (user.role === "student" || user.role === "parent")
-    return <LearnerResults />;
-  if (!isFaculty)
-    return <RoleNotice allowed={ROUTE_ACCESS["/results"]} title="Results" />;
+  // Checked here too, so an account the route would turn away never reaches
+  // the gradebook's calls, even when this is mounted directly
+  const isFaculty = can({ any: ["academics.grades", "gradebook.oversight"] });
+  const hasSelf = can("gradebook.self");
+  if (!isFaculty && hasSelf) return <LearnerResults />;
+  if (!isFaculty) return <AccessUnavailableNotice title="Results" />;
+
+  const tab = scopeParam === "self" && hasSelf ? "self" : facultyTab;
+  // The ward and the faculty look-up each keep their own parameter, so
+  // switching leaves both as they were
+  const switchTab = (next: string) => {
+    if (next !== "self") setFacultyTab(next);
+    void setScopeParam(next === "self" ? "self" : undefined);
+  };
 
   return (
     <div className="space-y-6">
@@ -334,12 +346,12 @@ export function ResultsManager() {
           Results & Gradebook
         </h1>
         <p className="text-sm text-muted-foreground">
-          {user.role === "teacher"
+          {!seesSchool
             ? "Set assessments for the courses you teach, enter marks, publish results and review your students' tests."
             : "The school's published results grade by grade and subject by subject, any student's records, and the assessments behind them."}
         </p>
       </div>
-      <Tabs value={tab} onValueChange={setTab} className="space-y-4">
+      <Tabs value={tab} onValueChange={switchTab} className="space-y-4">
         <TabsList className="no-print w-full sm:w-auto">
           <TabsTrigger value="gradebook" className="gap-1.5">
             <FileSpreadsheet className="h-4 w-4" />
@@ -352,6 +364,12 @@ export function ResultsManager() {
             <ScrollText className="h-4 w-4" />
             {seesSchool ? "School & Student Results" : "Student Results"}
           </TabsTrigger>
+          {hasSelf && (
+            <TabsTrigger value="self" className="gap-1.5">
+              <GraduationCap className="h-4 w-4" />
+              My / Ward Results
+            </TabsTrigger>
+          )}
         </TabsList>
         <TabsContent value="gradebook" className="mt-0">
           <GradebookManager />
@@ -359,6 +377,11 @@ export function ResultsManager() {
         <TabsContent value="report-cards" className="mt-0">
           <FacultyReportCards />
         </TabsContent>
+        {hasSelf && (
+          <TabsContent value="self" className="mt-0">
+            <LearnerResults scope="self" />
+          </TabsContent>
+        )}
       </Tabs>
     </div>
   );

@@ -1,0 +1,193 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+
+import {
+  CAPABILITIES,
+  NO_PERMISSIONS,
+  PERMISSIONS as P,
+  PERMISSION_IDS,
+  gatePermissions,
+  hasCapability,
+  isPermissionId,
+  mayAssignRole,
+  satisfiesGate,
+  toPermissionSet,
+} from "../permissions";
+import { DEFAULT_GRANTS, customRole, grantsOf } from "./role-grants";
+
+const backend = (path: string) =>
+  readFileSync(
+    fileURLToPath(new URL(`../../../../backend/${path}`, import.meta.url)),
+    "utf8",
+  );
+
+/** The API's permission constants: Go name → id (internal/rbac/rbac.go). */
+function backendCatalog(): Map<string, string> {
+  const src = backend("internal/rbac/rbac.go");
+  const out = new Map<string, string>();
+  for (const m of src.matchAll(/^\s+(\w+)\s+Permission = "([^"]+)"/gm))
+    out.set(m[1], m[2]);
+  return out;
+}
+
+describe("the permission vocabulary", () => {
+  it("is exactly the API's catalog, so neither side can drift", () => {
+    const api = [...backendCatalog().values()].sort();
+    expect(api.length).toBeGreaterThan(20);
+    expect([...PERMISSION_IDS].sort()).toEqual(api);
+  });
+
+  it("names the default roles' grants as the API seeds them", () => {
+    const names = backendCatalog();
+    const src = backend("internal/role/default_roles.go");
+    const seeded: Record<string, string[]> = {};
+    for (const block of src.split(/\n\t\{\n/).slice(1)) {
+      const slug = block.match(/Slug:\s+"(\w+)"/)?.[1];
+      const grants = block.match(/Permissions: rbac\.Strings\(([\s\S]*?)\),/);
+      if (!slug || !grants) continue;
+      seeded[slug] = [...grants[1].matchAll(/rbac\.(\w+)/g)]
+        .map((m) => names.get(m[1]) ?? `unknown ${m[1]}`)
+        .sort();
+    }
+    const fixtures = Object.fromEntries(
+      Object.entries(DEFAULT_GRANTS).map(([slug, perms]) => [
+        slug,
+        [...perms].sort(),
+      ]),
+    );
+    expect(fixtures).toEqual(seeded);
+  });
+
+  it("knows its own ids", () => {
+    expect(isPermissionId("gradebook.oversight")).toBe(true);
+    expect(isPermissionId("gradebook.everything")).toBe(false);
+  });
+});
+
+describe("satisfiesGate", () => {
+  const grader = customRole(P.AcademicsGrades, P.StudentsView);
+
+  it("admits by any and by all", () => {
+    expect(satisfiesGate(grader, P.AcademicsGrades)).toBe(true);
+    expect(satisfiesGate(grader, P.GradebookOversight)).toBe(false);
+    expect(
+      satisfiesGate(grader, { any: [P.GradebookOversight, P.AcademicsGrades] }),
+    ).toBe(true);
+    expect(
+      satisfiesGate(grader, { all: [P.AcademicsGrades, P.StudentsView] }),
+    ).toBe(true);
+    expect(
+      satisfiesGate(grader, { all: [P.AcademicsGrades, P.StudentsEdit] }),
+    ).toBe(false);
+    // Both: every one of all, and one of any
+    expect(
+      satisfiesGate(grader, {
+        all: [P.StudentsView],
+        any: [P.SystemRoles, P.AcademicsGrades],
+      }),
+    ).toBe(true);
+    expect(
+      satisfiesGate(grader, { all: [P.StudentsView], any: [P.SystemRoles] }),
+    ).toBe(false);
+  });
+
+  it("fails closed: an empty gate, or no grants, admits nobody", () => {
+    expect(satisfiesGate(grantsOf("admin"), {})).toBe(false);
+    expect(satisfiesGate(grantsOf("admin"), { any: [], all: [] })).toBe(false);
+    expect(satisfiesGate(NO_PERMISSIONS, P.AttendanceSelf)).toBe(false);
+    expect(toPermissionSet(undefined)).toBe(NO_PERMISSIONS);
+    expect(toPermissionSet([])).toBe(NO_PERMISSIONS);
+  });
+
+  it("knows nothing of role keys", () => {
+    // A permission set is all that is checked; "admin" is not a permission
+    expect(satisfiesGate(toPermissionSet(["admin"]), P.SystemRoles)).toBe(
+      false,
+    );
+  });
+});
+
+describe("CAPABILITIES", () => {
+  it.each(Object.entries(CAPABILITIES))(
+    "%s names known permissions",
+    (_, gate) => {
+      const perms = gatePermissions(gate);
+      expect(perms.length).toBeGreaterThan(0);
+      for (const p of perms) expect(PERMISSION_IDS).toContain(p);
+    },
+  );
+
+  it("draws scopes as the API does", () => {
+    // Teachers grade and mark their own sections; they oversee nothing
+    const teacher = grantsOf("teacher");
+    expect(hasCapability(teacher, "grading")).toBe(true);
+    expect(hasCapability(teacher, "takeAttendance")).toBe(true);
+    expect(hasCapability(teacher, "gradebookOversight")).toBe(false);
+    expect(hasCapability(teacher, "attendanceOversight")).toBe(false);
+    expect(hasCapability(teacher, "manageCurriculum")).toBe(false);
+    // Learners only ever have self-service
+    for (const learner of [grantsOf("student"), grantsOf("parent")]) {
+      expect(hasCapability(learner, "gradebookSelf")).toBe(true);
+      expect(hasCapability(learner, "grading")).toBe(false);
+      expect(hasCapability(learner, "attendanceRegisters")).toBe(false);
+      expect(hasCapability(learner, "browseTimetables")).toBe(false);
+    }
+  });
+});
+
+describe("scheduling capabilities", () => {
+  it("draws scopes as the API does", () => {
+    for (const learner of [grantsOf("student"), grantsOf("parent")]) {
+      expect(hasCapability(learner, "viewMySchedule")).toBe(true);
+      expect(hasCapability(learner, "browseSchedules")).toBe(false);
+      expect(hasCapability(learner, "bookSchedules")).toBe(false);
+    }
+    const teacher = grantsOf("teacher");
+    expect(hasCapability(teacher, "browseSchedules")).toBe(true);
+    expect(hasCapability(teacher, "bookSchedules")).toBe(true);
+    expect(hasCapability(teacher, "manageScheduling")).toBe(false);
+    for (const role of ["admin", "staff", "exam_coordinator"] as const) {
+      expect(hasCapability(grantsOf(role), "manageScheduling")).toBe(true);
+      expect(hasCapability(grantsOf(role), "bookSchedules")).toBe(true);
+    }
+    // Booking alone still browses (the board holds it to its own bookings)
+    expect(hasCapability(customRole(P.SchedulingBook), "browseSchedules")).toBe(
+      true,
+    );
+    expect(hasCapability(customRole(P.SchedulingView), "bookSchedules")).toBe(
+      false,
+    );
+  });
+
+  it("are not system privileges", () => {
+    expect(
+      mayAssignRole(
+        customRole(P.StaffEdit),
+        [P.SchedulingManage, P.SchedulingBook],
+        "scheduler",
+      ),
+    ).toBe(true);
+  });
+});
+
+describe("mayAssignRole", () => {
+  const hr = customRole(P.StaffView, P.StaffEdit);
+  it("guards roles that administer access, as the API does", () => {
+    expect(mayAssignRole(hr, [P.AttendanceMark], "teacher")).toBe(true);
+    expect(mayAssignRole(hr, [], "observer")).toBe(true);
+    expect(mayAssignRole(hr, [P.SystemAudit], "auditor")).toBe(false);
+    expect(mayAssignRole(hr, [P.SystemRoles], "deputy")).toBe(false);
+    // The administrator role is guarded whatever it was left granting
+    expect(mayAssignRole(hr, [], "admin")).toBe(false);
+    expect(mayAssignRole(grantsOf("admin"), [P.SystemRoles], "admin")).toBe(
+      true,
+    );
+    expect(
+      mayAssignRole(customRole(P.SystemUsers), [P.SystemAudit], "auditor"),
+    ).toBe(true);
+    expect(
+      mayAssignRole(customRole(P.SystemUsers), [P.SystemRoles], "deputy"),
+    ).toBe(false);
+  });
+});

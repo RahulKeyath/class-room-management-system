@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Coffee, UtensilsCrossed } from "lucide-react";
 
 import type { DayOfWeek } from "@/lib/api";
+import { hasCapability, type PermissionSet } from "@/lib/permissions";
 
 export const DAY_LABELS: Record<DayOfWeek, string> = {
   1: "Monday",
@@ -22,20 +23,19 @@ export function todayDayOfWeek(): DayOfWeek {
   return (d === 0 ? 7 : d) as DayOfWeek;
 }
 
-// Roles the API lets view any section's or teacher's timetable
-export function canBrowseTimetables(role: string) {
-  return role === "admin" || role === "staff" || role === "teacher";
+// Whether the API lets the account view any section's or teacher's timetable
+export function canBrowseTimetables(perms: PermissionSet) {
+  return hasCapability(perms, "browseTimetables");
 }
 
-// Roles the API lets schedule, reschedule and remove classes
-export function canManageTimetable(role: string) {
-  return role === "admin" || role === "staff";
+// Whether the API lets the account schedule, reschedule and remove classes
+// and change the bell schedule
+export function canManageTimetable(perms: PermissionSet) {
+  return hasCapability(perms, "manageTimetable");
 }
 
-// Only administrators may change the bell schedule
-export function canManageBellSchedule(role: string) {
-  return role === "admin";
-}
+// The bell schedule is managed with the timetable (academics.timetable_manage)
+export const canManageBellSchedule = canManageTimetable;
 
 // "08:00 – 08:45"
 export function timeRange(start: string, end: string) {

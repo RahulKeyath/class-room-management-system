@@ -541,8 +541,7 @@ func validateCopy(req CopyCurriculumRequest) string {
 }
 
 func actorFrom(w http.ResponseWriter, r *http.Request) (Actor, bool) {
-	actor, ok := httpx.ActorFrom(w, r)
-	return Actor(actor), ok
+	return httpx.ActorFrom(w, r)
 }
 
 // writeServiceError maps domain errors to responses; anything else stays internal.

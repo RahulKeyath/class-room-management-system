@@ -1,5 +1,11 @@
 import { fetchAPI, queryString } from "./client";
 
+/**
+ * Whose results a learner request is about: "self" is the account's own
+ * student profile, or its linked ward, even for an account that also grades.
+ */
+export type GradebookScope = "self";
+
 /* ── Gradebook Types (Matching backend Go models) ─────────── */
 export type AssessmentType =
   | "exam"
@@ -467,13 +473,23 @@ export const gradebookApi = {
       body: JSON.stringify(payload),
     }),
   // A parent picks a child with studentId; faculty must name the student
-  getStudentReportCard: (termId?: number, studentId?: number) =>
+  // scope "self" reads the account's own results (or its ward's) even when it
+  // also grades; otherwise a grader's student_id is a faculty look-up
+  getStudentReportCard: (
+    termId?: number,
+    studentId?: number,
+    scope?: GradebookScope,
+  ) =>
     fetchAPI<StudentReportCard>(
-      `/api/v1/gradebook/report-card?${queryString({ term_id: termId, student_id: studentId })}`,
+      `/api/v1/gradebook/report-card?${queryString({ term_id: termId, student_id: studentId, scope })}`,
     ),
-  getPerformanceAnalytics: (termId?: number, studentId?: number) =>
+  getPerformanceAnalytics: (
+    termId?: number,
+    studentId?: number,
+    scope?: GradebookScope,
+  ) =>
     fetchAPI<PerformanceAnalytics>(
-      `/api/v1/gradebook/performance?${queryString({ term_id: termId, student_id: studentId })}`,
+      `/api/v1/gradebook/performance?${queryString({ term_id: termId, student_id: studentId, scope })}`,
     ),
   // School-wide reports, for administrators and staff
   getInstitutionalReportCard: (termId?: number) =>
@@ -489,6 +505,7 @@ export const gradebookApi = {
     student_id?: number;
     course_id?: number;
     status?: TestFeedFilter;
+    scope?: GradebookScope;
   }) =>
     fetchAPI<StudentTestFeedResponse>(
       `/api/v1/gradebook/test-feed?${queryString(params)}`,

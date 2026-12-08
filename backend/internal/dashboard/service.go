@@ -19,6 +19,8 @@ import (
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/attendance"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/db"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/gradebook"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/httpx"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/rbac"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/staff"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/student"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/tenant"
@@ -30,12 +32,28 @@ const dateLayout = "2006-01-02"
 // ErrNoCurrentTerm is returned, for a card, when the institution has no current term.
 var ErrNoCurrentTerm = errors.New("the institution has no current term")
 
-// Actor is the signed-in account a request is made by, taken from its token.
-type Actor struct {
-	InstitutionID int32
-	UserID        int64
-	Role          string
-}
+// Actor is the signed-in account a request is made by, with what its role grants.
+type Actor = httpx.Actor
+
+// Which permissions bring which part of the dashboard. A card is read only
+// for an actor whose role grants what the card's own route needs.
+var (
+	// The school's figures: any one of these brings the cards it permits
+	schoolPermissions = []rbac.Permission{
+		rbac.StudentsView, rbac.StudentsEdit, rbac.StaffView, rbac.StaffEdit,
+		rbac.AttendanceEdit, rbac.GradebookOversight,
+	}
+	// Teaching delivery brings the actor's own classes
+	teachingPermissions = []rbac.Permission{rbac.AttendanceMark, rbac.AcademicsGrades, rbac.SyllabusDeliver}
+	// School-wide oversight, which makes the teaching cards wait on actual teaching
+	oversightPermissions = []rbac.Permission{rbac.AttendanceEdit, rbac.GradebookOversight}
+	// Self-service brings the account's own learner (or its ward). Not
+	// academics.timetable_self, which teaching roles hold for their own week
+	learnerPermissions   = []rbac.Permission{rbac.AttendanceSelf, rbac.GradebookSelf, rbac.SyllabusSelf}
+	timetablePermissions = []rbac.Permission{
+		rbac.AcademicsTimetableSelf, rbac.AcademicsTimetable, rbac.AcademicsTimetableManage,
+	}
+)
 
 // Services are the domain services whose reads the dashboard gathers.
 type Services struct {
@@ -59,42 +77,70 @@ func NewService(pool *pgxpool.Pool, services Services) *Service {
 }
 
 // Summary gathers the actor's dashboard for a date, as it stands at now, in a
-// single transaction: the school's for administrators and staff, a teacher's
-// own, or a learner's for a student (always their own; studentID is ignored)
-// or a parent (the child studentID names, else their first). A custom role has
-// no dashboard, and nothing is read for it.
+// single transaction, from what the actor's role grants (whatever the role is
+// called):
 //
-// A card whose reads fail is left null, alone. Only a learner who cannot be
-// resolved fails the whole summary, as every learner card is about them: with
-// gradebook.ErrInvalidReference when studentID is not the parent's child, or
-// gradebook.ErrNoReportCard when the account has no student or children.
+//   - School: with any school permission, the cards those permissions open;
+//   - Teacher: with teaching delivery, the actor's own classes (for an actor
+//     who also oversees the school, only once they teach something);
+//   - Learner: with self-service, the account's own student profile, or the
+//     linked ward studentID names (else their first); studentID is ignored
+//     for a student.
+//
+// Supported is false, and nothing is read, for a role that grants none of
+// these. A card whose reads fail is left null, alone. Only a learner who
+// cannot be resolved fails the whole summary, as every learner card is about
+// them (gradebook.ErrInvalidReference when studentID is not the account's
+// ward, gradebook.ErrNoReportCard when it has no student profile or wards),
+// and only when nothing else is shown.
 func (s *Service) Summary(ctx context.Context, actor Actor, date time.Time, studentID *int64, now time.Time) (*Summary, error) {
 	resp := &Summary{Role: actor.Role, Date: date.Format(dateLayout)}
-	switch actor.Role {
-	case "admin", "staff", "teacher", "student", "parent":
-		resp.Supported = true
-	default:
+	school := actor.HasAny(schoolPermissions...)
+	teaching := actor.HasAny(teachingPermissions...)
+	learning := actor.HasAny(learnerPermissions...)
+	if !school && !teaching && !learning {
 		return resp, nil
 	}
+	resp.Supported = true
 
 	err := tenant.WithTenantTx(ctx, s.pool, actor.InstitutionID, func(tx pgx.Tx) error {
-		switch actor.Role {
-		case "admin", "staff":
+		if school {
 			resp.School = s.school(ctx, tx, actor, date)
-		case "teacher":
-			resp.Teacher = s.teacher(ctx, tx, actor, date, now)
-		default:
+		}
+		if teaching {
+			show := !actor.HasAny(oversightPermissions...)
+			if !show {
+				// Oversight already shows every class; the actor's own come
+				// on top only when they teach
+				teaches, err := db.New(tx).UserHasTeachingAssignments(ctx, db.UserHasTeachingAssignmentsParams{
+					UserID: actor.UserID, InstitutionID: actor.InstitutionID,
+				})
+				if err != nil {
+					return fmt.Errorf("failed to check teaching assignments: %w", err)
+				}
+				show = teaches
+			}
+			if show {
+				resp.Teacher = s.teacher(ctx, tx, actor, date, now)
+			}
+		}
+		if learning {
 			learner, err := s.learner(ctx, tx, actor, date, studentID, now)
-			if err != nil {
+			switch {
+			case err == nil:
+				resp.Learner = learner
+			case (resp.School != nil || resp.Teacher != nil) && errors.Is(err, gradebook.ErrNoReportCard):
+				// A staff account with self-service that is nobody's learner
+			default:
 				return err
 			}
-			resp.Learner = learner
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
+	resp.Supported = resp.School != nil || resp.Teacher != nil || resp.Learner != nil
 	return resp, nil
 }
 
@@ -130,6 +176,7 @@ func isDomainError(err error) bool {
 	for _, target := range []error{
 		ErrNoCurrentTerm,
 		attendance.ErrTermNotFound, attendance.ErrNoHistory, attendance.ErrStudentNotFound, attendance.ErrInvalidReference,
+		attendance.ErrNotAssigned, attendance.ErrOversightOnly,
 		timetable.ErrTermNotFound, timetable.ErrNoTimetable, timetable.ErrInvalidReference,
 		gradebook.ErrTermNotFound, gradebook.ErrNoReportCard, gradebook.ErrStudentNotFound,
 		gradebook.ErrInvalidReference, gradebook.ErrClassTeacherOnly, gradebook.ErrAdminOnly,
@@ -141,41 +188,63 @@ func isDomainError(err error) bool {
 	return false
 }
 
-// school is the school's day and standing.
+// school is the school's day and standing: each card only for an actor whose
+// role grants what the card's own page needs, and null otherwise.
 func (s *Service) school(ctx context.Context, tx pgx.Tx, actor Actor, date time.Time) *SchoolSummary {
 	inst := actor.InstitutionID
 	out := &SchoolSummary{}
-	out.StudentStats = card(ctx, tx, "student_stats", func(tx pgx.Tx) (*student.StudentStatsResponse, error) {
-		return s.svc.Students.InTx(tx).Stats(ctx, inst)
-	})
-	out.StaffStats = card(ctx, tx, "staff_stats", func(tx pgx.Tx) (*staff.StaffStatsResponse, error) {
-		return s.svc.Staff.InTx(tx).Stats(ctx, inst)
-	})
-	out.AttendanceStats = card(ctx, tx, "attendance_stats", func(tx pgx.Tx) (*attendance.StatsResponse, error) {
-		return s.svc.Attendance.InTx(tx).GetStats(ctx, inst, date, nil)
-	})
-	out.SectionsSummary = card(ctx, tx, "sections_summary", func(tx pgx.Tx) (*attendance.SectionsSummaryResponse, error) {
-		return s.svc.Attendance.InTx(tx).ListSectionsSummary(ctx, attendance.Actor(actor), date, nil, nil)
-	})
-	out.AtRisk = card(ctx, tx, "at_risk", func(tx pgx.Tx) (*AtRiskSummary, error) {
-		return atRisk(ctx, db.New(tx), inst)
-	})
-
-	// The report card and analytics share one load of the cohort
-	type overview struct {
-		report    *InstitutionalReport
-		analytics *InstitutionalAnalytics
+	if actor.HasAny(rbac.StudentsView, rbac.StudentsEdit) {
+		out.StudentStats = card(ctx, tx, "student_stats", func(tx pgx.Tx) (*student.StudentStatsResponse, error) {
+			return s.svc.Students.InTx(tx).Stats(ctx, inst)
+		})
 	}
-	if ov := card(ctx, tx, "institutional_overview", func(tx pgx.Tx) (*overview, error) {
-		report, analytics, err := s.svc.Gradebook.InTx(tx).SchoolOverview(ctx, gradebook.Actor(actor))
-		if err != nil {
-			return nil, err
+	if actor.HasAny(rbac.StaffView, rbac.StaffEdit) {
+		out.StaffStats = card(ctx, tx, "staff_stats", func(tx pgx.Tx) (*staff.StaffStatsResponse, error) {
+			return s.svc.Staff.InTx(tx).Stats(ctx, inst)
+		})
+	}
+	if actor.Has(rbac.AttendanceEdit) {
+		out.AttendanceStats = card(ctx, tx, "attendance_stats", func(tx pgx.Tx) (*attendance.StatsResponse, error) {
+			return s.svc.Attendance.InTx(tx).GetStats(ctx, actor, date, nil)
+		})
+		out.SectionsSummary = card(ctx, tx, "sections_summary", func(tx pgx.Tx) (*attendance.SectionsSummaryResponse, error) {
+			return s.svc.Attendance.InTx(tx).ListSectionsSummary(ctx, actor, date, nil, nil)
+		})
+		out.AtRisk = card(ctx, tx, "at_risk", func(tx pgx.Tx) (*AtRiskSummary, error) {
+			return atRisk(ctx, db.New(tx), inst)
+		})
+	}
+
+	if actor.Has(rbac.GradebookOversight) {
+		// The report card and analytics share one load of the cohort
+		type overview struct {
+			report    *InstitutionalReport
+			analytics *InstitutionalAnalytics
 		}
-		return &overview{report: institutionalReport(report), analytics: institutionalAnalytics(analytics)}, nil
-	}); ov != nil {
-		out.InstitutionalReport, out.InstitutionalAnalytics = ov.report, ov.analytics
+		if ov := card(ctx, tx, "institutional_overview", func(tx pgx.Tx) (*overview, error) {
+			report, analytics, err := s.svc.Gradebook.InTx(tx).SchoolOverview(ctx, actor)
+			if err != nil {
+				return nil, err
+			}
+			return &overview{report: institutionalReport(report), analytics: institutionalAnalytics(analytics)}, nil
+		}); ov != nil {
+			out.InstitutionalReport, out.InstitutionalAnalytics = ov.report, ov.analytics
+		}
 	}
 	return out
+}
+
+// ownClasses is the actor as their own teaching shows them: without the
+// school-wide oversight that would widen "my sections" to every section.
+func ownClasses(actor Actor) Actor {
+	own := actor
+	own.Permissions = make(rbac.Set, len(actor.Permissions))
+	for p := range actor.Permissions {
+		if p != rbac.AttendanceEdit && p != rbac.GradebookOversight {
+			own.Permissions[p] = struct{}{}
+		}
+	}
+	return own
 }
 
 // atRisk is the current term's lowest-attending students, with their number.
@@ -252,22 +321,30 @@ func institutionalAnalytics(a *gradebook.InstitutionalAnalyticsResponse) *Instit
 	}
 }
 
-// teacher is a teacher's day, sections and grading.
+// teacher is the actor's teaching day, sections and grading: each card only
+// for an actor whose role grants what the card's own page needs.
 func (s *Service) teacher(ctx context.Context, tx pgx.Tx, actor Actor, date, now time.Time) *TeacherSummary {
 	inst := actor.InstitutionID
+	own := ownClasses(actor)
 	out := &TeacherSummary{}
-	out.ActiveSession = card(ctx, tx, "active_session", func(tx pgx.Tx) (*attendance.ActiveSessionResponse, error) {
-		return s.svc.Attendance.InTx(tx).GetActiveSession(ctx, inst, actor.UserID, now)
-	})
-	out.MyDayTimetable = card(ctx, tx, "my_day_timetable", func(tx pgx.Tx) (*timetable.DayTimetableResponse, error) {
-		return s.svc.Timetable.InTx(tx).MyDayTimetable(ctx, inst, actor.UserID, actor.Role, date, nil, now)
-	})
-	out.SectionsSummary = card(ctx, tx, "sections_summary", func(tx pgx.Tx) (*attendance.SectionsSummaryResponse, error) {
-		return s.svc.Attendance.InTx(tx).ListSectionsSummary(ctx, attendance.Actor(actor), date, nil, nil)
-	})
-	out.Assessments = card(ctx, tx, "assessments", func(tx pgx.Tx) (*TeacherAssessments, error) {
-		return teacherAssessments(ctx, db.New(tx), actor)
-	})
+	if actor.HasAny(rbac.AttendanceView, rbac.AttendanceMark, rbac.AttendanceEdit) {
+		out.ActiveSession = card(ctx, tx, "active_session", func(tx pgx.Tx) (*attendance.ActiveSessionResponse, error) {
+			return s.svc.Attendance.InTx(tx).GetActiveSession(ctx, inst, actor.UserID, now)
+		})
+		out.SectionsSummary = card(ctx, tx, "sections_summary", func(tx pgx.Tx) (*attendance.SectionsSummaryResponse, error) {
+			return s.svc.Attendance.InTx(tx).ListSectionsSummary(ctx, own, date, nil, nil)
+		})
+	}
+	if actor.HasAny(timetablePermissions...) {
+		out.MyDayTimetable = card(ctx, tx, "my_day_timetable", func(tx pgx.Tx) (*timetable.DayTimetableResponse, error) {
+			return s.svc.Timetable.InTx(tx).MyDayTimetable(ctx, actor, date, nil, now)
+		})
+	}
+	if actor.HasAny(rbac.AcademicsGrades, rbac.GradebookOversight) {
+		out.Assessments = card(ctx, tx, "assessments", func(tx pgx.Tx) (*TeacherAssessments, error) {
+			return teacherAssessments(ctx, db.New(tx), actor)
+		})
+	}
 	return out
 }
 
@@ -353,22 +430,20 @@ func assessmentItem(row db.ListDashboardTeacherAssessmentsRow) gradebook.Assessm
 	return item
 }
 
-// learner is one learner's attendance, results and day. The learner is
-// resolved once, as the gradebook resolves them, and every card is about them.
+// learner is one learner's attendance, results and day: the account's own
+// student profile, or its ward. The learner is resolved once, from the
+// account's links, and every card is about them; each card is read only for
+// an actor whose role grants its self-service permission.
 func (s *Service) learner(ctx context.Context, tx pgx.Tx, actor Actor, date time.Time, studentID *int64, now time.Time) (*LearnerSummary, error) {
-	if actor.Role != "parent" {
-		// A student only ever sees themselves
-		studentID = nil
-	}
-	gbActor := gradebook.Actor(actor)
-	l, err := s.svc.Gradebook.InTx(tx).ResolveLearner(ctx, gbActor, studentID)
+	l, err := s.svc.Gradebook.InTx(tx).ResolveOwnLearner(ctx, actor, studentID)
 	if err != nil {
 		return nil, err
 	}
 	id := l.StudentID()
 	var chosen *int64
-	if actor.Role == "parent" {
-		// The other domains name the same child, and check again that it is theirs
+	if len(l.Wards()) > 0 {
+		// A guardian's: the other domains name the same child, and check
+		// again that it is theirs
 		chosen = &id
 	}
 	out := &LearnerSummary{
@@ -381,43 +456,49 @@ func (s *Service) learner(ctx context.Context, tx pgx.Tx, actor Actor, date time
 		out.Wards = []gradebook.WardItem{}
 	}
 
-	out.AttendanceSummary = card(ctx, tx, "attendance_summary", func(tx pgx.Tx) (*attendance.HistorySummary, error) {
-		history, err := s.svc.Attendance.InTx(tx).MyHistory(ctx, attendance.Actor(actor), chosen, nil)
-		if err != nil {
-			return nil, err
-		}
-		return &history.Summary, nil
-	})
-	report := card(ctx, tx, "report_card_summary", func(tx pgx.Tx) (*gradebook.StudentReportCardResponse, error) {
-		return s.svc.Gradebook.InTx(tx).LearnerReportCard(ctx, gbActor, l)
-	})
-	if report != nil {
-		out.ReportCard = learnerReportCard(report)
+	if actor.Has(rbac.AttendanceSelf) {
+		out.AttendanceSummary = card(ctx, tx, "attendance_summary", func(tx pgx.Tx) (*attendance.HistorySummary, error) {
+			history, err := s.svc.Attendance.InTx(tx).MyHistory(ctx, actor, chosen, nil)
+			if err != nil {
+				return nil, err
+			}
+			return &history.Summary, nil
+		})
 	}
-	out.Performance = card(ctx, tx, "performance_summary", func(tx pgx.Tx) (*LearnerPerformance, error) {
-		// Built on the report card above when it loaded
-		analytics, err := s.svc.Gradebook.InTx(tx).LearnerAnalytics(ctx, gbActor, l, report)
-		if err != nil {
-			return nil, err
+	if actor.Has(rbac.GradebookSelf) {
+		report := card(ctx, tx, "report_card_summary", func(tx pgx.Tx) (*gradebook.StudentReportCardResponse, error) {
+			return s.svc.Gradebook.InTx(tx).LearnerReportCard(ctx, actor, l)
+		})
+		if report != nil {
+			out.ReportCard = learnerReportCard(report)
 		}
-		return learnerPerformance(analytics), nil
-	})
-	out.TestFeed = card(ctx, tx, "test_feed_summary", func(tx pgx.Tx) (*LearnerTestFeed, error) {
-		feed, err := s.svc.Gradebook.InTx(tx).LearnerTestFeed(ctx, gbActor, l)
-		if err != nil {
-			return nil, err
-		}
-		return learnerTestFeed(feed), nil
-	})
-	out.MyDayTimetable = card(ctx, tx, "my_day_timetable", func(tx pgx.Tx) (*timetable.DayTimetableResponse, error) {
-		day, err := s.svc.Timetable.InTx(tx).MyDayTimetable(ctx, actor.InstitutionID, actor.UserID, actor.Role, date, chosen, now)
-		if err != nil {
-			return nil, err
-		}
-		// The summary lists the children once, above
-		day.Wards = nil
-		return day, nil
-	})
+		out.Performance = card(ctx, tx, "performance_summary", func(tx pgx.Tx) (*LearnerPerformance, error) {
+			// Built on the report card above when it loaded
+			analytics, err := s.svc.Gradebook.InTx(tx).LearnerAnalytics(ctx, actor, l, report)
+			if err != nil {
+				return nil, err
+			}
+			return learnerPerformance(analytics), nil
+		})
+		out.TestFeed = card(ctx, tx, "test_feed_summary", func(tx pgx.Tx) (*LearnerTestFeed, error) {
+			feed, err := s.svc.Gradebook.InTx(tx).LearnerTestFeed(ctx, actor, l)
+			if err != nil {
+				return nil, err
+			}
+			return learnerTestFeed(feed), nil
+		})
+	}
+	if actor.Has(rbac.AcademicsTimetableSelf) {
+		out.MyDayTimetable = card(ctx, tx, "my_day_timetable", func(tx pgx.Tx) (*timetable.DayTimetableResponse, error) {
+			day, err := s.svc.Timetable.InTx(tx).MyDayTimetable(ctx, actor, date, chosen, now)
+			if err != nil {
+				return nil, err
+			}
+			// The summary lists the children once, above
+			day.Wards = nil
+			return day, nil
+		})
+	}
 	return out, nil
 }
 

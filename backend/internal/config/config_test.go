@@ -33,6 +33,7 @@ func TestValidateProduction(t *testing.T) {
 		"wildcard origin":  func(c *Config) { c.AllowedOrigins = []string{"*"} },
 		"origin with path": func(c *Config) { c.AllowedOrigins = []string{"https://portal.example.edu/app"} },
 		"pool sizes":       func(c *Config) { c.DBMinConns = 30 },
+		"audit retention":  func(c *Config) { c.AuditRetentionMonths = -1 },
 	}
 	for name, mutate := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -74,6 +75,13 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if c.MigrationDatabaseURL != c.DatabaseURL {
 		t.Error("migration URL does not default to the database URL")
+	}
+	if c.AuditRetentionMonths != 24 {
+		t.Errorf("audit retention defaults to %d months, want 24", c.AuditRetentionMonths)
+	}
+	t.Setenv("AUDIT_RETENTION_MONTHS", "0")
+	if got := Load().AuditRetentionMonths; got != 0 {
+		t.Errorf("AUDIT_RETENTION_MONTHS=0 read as %d", got)
 	}
 
 	t.Setenv("APP_ENV", "development")

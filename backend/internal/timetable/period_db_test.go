@@ -17,6 +17,9 @@ import (
 	"github.com/pressly/goose/v3"
 
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/auth"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/httpx"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/rbac"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/role"
 	schema "github.com/RahulKeyath/class-room-management-system/backend/sql"
 )
 
@@ -191,15 +194,17 @@ func TestPeriodAdjustments(t *testing.T) {
 	t.Run("http", func(t *testing.T) {
 		h := NewHandler(f.service)
 		r := chi.NewRouter()
-		r.Use(auth.AuthMiddleware(testSecret))
-		r.With(RequireRole("admin")).Put("/periods/{id}", h.UpdatePeriod)
+		r.Use(auth.AuthMiddleware(testSecret, auth.WithPermissionsFor(func(c *auth.Claims) rbac.Set { return role.DefaultPermissionsFor(c.RoleSlug) })))
+		r.With(httpx.RequirePermission(rbac.AcademicsTimetableManage)).Put("/periods/{id}", h.UpdatePeriod)
 
-		for role, want := range map[string]int{"admin": http.StatusConflict, "staff": http.StatusForbidden, "teacher": http.StatusForbidden} {
+		// Changing the bell schedule needs academics.timetable_manage:
+		// administrators and staff by default
+		for slug, want := range map[string]int{"admin": http.StatusConflict, "staff": http.StatusConflict, "teacher": http.StatusForbidden, "student": http.StatusForbidden} {
 			body := strings.NewReader(`{"name":"Period 2","period_number":2,"start_time":"09:50","end_time":"10:45","is_break":false}`)
 			rec := httptest.NewRecorder()
-			r.ServeHTTP(rec, signedRequest(t, http.MethodPut, fmt.Sprintf("/periods/%d", p2.ID), body, f.institutionID, role))
+			r.ServeHTTP(rec, signedRequest(t, http.MethodPut, fmt.Sprintf("/periods/%d", p2.ID), body, f.institutionID, slug))
 			if rec.Code != want {
-				t.Errorf("%s: got status %d, want %d: %s", role, rec.Code, want, rec.Body)
+				t.Errorf("%s: got status %d, want %d: %s", slug, rec.Code, want, rec.Body)
 			}
 		}
 

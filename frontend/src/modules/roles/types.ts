@@ -12,7 +12,6 @@ export interface PermissionDefinition {
   category: string;
 }
 
-
 export interface UserRoleItem {
   id: string;
   name: string;

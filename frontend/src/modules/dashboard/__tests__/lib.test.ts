@@ -1,14 +1,14 @@
 import { describe, expect, it } from "vitest";
 
+import { NO_PERMISSIONS, PERMISSIONS as P } from "@/lib/permissions";
+import { customRole, grantsOf } from "@/lib/__tests__/role-grants";
 import {
   classPercentile,
-  isLearnerRole,
-  isStandardRole,
+  expectedSections,
   learnerAverage,
   localIsoDate,
   mean,
   ordinal,
-  seesSchool,
 } from "../lib";
 
 const card = (
@@ -114,20 +114,48 @@ describe("learnerAverage", () => {
   });
 });
 
-describe("roles", () => {
-  it("knows the five standard roles, and no others", () => {
-    for (const r of ["admin", "staff", "teacher", "student", "parent"])
-      expect(isStandardRole(r)).toBe(true);
-    for (const r of ["librarian", "", "Admin", "parent "])
-      expect(isStandardRole(r)).toBe(false);
+describe("expectedSections", () => {
+  it("brings the parts of the dashboard each role's grants open", () => {
+    expect(expectedSections(grantsOf("admin"))).toEqual({
+      school: true,
+      // An overseer's own teaching waits on the server, which knows if they teach
+      teacher: false,
+      learner: false,
+    });
+    expect(expectedSections(grantsOf("staff"))).toEqual({
+      school: true,
+      teacher: false,
+      learner: false,
+    });
+    // students.view brings the school's student figures to teachers too
+    expect(expectedSections(grantsOf("teacher"))).toEqual({
+      school: true,
+      teacher: true,
+      learner: false,
+    });
+    for (const learner of [grantsOf("student"), grantsOf("parent")])
+      expect(expectedSections(learner)).toEqual({
+        school: false,
+        teacher: false,
+        learner: true,
+      });
   });
 
-  it("splits the school's view from a learner's", () => {
-    expect(["admin", "staff"].every(seesSchool)).toBe(true);
-    expect(["teacher", "student", "parent", "librarian"].some(seesSchool)).toBe(
-      false,
-    );
-    expect(["student", "parent"].every(isLearnerRole)).toBe(true);
-    expect(["admin", "teacher", "librarian"].some(isLearnerRole)).toBe(false);
+  it("works for any role, by its grants alone", () => {
+    expect(expectedSections(customRole(P.AttendanceMark))).toEqual({
+      school: false,
+      teacher: true,
+      learner: false,
+    });
+    expect(expectedSections(customRole(P.GradebookOversight))).toEqual({
+      school: true,
+      teacher: false,
+      learner: false,
+    });
+    expect(expectedSections(NO_PERMISSIONS)).toEqual({
+      school: false,
+      teacher: false,
+      learner: false,
+    });
   });
 });

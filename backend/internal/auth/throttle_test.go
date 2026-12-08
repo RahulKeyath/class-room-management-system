@@ -54,3 +54,21 @@ func TestLoginThrottle(t *testing.T) {
 		t.Fatalf("after success: wait %v", w)
 	}
 }
+
+func TestThrottleKeysAreScopedToTheInstitution(t *testing.T) {
+	th := NewLoginThrottle()
+	const email = "student@gmail.com"
+	if a, b := throttleKey(1, email), throttleKey(2, email); a == b {
+		t.Fatalf("one key %q for two institutions", a)
+	}
+	// Locking the email out at one institution leaves its account at another alone
+	for i := 0; i < freeFailures+3; i++ {
+		th.Fail(throttleKey(2, email))
+	}
+	if w := th.Wait(throttleKey(2, email)); w == 0 {
+		t.Fatal("institution 2 is not throttled")
+	}
+	if w := th.Wait(throttleKey(1, email)); w != 0 {
+		t.Fatalf("institution 1 waits %v for failures at institution 2", w)
+	}
+}

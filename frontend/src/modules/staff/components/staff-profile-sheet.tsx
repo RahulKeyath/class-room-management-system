@@ -40,6 +40,7 @@ import {
 } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { api, apiErrorMessage, type CourseAssignment } from "@/lib/api";
+import { roleLabel } from "@/lib/role-label";
 import { useAuth } from "@/lib/auth-context";
 import { cn, initials } from "@/lib/utils";
 import {
@@ -398,11 +399,7 @@ export function StaffProfileSheet({
                       )}
                     </div>
                   ) : (
-                    <EmptyNote>
-                      {staff.role === "teacher"
-                        ? "No subjects assigned yet"
-                        : "No teaching duties"}
-                    </EmptyNote>
+                    <EmptyNote>No subjects assigned yet</EmptyNote>
                   )}
                 </ProfileSection>
 
@@ -412,7 +409,7 @@ export function StaffProfileSheet({
                     <Detail label="Department" value={staff.department_name} />
                     <Detail
                       label="Account role"
-                      value={<span className="capitalize">{staff.role}</span>}
+                      value={roleLabel(staff.role)}
                     />
                     <Detail
                       label="Qualification"

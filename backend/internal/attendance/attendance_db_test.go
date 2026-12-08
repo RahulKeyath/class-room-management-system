@@ -17,6 +17,9 @@ import (
 	"github.com/pressly/goose/v3"
 
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/auth"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/httpx"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/rbac"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/role"
 	schema "github.com/RahulKeyath/class-room-management-system/backend/sql"
 )
 
@@ -34,7 +37,7 @@ type school struct {
 }
 
 func (s school) admin() Actor {
-	return Actor{InstitutionID: s.institutionID, UserID: s.adminID, Role: "admin"}
+	return Actor{InstitutionID: s.institutionID, UserID: s.adminID, Role: "admin", Permissions: role.DefaultPermissionsFor("admin")}
 }
 
 // monday is a school day inside every fixture term.
@@ -181,7 +184,7 @@ func TestBatchUpsert(t *testing.T) {
 	// Re-submitting updates in place: still one record per student
 	req := batch(s.sectionID, nil, map[int64]AttendanceStatus{b: StatusAbsent})
 	req.Records[0].Remarks = "Fever"
-	resp, err := svc.SaveBatch(ctx, Actor{InstitutionID: s.institutionID, UserID: s.classTeacher, Role: "teacher"}, req, monday)
+	resp, err := svc.SaveBatch(ctx, Actor{InstitutionID: s.institutionID, UserID: s.classTeacher, Role: "teacher", Permissions: role.DefaultPermissionsFor("teacher")}, req, monday)
 	if err != nil {
 		t.Fatalf("resave: %v", err)
 	}
@@ -224,7 +227,7 @@ func TestBatchUpsert(t *testing.T) {
 		t.Errorf("daily %+v, period %+v", daily.Summary, periodRoster.Summary)
 	}
 
-	stats, err := svc.GetStats(ctx, s.institutionID, monday, nil)
+	stats, err := svc.GetStats(ctx, s.admin(), monday, nil)
 	if err != nil {
 		t.Fatalf("stats: %v", err)
 	}
@@ -243,7 +246,7 @@ func TestBatchUpsert(t *testing.T) {
 	}
 
 	// A student sees what was recorded
-	history, err := svc.MyHistory(ctx, Actor{InstitutionID: s.institutionID, UserID: s.studentUserID, Role: "student"}, nil, nil)
+	history, err := svc.MyHistory(ctx, Actor{InstitutionID: s.institutionID, UserID: s.studentUserID, Role: "student", Permissions: role.DefaultPermissionsFor("student")}, nil, nil)
 	if err != nil {
 		t.Fatalf("history: %v", err)
 	}
@@ -260,7 +263,7 @@ func TestBatchRules(t *testing.T) {
 	ctx := context.Background()
 	one := map[int64]AttendanceStatus{s.studentIDs[0]: StatusPresent}
 
-	other := Actor{InstitutionID: s.institutionID, UserID: s.otherTeacher, Role: "teacher"}
+	other := Actor{InstitutionID: s.institutionID, UserID: s.otherTeacher, Role: "teacher", Permissions: role.DefaultPermissionsFor("teacher")}
 	if _, err := svc.SaveBatch(ctx, other, batch(s.sectionID, nil, one), monday); !errors.Is(err, ErrNotAssigned) {
 		t.Errorf("unassigned teacher: got %v", err)
 	}
@@ -332,7 +335,7 @@ func TestInstitutionIsolation(t *testing.T) {
 	}
 
 	// North's totals and sections never include Beacon's records
-	stats, err := svc.GetStats(ctx, north.institutionID, monday, nil)
+	stats, err := svc.GetStats(ctx, north.admin(), monday, nil)
 	if err != nil {
 		t.Fatalf("stats: %v", err)
 	}
@@ -353,9 +356,9 @@ func TestInstitutionIsolation(t *testing.T) {
 	// Over HTTP, the institution comes from the token, never the request
 	h := NewHandler(svc)
 	r := chi.NewRouter()
-	r.Use(auth.AuthMiddleware(testSecret))
-	r.With(RequireRole("admin", "staff", "teacher")).Get("/roster", h.GetRoster)
-	r.With(RequireRole("admin", "staff", "teacher")).Post("/batch", h.SaveBatch)
+	r.Use(auth.AuthMiddleware(testSecret, auth.WithPermissionsFor(func(c *auth.Claims) rbac.Set { return role.DefaultPermissionsFor(c.RoleSlug) })))
+	r.With(httpx.RequireAnyPermission(rbac.AttendanceView, rbac.AttendanceMark, rbac.AttendanceEdit)).Get("/roster", h.GetRoster)
+	r.With(httpx.RequireAnyPermission(rbac.AttendanceMark, rbac.AttendanceEdit)).Post("/batch", h.SaveBatch)
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, signedRequest(t, http.MethodGet, fmt.Sprintf("/roster?section_id=%d&date=2026-11-16", beacon.sectionID), nil, north.institutionID, north.adminID, "admin"))

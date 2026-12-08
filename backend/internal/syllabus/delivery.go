@@ -6,7 +6,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/audit"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/db"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/rbac"
 )
 
 // summaryFilter narrows ListSectionCoursesProgressSummary.
@@ -91,13 +93,13 @@ func summarize(items []SectionCourseProgress) OversightSummary {
 }
 
 // ListTeachingClasses lists the (section, course) pairs of a term (the
-// current term by default) a teacher teaches, with how far each has got; an
-// administrator gets every pair.
+// current term by default) the actor teaches, with how far each has got; an
+// actor who manages the curriculum gets every pair.
 func (s *Service) ListTeachingClasses(ctx context.Context, actor Actor, termID *int32) (*TeachingResponse, error) {
 	var filter summaryFilter
-	switch actor.Role {
-	case roleAdmin:
-	case roleTeacher:
+	switch {
+	case manages(actor):
+	case actor.Has(rbac.SyllabusDeliver):
 		filter.teacher = &actor.UserID
 	default:
 		return nil, ErrDeliveryOnly
@@ -119,11 +121,11 @@ func (s *Service) ListTeachingClasses(ctx context.Context, actor Actor, termID *
 }
 
 // GetSectionCourseSyllabus is a section's checklist for a course: its chapters
-// and topics with what the section has covered. Administrators and staff may
-// see any section's; a teacher only those of courses they teach there. When
-// termID is given it must be the section's term.
+// and topics with what the section has covered. An actor with syllabus
+// oversight may see any section's; one who delivers the syllabus only those of
+// courses they teach there. When termID is given it must be the section's term.
 func (s *Service) GetSectionCourseSyllabus(ctx context.Context, actor Actor, sectionID int64, courseID int32, termID *int32) (*SectionSyllabusResponse, error) {
-	if !isFaculty(actor.Role) {
+	if !oversees(actor) && !delivers(actor) {
 		return nil, ErrDeliveryOnly
 	}
 	var resp *SectionSyllabusResponse
@@ -140,11 +142,11 @@ func (s *Service) GetSectionCourseSyllabus(ctx context.Context, actor Actor, sec
 			return err
 		}
 		mine := false
-		if actor.Role == roleTeacher {
+		if actor.Has(rbac.SyllabusDeliver) && !manages(actor) {
 			if mine, err = teaches(ctx, q, actor, sectionID, courseID); err != nil {
 				return err
 			}
-			if !mine {
+			if !mine && !oversees(actor) {
 				return ErrNotAssigned
 			}
 		}
@@ -155,12 +157,13 @@ func (s *Service) GetSectionCourseSyllabus(ctx context.Context, actor Actor, sec
 }
 
 // sectionSyllabus builds a SectionSyllabusResponse; mine says the actor
-// teaches the course in the section.
+// teaches the course in the section. It is editable by an actor who manages
+// the curriculum, or delivers it and teaches the course there.
 func sectionSyllabus(ctx context.Context, q *db.Queries, actor Actor, sec db.GetSyllabusSectionRow, course CourseRef, mine bool) (*SectionSyllabusResponse, error) {
 	resp := &SectionSyllabusResponse{
 		Term: sectionTerm(sec), Section: sectionRef(sec), Course: course,
 		TeacherNames: []string{}, Units: []UnitProgress{},
-		CanEdit: (actor.Role == roleAdmin || (actor.Role == roleTeacher && mine)) &&
+		CanEdit: (manages(actor) || (actor.Has(rbac.SyllabusDeliver) && mine)) &&
 			sec.Status == "active" && sec.TermStatus != "archived",
 	}
 	summary, err := listProgress(ctx, q, actor.InstitutionID, sec.AcademicTermID,
@@ -233,7 +236,8 @@ func groupUnits(rows []db.GetSectionCourseTopicsWithProgressRow) []courseUnits {
 
 // deliveryTarget checks a progress change against the section: it must be
 // one of the institution's, active, in an open term, of the chapter's grade
-// and term, and (for a teacher) one they teach the course in.
+// and term, and (unless the actor manages the curriculum) one they teach the
+// course in.
 func deliveryTarget(ctx context.Context, q *db.Queries, actor Actor, sectionID int64, termID, gradeID, courseID int32) (db.GetSyllabusSectionRow, error) {
 	sec, err := lookupSection(ctx, q, actor.InstitutionID, sectionID)
 	if err != nil {
@@ -248,7 +252,7 @@ func deliveryTarget(ctx context.Context, q *db.Queries, actor Actor, sectionID i
 	if err := checkTermOpen(sec.TermStatus); err != nil {
 		return sec, err
 	}
-	if actor.Role == roleTeacher {
+	if !manages(actor) {
 		ok, err := teaches(ctx, q, actor, sectionID, courseID)
 		if err != nil {
 			return sec, err
@@ -263,7 +267,7 @@ func deliveryTarget(ctx context.Context, q *db.Queries, actor Actor, sectionID i
 // SetTopicProgress marks a topic covered (or not) by a section, optionally
 // with a teaching note, answering with the section's checklist for the course.
 func (s *Service) SetTopicProgress(ctx context.Context, actor Actor, sectionID, topicID int64, isCompleted bool, remarks *string) (*SectionSyllabusResponse, error) {
-	if actor.Role != roleAdmin && actor.Role != roleTeacher {
+	if !delivers(actor) {
 		return nil, ErrDeliveryOnly
 	}
 	var resp *SectionSyllabusResponse
@@ -293,7 +297,13 @@ func (s *Service) SetTopicProgress(ctx context.Context, actor Actor, sectionID, 
 		if err != nil {
 			return err
 		}
-		resp, err = sectionSyllabus(ctx, q, actor, sec, course, actor.Role == roleTeacher)
+		if err := logProgress(ctx, q, actor, "syllabus.progress.topic_updated", sec, course, topic.Title, isCompleted, map[string]any{
+			"topic_id": topicID, "unit_id": topic.UnitID, "has_remarks": remarks != nil && *remarks != "",
+		}); err != nil {
+			return err
+		}
+		// deliveryTarget checked that an actor who does not manage teaches it
+		resp, err = sectionSyllabus(ctx, q, actor, sec, course, !manages(actor))
 		return err
 	})
 	return resp, err
@@ -302,7 +312,7 @@ func (s *Service) SetTopicProgress(ctx context.Context, actor Actor, sectionID, 
 // SetUnitProgress marks every topic of a chapter covered (or not) by a
 // section, answering with the section's checklist for the course.
 func (s *Service) SetUnitProgress(ctx context.Context, actor Actor, sectionID, unitID int64, isCompleted bool) (*SectionSyllabusResponse, error) {
-	if actor.Role != roleAdmin && actor.Role != roleTeacher {
+	if !delivers(actor) {
 		return nil, ErrDeliveryOnly
 	}
 	var resp *SectionSyllabusResponse
@@ -315,18 +325,47 @@ func (s *Service) SetUnitProgress(ctx context.Context, actor Actor, sectionID, u
 		if err != nil {
 			return err
 		}
-		if _, err := q.UpsertUnitProgress(ctx, db.UpsertUnitProgressParams{
+		topics, err := q.UpsertUnitProgress(ctx, db.UpsertUnitProgressParams{
 			InstitutionID: actor.InstitutionID, SectionID: sectionID, UnitID: unitID,
 			IsCompleted: isCompleted, UserID: actor.UserID,
-		}); err != nil {
+		})
+		if err != nil {
 			return fmt.Errorf("failed to record progress: %w", err)
 		}
 		course, err := lookupCourse(ctx, q, actor.InstitutionID, unit.CourseID)
 		if err != nil {
 			return err
 		}
-		resp, err = sectionSyllabus(ctx, q, actor, sec, course, actor.Role == roleTeacher)
+		if err := logProgress(ctx, q, actor, "syllabus.progress.unit_updated", sec, course, unit.Title, isCompleted, map[string]any{
+			"unit_id": unitID, "topics_updated": topics,
+		}); err != nil {
+			return err
+		}
+		// deliveryTarget checked that an actor who does not manage teaches it
+		resp, err = sectionSyllabus(ctx, q, actor, sec, course, !manages(actor))
 		return err
 	})
 	return resp, err
+}
+
+// logProgress records a section's progress on a topic or a whole chapter.
+func logProgress(ctx context.Context, q *db.Queries, actor Actor, action string, sec db.GetSyllabusSectionRow,
+	course CourseRef, title string, isCompleted bool, metadata map[string]any) error {
+	status := "pending"
+	if isCompleted {
+		status = "completed"
+	}
+	metadata["section_id"] = sec.ID
+	metadata["course_id"] = course.ID
+	metadata["status"] = status
+	return audit.LogTx(ctx, q, audit.Event{
+		InstitutionID: actor.InstitutionID,
+		Category:      audit.CategorySyllabus,
+		Action:        action,
+		ResourceType:  "section",
+		ResourceID:    audit.ID(sec.ID),
+		ResourceLabel: sec.ClassName,
+		Summary:       fmt.Sprintf("Marked %s %s in %s (%s)", title, status, sec.ClassName, course.Name),
+		Metadata:      metadata,
+	})
 }

@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
 
 import {
@@ -6,6 +7,13 @@ import {
   type StaffRole,
   type StaffStatus,
 } from "@/lib/api";
+import { useAuth } from "@/lib/auth-context";
+import {
+  LEARNER_ROLE_SLUGS,
+  hasCapability,
+  mayAssignRole,
+  type PermissionSet,
+} from "@/lib/permissions";
 
 export { formatDate, useDebouncedValue } from "@/modules/students/lib";
 
@@ -30,19 +38,55 @@ export const EMPLOYMENT_LABELS: Record<EmploymentType, string> = {
   visiting: "Visiting",
 };
 
-export const ROLE_LABELS: Record<StaffRole, string> = {
-  teacher: "Teacher",
-  staff: "Staff",
-};
-
-// Roles the API lets view, onboard and edit staff
-export function canManageStaff(role: string) {
-  return role === "admin" || role === "staff";
+// Whether the API lets the account onboard and edit staff (staff.edit)
+export function canManageStaff(perms: PermissionSet) {
+  return hasCapability(perms, "manageStaff");
 }
 
-// Roles the API lets manage the course catalog and teaching assignments
-export function canAssignCourses(role: string) {
-  return role === "admin";
+// Whether the API lets the account manage the course catalog and teaching
+// assignments (academics.courses)
+export function canAssignCourses(perms: PermissionSet) {
+  return hasCapability(perms, "manageCourses");
+}
+
+/** A role a staff member may be given, as the role picker lists it. */
+export interface RoleOption {
+  slug: StaffRole;
+  name: string;
+  description: string;
+  /** Whether the signed-in account may hand it out (or take it away) */
+  assignable: boolean;
+}
+
+/**
+ * The institution's roles a staff member could hold: every active role but
+ * the learner ones, each marked with whether the signed-in account may hand it
+ * out. A role administering access (system.*) takes system.roles to assign,
+ * as the API checks (rbac.MayAssign).
+ */
+export function useRoleOptions(enabled = true) {
+  const { user, permissions } = useAuth();
+  const roles = useQuery({
+    queryKey: ["institutional-roles", user.institution_id],
+    queryFn: api.getInstitutionalRoles,
+    enabled,
+    staleTime: 60_000,
+  });
+  const options = useMemo<RoleOption[]>(
+    () =>
+      (roles.data ?? [])
+        .filter(
+          (r) => r.status === "active" && !LEARNER_ROLE_SLUGS.includes(r.slug),
+        )
+        .map((r) => ({
+          slug: r.slug,
+          name: r.name,
+          description: r.description,
+          assignable: mayAssignRole(permissions, r.permissions, r.slug),
+        })),
+    [roles.data, permissions],
+  );
+  return { options, isLoading: roles.isLoading, isError: roles.isError };
 }
 
 // "Class Teacher: G1-A • 3 Subjects", or whichever part applies

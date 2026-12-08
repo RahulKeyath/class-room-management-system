@@ -5,6 +5,7 @@ import {
   Activity,
   AlertCircle,
   CheckCircle2,
+  GraduationCap,
   Info,
   Layers,
   ListChecks,
@@ -13,6 +14,7 @@ import {
   Target,
   TrendingDown,
   TrendingUp,
+  Users,
   type LucideIcon,
 } from "lucide-react";
 import {
@@ -37,7 +39,7 @@ import {
   type TooltipProps,
 } from "recharts";
 
-import { RoleNotice } from "@/components/route-role-guard";
+import { AccessUnavailableNotice } from "@/components/route-guard";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -48,10 +50,12 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   api,
   apiErrorMessage,
   type AssessmentType,
+  type GradebookScope,
   type MasteryTier,
   type ModalityPerformance,
   type PerformanceAnalytics,
@@ -60,9 +64,13 @@ import {
 } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import { cn } from "@/lib/utils";
-import { ROUTE_ACCESS } from "@/modules/dashboard/feature-catalog";
-import { isClassTeacherOnly, isNotYourChild, typeLabel } from "../lib";
-import { useStudentParam } from "../student-param";
+import {
+  isClassTeacherOnly,
+  isNotYourChild,
+  learnerKeys,
+  typeLabel,
+} from "../lib";
+import { useScopeParam, useStudentParam, useWardParam } from "../student-param";
 import {
   AdminStudentFilter,
   SelectedStudentBanner,
@@ -593,14 +601,12 @@ function ClassTeacherOnly({
   const navigate = useNavigate();
   // The feed of their own courses, which they may see, names the student
   const feed = useQuery({
-    queryKey: [
-      "gradebook",
-      "test-feed",
+    queryKey: learnerKeys.testFeed(
       user.institution_id,
       termId,
       studentId,
       undefined,
-    ],
+    ),
     queryFn: () =>
       api.getStudentTestFeed({ term_id: termId, student_id: studentId }),
   });
@@ -622,7 +628,11 @@ function ClassTeacherOnly({
           variant="outline"
           className="mt-2"
           onClick={() =>
-            navigate({ to: "/results", search: { student_id: studentId } })
+            // The faculty look-up, on /results' student results tab
+            navigate({
+              to: "/results",
+              search: { student_id: studentId, scope: undefined },
+            })
           }
         >
           <ListChecks className="mr-2 h-4 w-4" />
@@ -636,20 +646,22 @@ function ClassTeacherOnly({
 function AnalyticsPanel({
   termId,
   studentId,
+  scope,
 }: {
   termId: number | undefined;
   studentId: number | undefined;
+  /** "self": the account's own (or its ward's), even when it also grades */
+  scope?: GradebookScope;
 }) {
   const { user } = useAuth();
   const analytics = useQuery({
-    queryKey: [
-      "gradebook",
-      "performance",
+    queryKey: learnerKeys.performance(
       user.institution_id,
       termId,
       studentId,
-    ],
-    queryFn: () => api.getPerformanceAnalytics(termId, studentId),
+      scope,
+    ),
+    queryFn: () => api.getPerformanceAnalytics(termId, studentId, scope),
     // A refusal stands; retrying it would only delay the explanation
     retry: (failures, err) => !isClassTeacherOnly(err) && failures < 3,
   });
@@ -680,61 +692,97 @@ function AnalyticsPanel({
   return <PerformanceDashboard data={analytics.data} />;
 }
 
-/** Performance analytics for whoever is signed in. */
+/** Performance analytics for whoever is signed in, by what their role grants. */
 export function PerformanceManager() {
-  const { user } = useAuth();
+  const { user, can } = useAuth();
   const [termId, setTermId] = useState<number | undefined>();
   const [gradeId, setGradeId] = useState<number | undefined>();
-  const [studentParam, setStudentId] = useStudentParam();
-  // Named outright, so a custom role (which the route turns away) is neither,
-  // and calls nothing, even when this is mounted directly
-  const isFaculty =
-    user.role === "admin" || user.role === "staff" || user.role === "teacher";
-  const isLearner = user.role === "student" || user.role === "parent";
-  const seesSchool = user.role === "admin" || user.role === "staff";
-  // Students always see their own, whatever the URL says
-  const studentId = user.role === "student" ? undefined : studentParam;
+  // Checked here too, so an account the route would turn away calls nothing,
+  // even when this is mounted directly
+  const canGrade = can({ any: ["academics.grades", "gradebook.oversight"] });
+  const hasSelf = can("gradebook.self");
+  // A grader's chosen student, and apart from it a guardian's chosen ward
+  // (the server ignores the ward for a student, who always sees their own).
+  // Only for an account that does not grade can ?student_id= be a ward: an
+  // older link's.
+  const [studentId, setStudentId] = useStudentParam();
+  const [wardId, setWardId] = useWardParam({
+    allowLegacyStudentParam: !canGrade,
+  });
+  // An account that both grades and has self-service switches between the
+  // two, in ?scope=self so a reload or a learner dashboard's link lands on
+  // its own; the permissions decide, the choice only picks between what they
+  // allow
+  const [scopeParam, setScopeParam] = useScopeParam();
+  const activeMode =
+    canGrade && hasSelf
+      ? scopeParam === "self"
+        ? "self"
+        : "faculty"
+      : canGrade
+        ? "faculty"
+        : "self";
+  const isFaculty = canGrade && activeMode === "faculty";
+  const isLearner = hasSelf && activeMode === "self";
+  const seesSchool = isFaculty && can("gradebook.oversight");
+  // Read as a learner's even by an account that also grades
+  const scope: GradebookScope | undefined =
+    isLearner && canGrade ? "self" : undefined;
+  // The ward and the faculty look-up each keep their own parameter, so
+  // switching leaves both as they were
+  const switchMode = (next: string) =>
+    void setScopeParam(next === "self" ? "self" : undefined);
 
-  // For parents, the response names the wards to switch between
+  // For guardians, the response names the wards to switch between
   const own = useQuery({
-    queryKey: [
-      "gradebook",
-      "performance",
+    queryKey: learnerKeys.performance(
       user.institution_id,
       termId,
-      studentId,
-    ],
-    queryFn: () => api.getPerformanceAnalytics(termId, studentId),
+      wardId,
+      scope,
+    ),
+    queryFn: () => api.getPerformanceAnalytics(termId, wardId, scope),
     enabled: isLearner,
     // The children stay listed while the next one's analytics load
     placeholderData: keepPreviousData,
   });
   // Shares its cache with the panel below; names the student chosen
   const chosen = useQuery({
-    queryKey: [
-      "gradebook",
-      "performance",
-      user.institution_id,
-      termId,
-      studentId,
-    ],
+    queryKey: learnerKeys.performance(user.institution_id, termId, studentId),
     queryFn: () => api.getPerformanceAnalytics(termId, studentId),
     enabled: seesSchool && studentId !== undefined,
   });
   // Only a child who is not theirs (a stale link) falls back to the first;
   // any other failure leaves the choice alone
   useEffect(() => {
-    if (isLearner && studentId !== undefined && isNotYourChild(own.error))
-      setStudentId(undefined);
-  }, [isLearner, studentId, own.error, setStudentId]);
+    if (isLearner && wardId !== undefined && isNotYourChild(own.error))
+      setWardId(undefined);
+  }, [isLearner, wardId, own.error, setWardId]);
 
   if (!isFaculty && !isLearner)
-    return (
-      <RoleNotice allowed={ROUTE_ACCESS["/performance"]} title="Performance" />
-    );
+    return <AccessUnavailableNotice title="Performance" />;
+  // A query switched off keeps its last data as a placeholder: only the
+  // learner view reads it
+  const ownData = isLearner ? own.data : undefined;
 
   return (
     <div className="space-y-6">
+      {canGrade && hasSelf && (
+        <Tabs value={activeMode} onValueChange={switchMode}>
+          <TabsList className="w-full sm:w-auto">
+            <TabsTrigger value="faculty" className="gap-1.5">
+              <Users className="h-4 w-4" />
+              {can("gradebook.oversight")
+                ? "School / Student Analytics"
+                : "Student Analytics"}
+            </TabsTrigger>
+            <TabsTrigger value="self" className="gap-1.5">
+              <GraduationCap className="h-4 w-4" />
+              My / Ward Analytics
+            </TabsTrigger>
+          </TabsList>
+        </Tabs>
+      )}
       {/* Administrators' filters need a row of their own */}
       <div
         className={cn(
@@ -745,8 +793,8 @@ export function PerformanceManager() {
         <div>
           <h1 className="text-2xl font-semibold">Performance Analytics</h1>
           <p className="text-sm text-muted-foreground">
-            {own.data
-              ? `${own.data.student_name}${own.data.class_name ? ` · ${own.data.class_name}` : ""} · measured against your own record`
+            {ownData
+              ? `${ownData.student_name}${ownData.class_name ? ` · ${ownData.class_name}` : ""} · measured against your own record`
               : seesSchool && studentId === undefined
                 ? "The school's mastery, grade by grade, by kind of assessment and month by month; find a student to see their own"
                 : isFaculty
@@ -755,11 +803,11 @@ export function PerformanceManager() {
           </p>
         </div>
         <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
-          {user.role === "parent" && own.data && (
+          {ownData && ownData.wards && ownData.wards.length > 0 && (
             <WardSelect
-              wards={own.data.wards}
-              value={studentId ?? own.data.student_id}
-              onChange={setStudentId}
+              wards={ownData.wards}
+              value={wardId ?? ownData.student_id}
+              onChange={setWardId}
             />
           )}
           {seesSchool ? (
@@ -788,7 +836,9 @@ export function PerformanceManager() {
           )}
         </div>
       </div>
-      {seesSchool && studentId === undefined ? (
+      {isLearner ? (
+        <AnalyticsPanel termId={termId} studentId={wardId} scope={scope} />
+      ) : seesSchool && studentId === undefined ? (
         <InstitutionalPerformanceDashboard termId={termId} gradeId={gradeId} />
       ) : isFaculty && studentId === undefined ? (
         <p className="rounded-2xl border border-dashed border-border py-16 text-center text-sm text-muted-foreground">

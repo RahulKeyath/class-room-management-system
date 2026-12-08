@@ -2,19 +2,23 @@ package auth
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/db"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/rbac"
 )
 
 const testSecret = "test-secret"
@@ -45,6 +49,41 @@ func TestPasswordHashRoundTrip(t *testing.T) {
 	}
 	if VerifyPassword("Admin#2026", "") {
 		t.Error("empty hash was accepted")
+	}
+}
+
+func TestLoginRequiresAnInstitution(t *testing.T) {
+	// Refused before the service is reached: the handler has none
+	h := &Handler{throttle: NewLoginThrottle()}
+	for name, body := range map[string]string{
+		"no institution":       `{"email":"e.vance@northgate.edu","password":"Admin#2026"}`,
+		"institution zero":     `{"institution_id":0,"email":"e.vance@northgate.edu","password":"Admin#2026"}`,
+		"negative institution": `{"institution_id":-4,"email":"e.vance@northgate.edu","password":"Admin#2026"}`,
+		"blank email":          `{"institution_id":1,"email":"   ","password":"Admin#2026"}`,
+		"no password":          `{"institution_id":1,"email":"e.vance@northgate.edu"}`,
+		"institution as text":  `{"institution_id":"1","email":"e.vance@northgate.edu","password":"Admin#2026"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			h.Login(rec, httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(body)))
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400 (body %s)", rec.Code, rec.Body)
+			}
+			var res map[string]string
+			if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil || res["error"] == "" {
+				t.Fatalf("body = %s", rec.Body)
+			}
+		})
+	}
+}
+
+func TestServiceLoginWithoutAnInstitutionIsInvalidCredentials(t *testing.T) {
+	// No queries: an unnamed institution is refused before any lookup
+	s := &Service{}
+	for _, id := range []int32{0, -1} {
+		if _, err := s.Login(context.Background(), id, "e.vance@northgate.edu", "Admin#2026"); !errors.Is(err, ErrInvalidCredentials) {
+			t.Errorf("institution %d: %v, want ErrInvalidCredentials", id, err)
+		}
 	}
 }
 
@@ -166,7 +205,10 @@ func cacheService(load func(ctx context.Context, userID int64) (db.GetUserSessio
 }
 
 func activeSession(version int32) db.GetUserSessionRow {
-	return db.GetUserSessionRow{InstitutionID: pgtype.Int4{Int32: 3, Valid: true}, Role: "admin", Status: statusActive, TokenVersion: version}
+	return db.GetUserSessionRow{
+		InstitutionID: pgtype.Int4{Int32: 3, Valid: true}, RoleID: pgtype.Int4{Int32: 11, Valid: true},
+		Role: "admin", Status: statusActive, TokenVersion: version, RoleStatus: statusActive,
+	}
 }
 
 func TestValidateSessionCoalescesConcurrentMisses(t *testing.T) {
@@ -319,5 +361,267 @@ func TestSessionCacheDropsExpiredEntriesFirst(t *testing.T) {
 		if _, ok := s.sessions[id]; !ok {
 			t.Fatalf("live session %d was evicted while expired ones could go", id)
 		}
+	}
+}
+
+func TestValidateSessionRefusesWhatTheAccountNoLongerHolds(t *testing.T) {
+	for name, mutate := range map[string]func(*db.GetUserSessionRow){
+		"suspended account":     func(s *db.GetUserSessionRow) { s.Status = "suspended" },
+		"deactivated role":      func(s *db.GetUserSessionRow) { s.RoleStatus = "inactive" },
+		"another role":          func(s *db.GetUserSessionRow) { s.RoleID = pgtype.Int4{Int32: 12, Valid: true} },
+		"no role":               func(s *db.GetUserSessionRow) { s.RoleID = pgtype.Int4{} },
+		"renamed role key":      func(s *db.GetUserSessionRow) { s.Role = "principal" },
+		"another institution":   func(s *db.GetUserSessionRow) { s.InstitutionID = pgtype.Int4{Int32: 4, Valid: true} },
+		"revoked tokens":        func(s *db.GetUserSessionRow) { s.TokenVersion = 1 },
+		"institution forgotten": func(s *db.GetUserSessionRow) { s.InstitutionID = pgtype.Int4{} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			session := activeSession(0)
+			mutate(&session)
+			s := cacheService(func(context.Context, int64) (db.GetUserSessionRow, error) { return session, nil })
+			claims := testClaims()
+			if err := s.ValidateSession(context.Background(), &claims); !errors.Is(err, ErrSessionRevoked) {
+				t.Fatalf("ValidateSession = %v, want ErrSessionRevoked", err)
+			}
+		})
+	}
+	s := cacheService(func(context.Context, int64) (db.GetUserSessionRow, error) { return activeSession(0), nil })
+	claims := testClaims()
+	if err := s.ValidateSession(context.Background(), &claims); err != nil {
+		t.Fatalf("matching session refused: %v", err)
+	}
+}
+
+// roleService is a Service whose role reads are load, counted.
+func roleService(load func(roleID, institutionID int32) (db.GetRoleWithPermissionsByIDRow, error)) (*Service, *atomic.Int32) {
+	var reads atomic.Int32
+	s := cacheService(nil)
+	s.roles = make(map[int32]cachedRole)
+	s.loadRole = func(_ context.Context, roleID, institutionID int32) (db.GetRoleWithPermissionsByIDRow, error) {
+		reads.Add(1)
+		return load(roleID, institutionID)
+	}
+	return s, &reads
+}
+
+func roleRow(status string, perms ...string) db.GetRoleWithPermissionsByIDRow {
+	return db.GetRoleWithPermissionsByIDRow{ID: 11, InstitutionID: 3, Slug: "exam_coordinator", Status: status, Permissions: perms}
+}
+
+func TestRolePermissionsAreCachedPerRoleAndInvalidated(t *testing.T) {
+	var perms atomic.Value
+	perms.Store([]string{"attendance.mark", "attendance.view"})
+	s, reads := roleService(func(roleID, institutionID int32) (db.GetRoleWithPermissionsByIDRow, error) {
+		return roleRow(statusActive, perms.Load().([]string)...), nil
+	})
+	ctx := context.Background()
+
+	// Every account of the role is answered from one read
+	for range 100 {
+		got, err := s.RolePermissions(ctx, 3, 11)
+		if err != nil || !got.Has(rbac.AttendanceMark) {
+			t.Fatalf("RolePermissions = %v, %v", got, err)
+		}
+	}
+	if n := reads.Load(); n != 1 {
+		t.Fatalf("%d reads for 100 requests of one role, want 1", n)
+	}
+
+	// An edit invalidates the role: the very next request sees the new grants
+	perms.Store([]string{"attendance.view"})
+	s.InvalidateRole(11)
+	got, err := s.RolePermissions(ctx, 3, 11)
+	if err != nil || got.Has(rbac.AttendanceMark) || !got.Has(rbac.AttendanceView) {
+		t.Fatalf("after the edit: %v, %v", got.Slice(), err)
+	}
+	if n := reads.Load(); n != 2 {
+		t.Errorf("%d reads, want the role read again once", n)
+	}
+
+	// The cache expires on its own too, for edits made by another replica
+	clock := time.Now()
+	s.now = func() time.Time { return clock }
+	s.InvalidateAllRoles()
+	_, _ = s.RolePermissions(ctx, 3, 11)
+	clock = clock.Add(roleCacheTTL)
+	_, _ = s.RolePermissions(ctx, 3, 11)
+	if n := reads.Load(); n != 4 {
+		t.Errorf("%d reads, want a re-read once the entry expired", n)
+	}
+}
+
+func TestRolePermissionsRefuseAnInactiveOrForeignRole(t *testing.T) {
+	ctx := context.Background()
+	s, _ := roleService(func(int32, int32) (db.GetRoleWithPermissionsByIDRow, error) {
+		return roleRow("inactive", "system.roles"), nil
+	})
+	if _, err := s.RolePermissions(ctx, 3, 11); !errors.Is(err, ErrSessionRevoked) {
+		t.Errorf("inactive role: %v, want ErrSessionRevoked", err)
+	}
+
+	s, _ = roleService(func(int32, int32) (db.GetRoleWithPermissionsByIDRow, error) {
+		return db.GetRoleWithPermissionsByIDRow{}, pgx.ErrNoRows
+	})
+	if _, err := s.RolePermissions(ctx, 3, 11); !errors.Is(err, ErrSessionRevoked) {
+		t.Errorf("missing role: %v, want ErrSessionRevoked", err)
+	}
+
+	// A role cached for one institution is never served to a token naming another
+	s, reads := roleService(func(_, institutionID int32) (db.GetRoleWithPermissionsByIDRow, error) {
+		if institutionID != 3 {
+			return db.GetRoleWithPermissionsByIDRow{}, pgx.ErrNoRows
+		}
+		return roleRow(statusActive, "system.roles"), nil
+	})
+	if _, err := s.RolePermissions(ctx, 3, 11); err != nil {
+		t.Fatalf("own role: %v", err)
+	}
+	if _, err := s.RolePermissions(ctx, 4, 11); !errors.Is(err, ErrSessionRevoked) {
+		t.Errorf("another institution's token: %v, want ErrSessionRevoked", err)
+	}
+	if n := reads.Load(); n != 2 {
+		t.Errorf("%d reads, want the foreign request read apart", n)
+	}
+
+	// A failing read is an error, not a refusal, and is not cached
+	s, _ = roleService(func(int32, int32) (db.GetRoleWithPermissionsByIDRow, error) {
+		return db.GetRoleWithPermissionsByIDRow{}, errors.New("database down")
+	})
+	if _, err := s.RolePermissions(ctx, 3, 11); err == nil || errors.Is(err, ErrSessionRevoked) {
+		t.Errorf("failed read: %v, want an error other than ErrSessionRevoked", err)
+	}
+}
+
+func TestRoleInvalidationIsNotUndoneByAReadUnderWay(t *testing.T) {
+	var current atomic.Value
+	current.Store([]string{"attendance.mark"})
+	firstRead, release := make(chan struct{}), make(chan struct{})
+	var reads atomic.Int32
+	s, _ := roleService(func(int32, int32) (db.GetRoleWithPermissionsByIDRow, error) {
+		// The first read sees the grants from before the edit, late
+		perms := current.Load().([]string)
+		if reads.Add(1) == 1 {
+			close(firstRead)
+			<-release
+		}
+		return roleRow(statusActive, perms...), nil
+	})
+	ctx := context.Background()
+	go func() { _, _ = s.RolePermissions(ctx, 3, 11) }()
+	<-firstRead
+
+	current.Store([]string{})
+	s.InvalidateRole(11)
+	got, err := s.RolePermissions(ctx, 3, 11)
+	if err != nil || got.Has(rbac.AttendanceMark) {
+		t.Fatalf("request after the edit: %v, %v; it joined the stale read", got.Slice(), err)
+	}
+	close(release)
+	time.Sleep(20 * time.Millisecond)
+	if got, _ := s.RolePermissions(ctx, 3, 11); got.Has(rbac.AttendanceMark) {
+		t.Fatal("the stale read was cached when it landed")
+	}
+}
+
+func TestRolePermissionsCoalesceConcurrentMisses(t *testing.T) {
+	release := make(chan struct{})
+	s, reads := roleService(func(int32, int32) (db.GetRoleWithPermissionsByIDRow, error) {
+		<-release
+		return roleRow(statusActive, "attendance.view"), nil
+	})
+	var wg sync.WaitGroup
+	for range 64 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := s.RolePermissions(context.Background(), 3, 11); err != nil {
+				t.Errorf("RolePermissions: %v", err)
+			}
+		}()
+	}
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+	wg.Wait()
+	if n := reads.Load(); n != 1 {
+		t.Errorf("%d reads for 64 concurrent requests, want 1", n)
+	}
+}
+
+// fakeValidator answers every session as valid, with fixed grants.
+type fakeValidator struct {
+	perms rbac.Set
+	err   error
+}
+
+func (f fakeValidator) ValidateSession(context.Context, *Claims) error { return nil }
+func (f fakeValidator) RolePermissions(context.Context, int32, int32) (rbac.Set, error) {
+	return f.perms, f.err
+}
+
+func TestAuthMiddlewareAttachesPermissions(t *testing.T) {
+	token, err := GenerateToken(testClaims(), testSecret)
+	if err != nil {
+		t.Fatalf("GenerateToken: %v", err)
+	}
+	serve := func(opts ...Option) (int, rbac.Set, int32) {
+		var perms rbac.Set
+		var roleID int32
+		h := AuthMiddleware(testSecret, opts...)(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			perms, _ = PermissionsFromContext(r.Context())
+			roleID, _ = RoleIDFromContext(r.Context())
+		}))
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code, perms, roleID
+	}
+
+	code, perms, roleID := serve(WithSessionValidator(fakeValidator{perms: rbac.Of(rbac.StudentsView)}))
+	if code != http.StatusOK || !perms.Has(rbac.StudentsView) || roleID != 11 {
+		t.Errorf("validated: %d %v role %d", code, perms.Slice(), roleID)
+	}
+	// Without a validator or static grants, a request is authenticated but granted nothing
+	code, perms, _ = serve()
+	if code != http.StatusOK || perms == nil || len(perms) != 0 {
+		t.Errorf("no validator: %d %v, want an empty, non-nil set", code, perms)
+	}
+	code, perms, _ = serve(WithStaticPermissions(rbac.SystemRoles))
+	if code != http.StatusOK || !perms.Has(rbac.SystemRoles) {
+		t.Errorf("static: %d %v", code, perms.Slice())
+	}
+	// A role that is gone or inactive signs the token out; a failed read is a 503
+	if code, _, _ := serve(WithSessionValidator(fakeValidator{err: ErrSessionRevoked})); code != http.StatusUnauthorized {
+		t.Errorf("revoked role: %d, want 401", code)
+	}
+	if code, _, _ := serve(WithSessionValidator(fakeValidator{err: errors.New("down")})); code != http.StatusServiceUnavailable {
+		t.Errorf("failed read: %d, want 503", code)
+	}
+}
+
+func TestGetProfileRefusesAnAccountThatCannotSignIn(t *testing.T) {
+	valid := db.GetUserByIDRow{
+		ID: 7, InstitutionID: pgtype.Int4{Int32: 3, Valid: true}, RoleID: pgtype.Int4{Int32: 11, Valid: true},
+		Role: "teacher", Status: statusActive,
+	}
+	for name, mutate := range map[string]func(*db.GetUserByIDRow){
+		"no role":        func(u *db.GetUserByIDRow) { u.RoleID = pgtype.Int4{} },
+		"no institution": func(u *db.GetUserByIDRow) { u.InstitutionID = pgtype.Int4{} },
+		"inactive":       func(u *db.GetUserByIDRow) { u.Status = "inactive" },
+		"suspended":      func(u *db.GetUserByIDRow) { u.Status = "suspended" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			row := valid
+			mutate(&row)
+			// Refused before anything else is read: the service has no queries
+			s := &Service{loadUser: func(context.Context, int64) (db.GetUserByIDRow, error) { return row, nil }}
+			if _, err := s.GetProfile(context.Background(), 7); !errors.Is(err, ErrUserNotFound) {
+				t.Fatalf("GetProfile = %v, want ErrUserNotFound", err)
+			}
+		})
+	}
+	s := &Service{loadUser: func(context.Context, int64) (db.GetUserByIDRow, error) { return db.GetUserByIDRow{}, pgx.ErrNoRows }}
+	if _, err := s.GetProfile(context.Background(), 7); !errors.Is(err, ErrUserNotFound) {
+		t.Fatalf("missing account: %v, want ErrUserNotFound", err)
 	}
 }

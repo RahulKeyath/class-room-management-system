@@ -20,6 +20,8 @@ import (
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/attendance"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/auth"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/gradebook"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/rbac"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/role"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/staff"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/student"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/tenant"
@@ -93,7 +95,15 @@ func newHarness(t *testing.T) *harness {
 		Timetable:  timetable.NewService(app),
 		Gradebook:  gb,
 	})
-	handler := auth.AuthMiddleware(testSecret)(http.HandlerFunc(NewHandler(svc).Summary))
+	// Accounts hold their default role's grants; "dean" is a custom role of
+	// the fixtures', and any other custom role ("librarian") grants nothing
+	grants := auth.WithPermissionsFor(func(c *auth.Claims) rbac.Set {
+		if c.RoleSlug == "dean" {
+			return rbac.Of(rbac.GradebookOversight, rbac.StudentsView, rbac.AcademicsView)
+		}
+		return role.DefaultPermissionsFor(c.RoleSlug)
+	})
+	handler := auth.AuthMiddleware(testSecret, grants)(http.HandlerFunc(NewHandler(svc).Summary))
 	return &harness{owner: owner, app: app, gradebook: gb, handler: handler}
 }
 
@@ -137,8 +147,9 @@ func (h *harness) newSchool(t *testing.T, students int) school {
 		VALUES ($1, $1, $1, 'school', 'Test', 'Main', $2, 2000) RETURNING id`, tag, tag+".test")
 	t.Cleanup(func() {
 		ctx := context.Background()
-		// Records and assessments name their author with ON DELETE RESTRICT, so they go first
-		for _, table := range []string{"attendance_records", "assessments"} {
+		// Records and assessments name their author, and accounts their role, with
+		// ON DELETE RESTRICT, so they go first
+		for _, table := range []string{"attendance_records", "assessments", "users"} {
 			if _, err := h.owner.Exec(ctx, "DELETE FROM "+table+" WHERE institution_id = $1", s.id); err != nil {
 				t.Errorf("cleanup %s: %v", table, err)
 			}
@@ -148,14 +159,28 @@ func (h *harness) newSchool(t *testing.T, students int) school {
 		}
 	})
 
-	user := func(role, name string) int64 {
+	// The default roles, which accounts hold as real ones do (custom slugs hold none)
+	tx, err := h.owner.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	if err := role.NewService(h.owner).SeedInstitutionRoles(ctx, tx, s.id); err != nil {
+		_ = tx.Rollback(ctx)
+		t.Fatalf("fixture roles: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit roles: %v", err)
+	}
+	user := func(slug, name string) int64 {
 		var id int64
-		scan(role, &id, `INSERT INTO users (institution_id, full_name, email, role) VALUES ($1, $2, $3, $4) RETURNING id`,
-			s.id, name, fmt.Sprintf("%s.%d@%s.test", strings.ReplaceAll(strings.ToLower(name), " ", "."), len(s.accounts), tag), role)
+		scan(slug, &id, `
+			INSERT INTO users (institution_id, full_name, email, role, role_id)
+			VALUES ($1, $2, $3, $4::TEXT, (SELECT r.id FROM roles r WHERE r.institution_id = $1 AND r.slug = $4::TEXT)) RETURNING id`,
+			s.id, name, fmt.Sprintf("%s.%d@%s.test", strings.ReplaceAll(strings.ToLower(name), " ", "."), len(s.accounts), tag), slug)
 		return id
 	}
-	for _, role := range []string{"admin", "staff", "teacher", "parent", "librarian"} {
-		s.accounts[role] = user(role, "Test "+role)
+	for _, slug := range []string{"admin", "staff", "teacher", "parent", "librarian", "dean"} {
+		s.accounts[slug] = user(slug, "Test "+slug)
 	}
 	s.accounts["other_teacher"] = user("teacher", "Other Teacher")
 
@@ -222,7 +247,7 @@ func (h *harness) attend(t *testing.T, s school, studentIdx int, statuses ...str
 func (h *harness) assess(t *testing.T, s school, courseID int32, title string, marks map[int64]*float64, publish bool) int64 {
 	t.Helper()
 	ctx := tenant.WithInstitution(context.Background(), s.id)
-	admin := gradebook.Actor{InstitutionID: s.id, UserID: s.accounts["admin"], Role: "admin"}
+	admin := gradebook.Actor{InstitutionID: s.id, UserID: s.accounts["admin"], Role: "admin", Permissions: role.DefaultPermissionsFor("admin")}
 	roster, err := h.gradebook.CreateAssessment(ctx, admin, gradebook.CreateAssessmentRequest{
 		AcademicTermID: s.termID, GradeID: s.gradeID, SectionID: &s.sectionA, CourseID: courseID,
 		AssessmentDetails: gradebook.AssessmentDetails{
@@ -360,7 +385,7 @@ func TestSchoolOverviewMatchesTheFullReports(t *testing.T) {
 	sum := h.summary(t, a.token(t, a.accounts["admin"], "admin"), "date="+testDate)
 
 	ctx := tenant.WithInstitution(context.Background(), a.id)
-	admin := gradebook.Actor{InstitutionID: a.id, UserID: a.accounts["admin"], Role: "admin"}
+	admin := gradebook.Actor{InstitutionID: a.id, UserID: a.accounts["admin"], Role: "admin", Permissions: role.DefaultPermissionsFor("admin")}
 	report, err := h.gradebook.GetInstitutionalReportCard(ctx, admin, nil)
 	if err != nil {
 		t.Fatalf("report card: %v", err)
@@ -392,8 +417,15 @@ func TestTeacherSummarySeesOwnSectionsAndAssessments(t *testing.T) {
 	h, a, _ := seeded(t)
 
 	sum := h.summary(t, a.token(t, a.accounts["teacher"], "teacher"), "date="+testDate)
-	if !sum.Supported || sum.Teacher == nil || sum.School != nil || sum.Learner != nil {
+	if !sum.Supported || sum.Teacher == nil || sum.Learner != nil {
 		t.Fatalf("teacher summary = %+v", sum)
+	}
+	// Of the school's cards, only what the teacher's grants open: the student
+	// directory's figures (students.view), nothing of staff, school-wide
+	// attendance or results
+	if sc := sum.School; sc == nil || sc.StudentStats == nil || sc.StaffStats != nil || sc.AttendanceStats != nil ||
+		sc.SectionsSummary != nil || sc.AtRisk != nil || sc.InstitutionalReport != nil || sc.InstitutionalAnalytics != nil {
+		t.Errorf("teacher's school cards = %+v, want student stats alone", sum.School)
 	}
 	tc := sum.Teacher
 	if tc.ActiveSession == nil || tc.MyDayTimetable == nil {
@@ -423,7 +455,7 @@ func TestTeacherSummarySeesOwnSectionsAndAssessments(t *testing.T) {
 
 	// The figures match the gradebook's own list of the teacher's assessments
 	list, err := h.gradebook.ListAssessments(tenant.WithInstitution(context.Background(), a.id),
-		gradebook.Actor{InstitutionID: a.id, UserID: a.accounts["teacher"], Role: "teacher"}, nil, nil, nil)
+		gradebook.Actor{InstitutionID: a.id, UserID: a.accounts["teacher"], Role: "teacher", Permissions: role.DefaultPermissionsFor("teacher")}, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("list assessments: %v", err)
 	}
@@ -515,10 +547,28 @@ func TestParentSummaryFollowsTheirChildren(t *testing.T) {
 	}
 }
 
+// A custom role's dashboard is whatever its grants open: here school-wide
+// results and the student directory, without staff or attendance figures, and
+// no teaching or learner cards (it teaches nothing and is nobody's learner)
+func TestCustomRoleSummaryFollowsItsGrants(t *testing.T) {
+	h, a, _ := seeded(t)
+	sum := h.summary(t, a.token(t, a.accounts["dean"], "dean"), "date="+testDate)
+	if !sum.Supported || sum.Role != "dean" || sum.School == nil || sum.Teacher != nil || sum.Learner != nil {
+		t.Fatalf("dean summary = %+v", sum)
+	}
+	sc := sum.School
+	if sc.StudentStats == nil || sc.InstitutionalReport == nil || sc.InstitutionalAnalytics == nil {
+		t.Errorf("dean cards = %+v, want student stats and the school's results", sc)
+	}
+	if sc.StaffStats != nil || sc.AttendanceStats != nil || sc.SectionsSummary != nil || sc.AtRisk != nil {
+		t.Errorf("dean sees cards its grants do not open: %+v", sc)
+	}
+}
+
 func TestSummaryRefusesWhatItCannotServe(t *testing.T) {
 	h, a, _ := seeded(t)
 
-	// A custom role has no dashboard, and nothing is read for it
+	// A custom role granting nothing the dashboard shows has none, and nothing is read for it
 	sum := h.summary(t, a.token(t, a.accounts["librarian"], "librarian"), "date="+testDate)
 	if sum.Supported || sum.Role != "librarian" || sum.School != nil || sum.Teacher != nil || sum.Learner != nil {
 		t.Errorf("custom role summary = %+v, want unsupported and empty", sum)

@@ -7,7 +7,11 @@ export type EmploymentType =
   | "part_time"
   | "contract"
   | "visiting";
-export type StaffRole = "teacher" | "staff";
+/**
+ * The key of one of the institution's roles: "teacher", "staff" or any role
+ * it created (learner roles excepted). Which exist is the institution's.
+ */
+export type StaffRole = string;
 export type CourseStatus = "active" | "archived";
 
 export interface StaffListItem {
@@ -116,10 +120,13 @@ export interface UpdateStaffPayload {
   emergency_contact?: string;
   address?: string;
   status?: StaffStatus;
+  /** Moves the account to this role, signing it out everywhere; omitted keeps it */
+  role?: StaffRole;
 }
 
 export interface CreateStaffPayload extends UpdateStaffPayload {
   email: string;
+  /** Defaults to "teacher" */
   role?: StaffRole;
 }
 

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -27,12 +28,10 @@ const (
 var (
 	staffStatuses   = []string{"active", "on_leave", "resigned", "retired"}
 	employmentTypes = []string{"full_time", "part_time", "contract", "visiting"}
-	staffRoles      = []string{roleTeacher, roleStaff}
-	courseStatuses  = []string{"active", "archived"}
+	// Keys of roles staff may be given; which roles exist is the institution's
+	roleKeyPattern = regexp.MustCompile(`^[a-z0-9_]{1,50}$`)
+	courseStatuses = []string{"active", "archived"}
 )
-
-// RequireRole restricts a route to the given role slugs.
-var RequireRole = httpx.RequireRole
 
 // Handler exposes HTTP endpoints for the staff and course domain.
 type Handler struct {
@@ -97,7 +96,7 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 
 // Create handles POST /api/v1/staff
 func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
-	institutionID, ok := httpx.InstitutionIDFrom(w, r)
+	actor, ok := httpx.ActorFrom(w, r)
 	if !ok {
 		return
 	}
@@ -110,7 +109,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, msg)
 		return
 	}
-	profile, err := h.service.CreateStaff(r.Context(), institutionID, req, joiningDate)
+	profile, err := h.service.CreateStaff(r.Context(), actor, req, joiningDate)
 	if err != nil {
 		writeServiceError(w, r, err, "failed to onboard staff member")
 		return
@@ -120,7 +119,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 
 // Update handles PUT /api/v1/staff/{id}
 func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
-	institutionID, ok := httpx.InstitutionIDFrom(w, r)
+	actor, ok := httpx.ActorFrom(w, r)
 	if !ok {
 		return
 	}
@@ -132,12 +131,12 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	if !httpx.DecodeBody(w, r, maxBodyBytes, &req) {
 		return
 	}
-	joiningDate, msg := normalizeStaff(&req, today())
+	joiningDate, msg := normalizeUpdate(&req, today())
 	if msg != "" {
 		httpx.WriteError(w, http.StatusBadRequest, msg)
 		return
 	}
-	profile, err := h.service.UpdateStaff(r.Context(), institutionID, staffID, req, joiningDate)
+	profile, err := h.service.UpdateStaff(r.Context(), actor, staffID, req, joiningDate)
 	if err != nil {
 		writeServiceError(w, r, err, "failed to update staff member")
 		return
@@ -370,13 +369,42 @@ func normalizeCreate(req *CreateStaffRequest, now time.Time) (pgtype.Date, strin
 		return joiningDate, msg
 	case !httpx.ValidEmail(req.Email):
 		return joiningDate, "a valid email is required"
-	case !slices.Contains(staffRoles, req.Role):
-		return joiningDate, "role must be teacher or staff"
+	}
+	if msg := checkRoleKey(req.Role); msg != "" {
+		return joiningDate, msg
 	}
 	if !joiningDate.Valid {
 		joiningDate = pgtype.Date{Time: now, Valid: true}
 	}
 	return joiningDate, ""
+}
+
+// normalizeUpdate validates an update; an empty role keeps the account's.
+func normalizeUpdate(req *UpdateStaffRequest, now time.Time) (pgtype.Date, string) {
+	req.Role = strings.ToLower(strings.TrimSpace(req.Role))
+	joiningDate, msg := normalizeStaff(&req.StaffFields, now)
+	if msg != "" {
+		return joiningDate, msg
+	}
+	if req.Role != "" {
+		if msg := checkRoleKey(req.Role); msg != "" {
+			return joiningDate, msg
+		}
+	}
+	return joiningDate, ""
+}
+
+// checkRoleKey refuses a malformed role key, or a learner role: students and
+// guardians get theirs by enrollment, never by onboarding as staff. Whether
+// the role exists, is active and may be handed out is the service's to check.
+func checkRoleKey(role string) string {
+	switch {
+	case !roleKeyPattern.MatchString(role):
+		return "role must be the key of one of your institution's roles"
+	case slices.Contains(learnerRoles, role):
+		return "students and guardians are enrolled, not onboarded as staff"
+	}
+	return ""
 }
 
 // normalizeAssignment applies the default weekly periods and returns the first problem found.
@@ -442,9 +470,11 @@ func writeServiceError(w http.ResponseWriter, r *http.Request, err error, fallba
 		httpx.WriteError(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, ErrInvalidReference):
 		httpx.WriteError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, ErrPrivilegedRole):
+		httpx.WriteError(w, http.StatusForbidden, err.Error())
 	case errors.Is(err, ErrEmployeeIDTaken), errors.Is(err, ErrAlreadyOnboarded), errors.Is(err, ErrEmailInUse),
 		errors.Is(err, ErrCourseCodeTaken), errors.Is(err, ErrAlreadyAssigned), errors.Is(err, ErrSectionClosed),
-		errors.Is(err, ErrCourseArchived), errors.Is(err, ErrStaffInactive):
+		errors.Is(err, ErrCourseArchived), errors.Is(err, ErrStaffInactive), errors.Is(err, ErrLastRoleAdmin):
 		httpx.WriteError(w, http.StatusConflict, err.Error())
 	default:
 		httpx.ServerError(w, r, err, fallback)

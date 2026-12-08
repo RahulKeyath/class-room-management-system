@@ -17,10 +17,45 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/db"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/tenant"
 )
 
 // ErrInvalidCredentials is returned when a login cannot be authenticated.
 var ErrInvalidCredentials = errors.New("invalid email or password")
+
+// Why a sign-in failed, for the audit trail only: callers answer every one
+// alike, so the response never tells them apart.
+const (
+	ReasonUnknownAccount  = "unknown_account"
+	ReasonNoPassword      = "no_password"
+	ReasonWrongPassword   = "wrong_password"
+	ReasonAccountDisabled = "account_disabled"
+)
+
+// credentialsError is ErrInvalidCredentials, carrying why and, when the email
+// named one, the account.
+type credentialsError struct {
+	reason string
+	userID int64
+}
+
+func (e *credentialsError) Error() string        { return ErrInvalidCredentials.Error() }
+func (e *credentialsError) Is(target error) bool { return target == ErrInvalidCredentials }
+
+func invalidCredentials(reason string, userID int64) error {
+	return &credentialsError{reason: reason, userID: userID}
+}
+
+// FailureReason says why Login refused with ErrInvalidCredentials, and which
+// of the institution's accounts the email named (0 for none). It is for the
+// audit trail: never show it to whoever tried.
+func FailureReason(err error) (reason string, userID int64) {
+	var ce *credentialsError
+	if errors.As(err, &ce) {
+		return ce.reason, ce.userID
+	}
+	return ReasonUnknownAccount, 0
+}
 
 // ErrUserNotFound is returned when a token's user no longer exists or is not active.
 var ErrUserNotFound = errors.New("user not found")
@@ -82,7 +117,17 @@ type Service struct {
 	lookups singleflight.Group
 	// Reads an account's session; GetUserSession outside tests
 	loadSession func(ctx context.Context, userID int64) (db.GetUserSessionRow, error)
-	now         func() time.Time
+	// Reads an account for its profile; GetUserByID outside tests
+	loadUser func(ctx context.Context, id int64) (db.GetUserByIDRow, error)
+	now      func() time.Time
+
+	// Each role's grants, keyed by role (see permissions.go)
+	roleMu      sync.RWMutex
+	roles       map[int32]cachedRole
+	roleEpoch   uint64
+	roleLookups singleflight.Group
+	// Reads a role with its grants; GetRoleWithPermissionsByID outside tests
+	loadRole func(ctx context.Context, roleID, institutionID int32) (db.GetRoleWithPermissionsByIDRow, error)
 }
 
 type cachedSession struct {
@@ -99,16 +144,30 @@ func NewService(pool *pgxpool.Pool, jwtSecret string) *Service {
 		sessions:    make(map[int64]cachedSession),
 		maxSessions: maxCachedSessions,
 		loadSession: q.GetUserSession,
+		loadUser:    q.GetUserByID,
 		now:         time.Now,
+		roles:       make(map[int32]cachedRole),
+		loadRole:    loadRoleFrom(q),
 	}
 }
 
-// Login verifies the credentials and issues a signed JWT.
-func (s *Service) Login(ctx context.Context, email, password string) (*LoginResponse, error) {
-	row, err := s.q.GetLoginUserByEmail(ctx, strings.ToLower(strings.TrimSpace(email)))
+// Login verifies the credentials against the institution's own account for
+// the email and issues a signed JWT. An email unknown at the institution (even
+// one with an account at another), a wrong password and an account that may
+// not sign in all fail alike with ErrInvalidCredentials, after the same one
+// argon2id verification, so neither the answer nor its timing tells them apart.
+func (s *Service) Login(ctx context.Context, institutionID int32, email, password string) (*LoginResponse, error) {
+	if institutionID <= 0 {
+		VerifyPassword(password, dummyHash())
+		return nil, invalidCredentials(ReasonUnknownAccount, 0)
+	}
+	row, err := s.q.GetLoginUserByInstitutionAndEmail(ctx, db.GetLoginUserByInstitutionAndEmailParams{
+		InstitutionID: institutionID,
+		Email:         strings.ToLower(strings.TrimSpace(email)),
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		VerifyPassword(password, dummyHash())
-		return nil, ErrInvalidCredentials
+		return nil, invalidCredentials(ReasonUnknownAccount, 0)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch user: %w", err)
@@ -118,13 +177,18 @@ func (s *Service) Login(ctx context.Context, email, password string) (*LoginResp
 	// password, have no password hash
 	if row.PasswordHash == "" {
 		VerifyPassword(password, dummyHash())
-		return nil, ErrInvalidCredentials
+		return nil, invalidCredentials(ReasonNoPassword, row.ID)
 	}
 	if !VerifyPassword(password, row.PasswordHash) {
-		return nil, ErrInvalidCredentials
+		return nil, invalidCredentials(ReasonWrongPassword, row.ID)
 	}
-	if row.Status != statusActive || !row.InstitutionID.Valid || !row.RoleID.Valid {
-		return nil, ErrInvalidCredentials
+	// The lookup is already bound to the institution; checked again so a
+	// change to it can never sign anyone in to another institution
+	if !row.InstitutionID.Valid || row.InstitutionID.Int32 != institutionID {
+		return nil, invalidCredentials(ReasonUnknownAccount, 0)
+	}
+	if row.Status != statusActive || !row.RoleID.Valid {
+		return nil, invalidCredentials(ReasonAccountDisabled, row.ID)
 	}
 
 	token, err := GenerateToken(Claims{
@@ -143,6 +207,11 @@ func (s *Service) Login(ctx context.Context, email, password string) (*LoginResp
 	if err != nil {
 		return nil, err
 	}
+	// Signing in has no tenant yet; the role is read in the account's own
+	permissions, err := s.permissionsOf(tenant.WithInstitution(ctx, institutionID), institutionID, row.RoleID.Int32)
+	if err != nil {
+		return nil, err
+	}
 	return &LoginResponse{
 		Token: token,
 		User: UserResponse{
@@ -150,6 +219,8 @@ func (s *Service) Login(ctx context.Context, email, password string) (*LoginResp
 			Name:          row.FullName,
 			Email:         row.Email,
 			Role:          row.Role,
+			RoleID:        row.RoleID.Int32,
+			Permissions:   permissions,
 			Title:         row.Title,
 			Department:    row.Department,
 			InstitutionID: row.InstitutionID.Int32,
@@ -158,19 +229,25 @@ func (s *Service) Login(ctx context.Context, email, password string) (*LoginResp
 	}, nil
 }
 
-// GetProfile returns the profile of an active user.
+// GetProfile returns the profile of an active user. An account that could
+// not sign in (inactive, of no institution, or holding no role) has none, as
+// Login and ValidateSession refuse it too.
 func (s *Service) GetProfile(ctx context.Context, id int64) (*UserResponse, error) {
-	row, err := s.q.GetUserByID(ctx, id)
+	row, err := s.loadUser(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrUserNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch user: %w", err)
 	}
-	if row.Status != statusActive {
+	if row.Status != statusActive || !row.InstitutionID.Valid || !row.RoleID.Valid {
 		return nil, ErrUserNotFound
 	}
 	institution, err := s.institutionBrief(ctx, row.InstitutionID.Int32)
+	if err != nil {
+		return nil, err
+	}
+	permissions, err := s.permissionsOf(ctx, row.InstitutionID.Int32, row.RoleID.Int32)
 	if err != nil {
 		return nil, err
 	}
@@ -179,6 +256,8 @@ func (s *Service) GetProfile(ctx context.Context, id int64) (*UserResponse, erro
 		Name:          row.FullName,
 		Email:         row.Email,
 		Role:          row.Role,
+		RoleID:        row.RoleID.Int32,
+		Permissions:   permissions,
 		Title:         row.Title,
 		Department:    row.Department,
 		InstitutionID: row.InstitutionID.Int32,
@@ -198,8 +277,10 @@ func (s *Service) institutionBrief(ctx context.Context, id int32) (*InstitutionB
 }
 
 // ValidateSession implements SessionValidator: the token's account must still
-// be active, in the token's institution and role, at the token's version.
-// Accounts are re-read at most every sessionTTL.
+// be active, in the token's institution, holding the token's role (by id and
+// key) while that role is active, at the token's version. Accounts are re-read
+// at most every sessionTTL; a role's deactivation is also caught at once by
+// RolePermissions, which every request goes through too.
 func (s *Service) ValidateSession(ctx context.Context, claims *Claims) error {
 	session, err := s.session(ctx, claims.UserID, claims.InstitutionID)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -209,7 +290,9 @@ func (s *Service) ValidateSession(ctx context.Context, claims *Claims) error {
 		return err
 	}
 	if session.Status != statusActive ||
+		session.RoleStatus != statusActive ||
 		!session.InstitutionID.Valid || session.InstitutionID.Int32 != claims.InstitutionID ||
+		!session.RoleID.Valid || session.RoleID.Int32 != claims.RoleID ||
 		session.Role != claims.RoleSlug ||
 		session.TokenVersion != claims.TokenVersion {
 		return ErrSessionRevoked
@@ -324,9 +407,12 @@ func (s *Service) SeedUsers(ctx context.Context, demoDomains []string) error {
 }
 
 func (s *Service) seedPersona(ctx context.Context, inst db.ListDemoInstitutionDomainsRow, p demoPersona) error {
-	email := p.LocalPart + "@" + inst.Domain
+	email := strings.ToLower(p.LocalPart + "@" + inst.Domain)
 
-	existing, err := s.q.GetUserByEmail(ctx, email)
+	existing, err := s.q.GetUserByInstitutionAndEmail(ctx, db.GetUserByInstitutionAndEmailParams{
+		InstitutionID: inst.ID,
+		Email:         email,
+	})
 	if err == nil && existing.PasswordHash != "" {
 		return nil
 	}

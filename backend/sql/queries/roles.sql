@@ -57,13 +57,6 @@ INSERT INTO roles (name, slug, department_name, description, status, is_system, 
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 RETURNING id, name, slug, department_name, description, status, is_system, color, icon_name, created_at, updated_at, institution_id;
 
--- The sign-in screen's role picker: active roles only
--- name: ListRolesByInstitution :many
-SELECT id, name, slug, department_name, description, status, is_system, color, icon_name, created_at, updated_at, institution_id
-FROM roles
-WHERE institution_id = $1 AND status = 'active'
-ORDER BY is_system DESC, id ASC;
-
 -- Role management: inactive roles too
 -- name: ListRolesByInstitutionAllStatuses :many
 SELECT id, name, slug, department_name, description, status, is_system, color, icon_name, created_at, updated_at, institution_id
@@ -113,3 +106,38 @@ ORDER BY rp.role_id, rp.permission_id;
 SELECT i.id FROM institutions i
 WHERE NOT EXISTS (SELECT 1 FROM roles r WHERE r.institution_id = i.id)
 ORDER BY i.id ASC;
+
+-- A role with its grants: what every authenticated request is authorized by
+-- (cached per role) and what assigning the role would hand out
+-- name: GetRoleWithPermissionsByID :one
+SELECT r.id, r.institution_id, r.slug, r.status,
+       COALESCE(array_agg(rp.permission_id ORDER BY rp.permission_id)
+                FILTER (WHERE rp.permission_id IS NOT NULL), '{}')::TEXT[] AS permissions
+FROM roles r
+LEFT JOIN role_permissions rp ON rp.role_id = r.id
+WHERE r.id = sqlc.arg(id) AND r.institution_id = sqlc.arg(institution_id)
+GROUP BY r.id;
+
+-- name: GetRoleWithPermissionsBySlug :one
+SELECT r.id, r.institution_id, r.slug, r.status,
+       COALESCE(array_agg(rp.permission_id ORDER BY rp.permission_id)
+                FILTER (WHERE rp.permission_id IS NOT NULL), '{}')::TEXT[] AS permissions
+FROM roles r
+LEFT JOIN role_permissions rp ON rp.role_id = r.id
+WHERE r.institution_id = sqlc.arg(institution_id) AND r.slug = sqlc.arg(slug)
+GROUP BY r.id;
+
+-- The active accounts that can still manage roles (system.roles through an
+-- active role). An institution is never left with none.
+-- name: CountActiveRoleAdmins :one
+SELECT COUNT(*)::BIGINT
+FROM users u
+JOIN roles r ON r.id = u.role_id AND r.institution_id = u.institution_id
+JOIN role_permissions rp ON rp.role_id = r.id AND rp.permission_id = 'system.roles'
+WHERE u.institution_id = sqlc.arg(institution_id)::INT AND u.status = 'active' AND r.status = 'active';
+
+-- Serializes changes to who can manage roles in one institution (role edits,
+-- role changes of accounts) until the transaction ends, so two at once cannot
+-- each leave the other's last administrator standing and together leave none
+-- name: LockInstitutionAccessControl :exec
+SELECT pg_advisory_xact_lock(21, sqlc.arg(institution_id)::INT);

@@ -16,19 +16,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/db"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/httpx"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/rbac"
 )
 
 const dateLayout = "2006-01-02"
-
-// Roles the service distinguishes. Routes refuse everyone else before the
-// service is reached; the service checks again.
-const (
-	roleAdmin   = "admin"
-	roleStaff   = "staff"
-	roleTeacher = "teacher"
-	roleStudent = "student"
-	roleParent  = "parent"
-)
 
 var (
 	// ErrTermNotFound is returned when the requested term, or a current term, does not exist.
@@ -50,25 +42,33 @@ var (
 	ErrCurriculumMismatch = errors.New("this chapter is not part of the section's curriculum: it belongs to another grade or term")
 	// ErrNotAssigned is returned when a teacher works on a course they do not teach in the section.
 	ErrNotAssigned = errors.New("you do not teach this course in this section")
-	// ErrAdminOnly is returned when anyone but an administrator changes a blueprint.
-	ErrAdminOnly = errors.New("only administrators can change the curriculum")
-	// ErrDeliveryOnly is returned when anyone but an administrator or teacher records progress.
-	ErrDeliveryOnly = errors.New("only teachers and administrators can record syllabus progress")
-	// ErrLearnerOnly is returned when anyone but a student or parent asks for the learner view.
-	ErrLearnerOnly = errors.New("this view is for students and parents")
-	// ErrNoLearner is returned when a student or parent has no student to show.
+	// ErrAdminOnly is returned when an account without syllabus.manage changes a blueprint.
+	ErrAdminOnly = errors.New("changing the curriculum needs curriculum authoring")
+	// ErrDeliveryOnly is returned when an account that neither delivers nor
+	// manages the syllabus records progress or asks for a section's checklist.
+	ErrDeliveryOnly = errors.New("recording syllabus progress needs syllabus delivery or curriculum authoring")
+	// ErrLearnerOnly is returned when an account without syllabus.self asks for the learner view.
+	ErrLearnerOnly = errors.New("this view is for learners and their guardians")
+	// ErrNoLearner is returned when an account has no student profile or ward to show.
 	ErrNoLearner = errors.New("no syllabus is available")
 	// ErrOrderChanged is returned when a reorder does not list exactly the
 	// chapters or topics there are now (someone changed them meanwhile).
 	ErrOrderChanged = errors.New("the list has changed since it was loaded; reload it and try again")
 )
 
-// Actor is the signed-in account a request is made by, taken from its token.
-type Actor struct {
-	InstitutionID int32
-	UserID        int64
-	Role          string
-}
+// Actor is the signed-in account a request is made by, with what its role grants.
+type Actor = httpx.Actor
+
+// manages reports whether the actor authors the curriculum, and so may also
+// record progress in any section.
+func manages(actor Actor) bool { return actor.Has(rbac.SyllabusManage) }
+
+// oversees reports whether the actor sees every section's progress.
+func oversees(actor Actor) bool { return actor.HasAny(rbac.SyllabusView, rbac.SyllabusManage) }
+
+// delivers reports whether the actor records progress, in the sections they
+// teach unless they also manage the curriculum.
+func delivers(actor Actor) bool { return actor.HasAny(rbac.SyllabusDeliver, rbac.SyllabusManage) }
 
 // Service is the syllabus domain's business logic. Every method is scoped to
 // the institution of the actor it is given, which handlers take from the
@@ -225,7 +225,7 @@ func checkDateInTerm(date pgtype.Date, start, end pgtype.Date) error {
 	return nil
 }
 
-// teaches reports whether a teacher teaches a course in a section.
+// teaches reports whether the actor teaches a course in a section.
 func teaches(ctx context.Context, q *db.Queries, actor Actor, sectionID int64, courseID int32) (bool, error) {
 	ok, err := q.TeacherTeachesSectionCourse(ctx, db.TeacherTeachesSectionCourseParams{
 		InstitutionID: actor.InstitutionID, SectionID: sectionID, CourseID: courseID, TeacherID: actor.UserID,
@@ -234,10 +234,6 @@ func teaches(ctx context.Context, q *db.Queries, actor Actor, sectionID int64, c
 		return false, fmt.Errorf("failed to check teaching assignment: %w", err)
 	}
 	return ok, nil
-}
-
-func isFaculty(role string) bool {
-	return role == roleAdmin || role == roleStaff || role == roleTeacher
 }
 
 func errorsIsNoRows(err error) bool {

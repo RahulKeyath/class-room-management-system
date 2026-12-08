@@ -7,14 +7,15 @@ import {
 
 import { api, type DashboardSummary } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
-import { DASHBOARD_SUMMARY_KEY, isLearnerRole, isStandardRole } from "./lib";
+import { hasCapability } from "@/lib/permissions";
+import { DASHBOARD_SUMMARY_KEY } from "./lib";
 
 /*
  * The dashboard's data: one request for every card, answered by
  * GET /api/v1/dashboard/summary in a single database transaction, instead of
- * a request (and pooled connection) per card. The query follows the signed-in
- * account (useAuth().user), never the "View as" role of useRole(): requests
- * always run as the account. The detail pages keep their own endpoints.
+ * a request (and pooled connection) per card. The server builds whichever
+ * cards the account's permissions open (school, teaching, learner, any mix),
+ * for any role, standard or custom. The detail pages keep their own endpoints.
  */
 
 // A failure shows its fallback quickly: one retry for a network or server
@@ -41,35 +42,41 @@ export function useNow(intervalMs = 60_000) {
 }
 
 /**
- * The signed-in account's dashboard summary for a day. wardId is a parent's
- * chosen child (undefined: their first), always undefined for anyone else.
- * Switching child keeps the last child's figures on screen, dimmed, until the
- * next child's arrive. A custom role has no dashboard and requests nothing.
- * Teachers' and learners' summaries follow the clock, refreshing every minute
- * while the tab is visible.
+ * The signed-in account's dashboard summary for a day. wardId is a guardian's
+ * chosen child (undefined: their first); the server ignores it for a student,
+ * who always sees their own. Switching child keeps the last child's figures on
+ * screen, dimmed, until the next child's arrive. Every signed-in account asks
+ * (the response says whether its role opens any card). Teaching and learner
+ * cards follow the clock, refreshing every minute while the tab is visible.
  */
 export function useDashboardSummary(
   todayIso: string,
   wardId: number | undefined,
 ) {
-  const { user } = useAuth();
-  const role = user.role;
+  const { user, permissions } = useAuth();
+  const live =
+    hasCapability(permissions, "teaching") ||
+    hasCapability(permissions, "attendanceSelf") ||
+    hasCapability(permissions, "gradebookSelf") ||
+    hasCapability(permissions, "syllabusSelf");
   return useQuery({
     queryKey: [
       ...DASHBOARD_SUMMARY_KEY,
       user.institution_id,
-      role,
+      user.id,
+      // A changed role or grant is a different dashboard
+      user.role_id,
+      user.permissions.join(","),
       todayIso,
       wardId,
     ],
     queryFn: () =>
       api.getDashboardSummary({ date: todayIso, student_id: wardId }),
-    enabled: isStandardRole(role),
+    enabled: Boolean(user.id),
     retry: RETRY,
     staleTime: SUMMARY_STALE_TIME,
     placeholderData: keepPreviousData,
-    refetchInterval:
-      role === "teacher" || isLearnerRole(role) ? LIVE_REFRESH : false,
+    refetchInterval: live ? LIVE_REFRESH : false,
   });
 }
 export type SummaryQuery = UseQueryResult<DashboardSummary>;
@@ -103,7 +110,7 @@ export function cardOf<T>(
   };
 }
 
-/** Administrators and staff: the school's day and standing. */
+/** The school's day and standing: the cards the account's grants open. */
 export function schoolCards(summary: SummaryQuery) {
   return {
     studentStats: cardOf(summary, (s) => s.school?.student_stats),
@@ -117,7 +124,7 @@ export function schoolCards(summary: SummaryQuery) {
 }
 export type SchoolCards = ReturnType<typeof schoolCards>;
 
-/** Teachers: their day, their sections and their assessments. */
+/** Teaching: the account's own day, sections and assessments. */
 export function teacherCards(summary: SummaryQuery) {
   return {
     activeSession: cardOf(summary, (s) => s.teacher?.active_session),
@@ -128,7 +135,7 @@ export function teacherCards(summary: SummaryQuery) {
 }
 export type TeacherCards = ReturnType<typeof teacherCards>;
 
-/** Students and parents: one learner's attendance, results and day. */
+/** One learner's (the account's own, or its ward's) attendance, results and day. */
 export function learnerCards(summary: SummaryQuery) {
   return {
     attendance: cardOf(summary, (s) => s.learner?.attendance_summary),

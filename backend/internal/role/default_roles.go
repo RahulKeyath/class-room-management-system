@@ -1,5 +1,7 @@
 package role
 
+import "github.com/RahulKeyath/class-room-management-system/backend/internal/rbac"
+
 // DefaultRoleDefinition defines the structure for initial institutional roles.
 type DefaultRoleDefinition struct {
 	Name        string
@@ -13,7 +15,11 @@ type DefaultRoleDefinition struct {
 	Permissions []string
 }
 
-// DefaultInitialRoles contains canonical initial roles to seed for each institution.
+// DefaultInitialRoles contains canonical initial roles to seed for each
+// institution. Their grants decide what each role may do (see package rbac);
+// migration 00021 brought the roles of institutions registered before it to
+// the same grants. An institution may change them, and seeding never re-applies
+// them to a role that exists.
 var DefaultInitialRoles = []DefaultRoleDefinition{
 	{
 		Name:        "Administrator",
@@ -24,12 +30,18 @@ var DefaultInitialRoles = []DefaultRoleDefinition{
 		IsSystem:    true,
 		Color:       "indigo",
 		IconName:    "ShieldCheck",
-		Permissions: []string{
-			"attendance.view", "attendance.mark", "attendance.edit", "attendance.export",
-			"academics.courses", "academics.grades", "academics.timetable",
-			"students.view", "students.edit", "students.guardians",
-			"system.roles", "system.users", "system.audit",
-		},
+		Permissions: rbac.Strings(
+			rbac.AttendanceView, rbac.AttendanceMark, rbac.AttendanceEdit, rbac.AttendanceExport,
+			rbac.AcademicsView, rbac.AcademicsManage, rbac.AcademicsCourses, rbac.AcademicsGrades,
+			rbac.GradebookOversight,
+			rbac.AcademicsTimetableSelf, rbac.AcademicsTimetable, rbac.AcademicsTimetableManage,
+			rbac.SyllabusView, rbac.SyllabusDeliver, rbac.SyllabusManage,
+			rbac.StudentsView, rbac.StudentsEdit, rbac.StudentsGuardians,
+			rbac.StaffView, rbac.StaffEdit,
+			rbac.AnnouncementsRead, rbac.AnnouncementsManage,
+			rbac.SchedulingSelf, rbac.SchedulingView, rbac.SchedulingManage,
+			rbac.SystemRoles, rbac.SystemUsers, rbac.SystemAudit,
+		),
 	},
 	{
 		Name:        "Faculty",
@@ -40,11 +52,16 @@ var DefaultInitialRoles = []DefaultRoleDefinition{
 		IsSystem:    true,
 		Color:       "violet",
 		IconName:    "Users",
-		Permissions: []string{
-			"attendance.view", "attendance.mark", "attendance.export",
-			"academics.courses", "academics.grades", "academics.timetable",
-			"students.view",
-		},
+		// Attendance, grading and syllabus delivery reach only the sections they teach
+		Permissions: rbac.Strings(
+			rbac.AttendanceView, rbac.AttendanceMark, rbac.AttendanceExport,
+			rbac.AcademicsView, rbac.AcademicsGrades,
+			rbac.AcademicsTimetableSelf, rbac.AcademicsTimetable,
+			rbac.SyllabusDeliver,
+			rbac.StudentsView,
+			rbac.AnnouncementsRead, rbac.AnnouncementsSend,
+			rbac.SchedulingSelf, rbac.SchedulingView, rbac.SchedulingBook,
+		),
 	},
 	{
 		Name:        "Student",
@@ -55,7 +72,10 @@ var DefaultInitialRoles = []DefaultRoleDefinition{
 		IsSystem:    true,
 		Color:       "emerald",
 		IconName:    "GraduationCap",
-		Permissions: []string{"attendance.view", "academics.timetable"},
+		Permissions: rbac.Strings(
+			rbac.AttendanceSelf, rbac.GradebookSelf, rbac.AcademicsTimetableSelf, rbac.SyllabusSelf,
+			rbac.AnnouncementsRead, rbac.SchedulingSelf,
+		),
 	},
 	{
 		Name:        "Staff",
@@ -66,10 +86,17 @@ var DefaultInitialRoles = []DefaultRoleDefinition{
 		IsSystem:    true,
 		Color:       "sky",
 		IconName:    "Briefcase",
-		Permissions: []string{
-			"attendance.view", "attendance.export",
-			"students.view", "students.edit", "students.guardians",
-		},
+		Permissions: rbac.Strings(
+			rbac.AttendanceView, rbac.AttendanceEdit, rbac.AttendanceExport,
+			rbac.AcademicsView, rbac.AcademicsCourses,
+			rbac.AcademicsTimetable, rbac.AcademicsTimetableManage,
+			rbac.GradebookOversight,
+			rbac.SyllabusView,
+			rbac.StudentsView, rbac.StudentsEdit, rbac.StudentsGuardians,
+			rbac.StaffView, rbac.StaffEdit,
+			rbac.AnnouncementsRead, rbac.AnnouncementsManage,
+			rbac.SchedulingView, rbac.SchedulingManage,
+		),
 	},
 	{
 		Name:        "Parent",
@@ -80,7 +107,11 @@ var DefaultInitialRoles = []DefaultRoleDefinition{
 		IsSystem:    true,
 		Color:       "amber",
 		IconName:    "HeartHandshake",
-		Permissions: []string{"attendance.view"},
+		// The same self-service grants as a student's: the account's linked wards decide whose
+		Permissions: rbac.Strings(
+			rbac.AttendanceSelf, rbac.GradebookSelf, rbac.AcademicsTimetableSelf, rbac.SyllabusSelf,
+			rbac.AnnouncementsRead, rbac.SchedulingSelf,
+		),
 	},
 	{
 		Name:        "Exam Coordinator",
@@ -91,8 +122,23 @@ var DefaultInitialRoles = []DefaultRoleDefinition{
 		IsSystem:    false,
 		Color:       "rose",
 		IconName:    "Award",
-		Permissions: []string{
-			"attendance.view", "academics.grades", "academics.timetable", "students.view",
-		},
+		Permissions: rbac.Strings(
+			rbac.AttendanceView, rbac.AcademicsView, rbac.AcademicsGrades, rbac.GradebookOversight,
+			rbac.AcademicsTimetableSelf, rbac.AcademicsTimetable, rbac.StudentsView,
+			rbac.AnnouncementsRead, rbac.AnnouncementsManage,
+			rbac.SchedulingView, rbac.SchedulingManage,
+		),
 	},
+}
+
+// DefaultPermissionsFor returns the grants a default role is seeded with, as
+// a set: what an account of a freshly registered institution's role holds.
+// Nil for a slug that is not a default role.
+func DefaultPermissionsFor(slug string) rbac.Set {
+	for _, dr := range DefaultInitialRoles {
+		if dr.Slug == slug {
+			return rbac.NewSet(dr.Permissions...)
+		}
+	}
+	return nil
 }

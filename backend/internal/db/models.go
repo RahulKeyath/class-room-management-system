@@ -21,6 +21,36 @@ type AcademicTerm struct {
 	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
 }
 
+type Announcement struct {
+	ID             int64              `json:"id"`
+	InstitutionID  int32              `json:"institution_id"`
+	AuthorUserID   pgtype.Int8        `json:"author_user_id"`
+	Kind           string             `json:"kind"`
+	Category       string             `json:"category"`
+	Priority       string             `json:"priority"`
+	Title          string             `json:"title"`
+	Body           string             `json:"body"`
+	AudienceType   string             `json:"audience_type"`
+	RecipientGroup string             `json:"recipient_group"`
+	Pinned         bool               `json:"pinned"`
+	Status         string             `json:"status"`
+	PublishAt      pgtype.Timestamptz `json:"publish_at"`
+	ExpiresAt      pgtype.Timestamptz `json:"expires_at"`
+	ArchivedAt     pgtype.Timestamptz `json:"archived_at"`
+	LinkPath       string             `json:"link_path"`
+	DedupeKey      string             `json:"dedupe_key"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+}
+
+type AnnouncementTarget struct {
+	ID             int64  `json:"id"`
+	AnnouncementID int64  `json:"announcement_id"`
+	InstitutionID  int32  `json:"institution_id"`
+	TargetType     string `json:"target_type"`
+	TargetID       int64  `json:"target_id"`
+}
+
 type Assessment struct {
 	ID                int64              `json:"id"`
 	InstitutionID     int32              `json:"institution_id"`
@@ -69,6 +99,52 @@ type AttendanceRecord struct {
 	Remarks        string             `json:"remarks"`
 	CreatedAt      pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+}
+
+type AuditLog struct {
+	ID              int64              `json:"id"`
+	InstitutionID   int32              `json:"institution_id"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	Category        string             `json:"category"`
+	Action          string             `json:"action"`
+	Outcome         string             `json:"outcome"`
+	Severity        string             `json:"severity"`
+	ActorUserID     pgtype.Int8        `json:"actor_user_id"`
+	ActorRoleID     pgtype.Int4        `json:"actor_role_id"`
+	ActorRoleSlug   string             `json:"actor_role_slug"`
+	ActorIdentifier string             `json:"actor_identifier"`
+	ResourceType    string             `json:"resource_type"`
+	ResourceID      string             `json:"resource_id"`
+	ResourceLabel   string             `json:"resource_label"`
+	Summary         string             `json:"summary"`
+	Changes         []byte             `json:"changes"`
+	Metadata        []byte             `json:"metadata"`
+	RequestID       string             `json:"request_id"`
+	IpAddress       string             `json:"ip_address"`
+	UserAgent       string             `json:"user_agent"`
+}
+
+type AuditLogsDefault struct {
+	ID              int64              `json:"id"`
+	InstitutionID   int32              `json:"institution_id"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	Category        string             `json:"category"`
+	Action          string             `json:"action"`
+	Outcome         string             `json:"outcome"`
+	Severity        string             `json:"severity"`
+	ActorUserID     pgtype.Int8        `json:"actor_user_id"`
+	ActorRoleID     pgtype.Int4        `json:"actor_role_id"`
+	ActorRoleSlug   string             `json:"actor_role_slug"`
+	ActorIdentifier string             `json:"actor_identifier"`
+	ResourceType    string             `json:"resource_type"`
+	ResourceID      string             `json:"resource_id"`
+	ResourceLabel   string             `json:"resource_label"`
+	Summary         string             `json:"summary"`
+	Changes         []byte             `json:"changes"`
+	Metadata        []byte             `json:"metadata"`
+	RequestID       string             `json:"request_id"`
+	IpAddress       string             `json:"ip_address"`
+	UserAgent       string             `json:"user_agent"`
 }
 
 type Class struct {
@@ -164,6 +240,21 @@ type Institution struct {
 	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
 }
 
+type NotificationReceipt struct {
+	AnnouncementID int64              `json:"announcement_id"`
+	UserID         int64              `json:"user_id"`
+	InstitutionID  int32              `json:"institution_id"`
+	ReadAt         pgtype.Timestamptz `json:"read_at"`
+	MarkedUnread   bool               `json:"marked_unread"`
+}
+
+type NotificationWatermark struct {
+	InstitutionID int32              `json:"institution_id"`
+	UserID        int64              `json:"user_id"`
+	ReadAllBefore pgtype.Timestamptz `json:"read_all_before"`
+	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+}
+
 type Permission struct {
 	ID          string      `json:"id"`
 	Name        string      `json:"name"`
@@ -189,6 +280,38 @@ type Role struct {
 type RolePermission struct {
 	RoleID       int32  `json:"role_id"`
 	PermissionID string `json:"permission_id"`
+}
+
+type ScheduledEvent struct {
+	ID                 int64              `json:"id"`
+	InstitutionID      int32              `json:"institution_id"`
+	AcademicTermID     pgtype.Int4        `json:"academic_term_id"`
+	EventType          string             `json:"event_type"`
+	Title              string             `json:"title"`
+	Description        string             `json:"description"`
+	VenueID            int64              `json:"venue_id"`
+	StartsAt           pgtype.Timestamptz `json:"starts_at"`
+	EndsAt             pgtype.Timestamptz `json:"ends_at"`
+	UtcOffsetMinutes   int32              `json:"utc_offset_minutes"`
+	Status             string             `json:"status"`
+	AudienceType       string             `json:"audience_type"`
+	RecipientGroup     string             `json:"recipient_group"`
+	CourseID           pgtype.Int4        `json:"course_id"`
+	AssessmentID       pgtype.Int8        `json:"assessment_id"`
+	SupervisorUserID   pgtype.Int8        `json:"supervisor_user_id"`
+	CreatedByUserID    pgtype.Int8        `json:"created_by_user_id"`
+	CancelledAt        pgtype.Timestamptz `json:"cancelled_at"`
+	CancellationReason string             `json:"cancellation_reason"`
+	CreatedAt          pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt          pgtype.Timestamptz `json:"updated_at"`
+}
+
+type ScheduledEventTarget struct {
+	ID            int64  `json:"id"`
+	EventID       int64  `json:"event_id"`
+	InstitutionID int32  `json:"institution_id"`
+	TargetType    string `json:"target_type"`
+	TargetID      int64  `json:"target_id"`
 }
 
 type StaffProfile struct {
@@ -322,4 +445,19 @@ type UserRole struct {
 	ID     int32  `json:"id"`
 	Role   string `json:"role"`
 	Status string `json:"status"`
+}
+
+type Venue struct {
+	ID            int64              `json:"id"`
+	InstitutionID int32              `json:"institution_id"`
+	Name          string             `json:"name"`
+	Code          string             `json:"code"`
+	VenueType     string             `json:"venue_type"`
+	Building      string             `json:"building"`
+	Floor         string             `json:"floor"`
+	Capacity      int32              `json:"capacity"`
+	Notes         string             `json:"notes"`
+	Status        string             `json:"status"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
 }

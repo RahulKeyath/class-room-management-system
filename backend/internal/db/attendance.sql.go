@@ -183,12 +183,19 @@ LEFT JOIN attendance_records ar ON ar.student_id = s.id
 WHERE s.institution_id = $1
   AND s.section_id IS NOT NULL
   AND s.enrollment_status = 'active'
+  AND (
+      $4::BIGINT IS NULL
+      OR EXISTS (SELECT 1 FROM classes c WHERE c.id = s.section_id AND c.teacher_id = $4::BIGINT)
+      OR EXISTS (SELECT 1 FROM timetable_slots ts WHERE ts.section_id = s.section_id AND ts.teacher_id = $4::BIGINT)
+      OR EXISTS (SELECT 1 FROM course_assignments ca WHERE ca.section_id = s.section_id AND ca.teacher_id = $4::BIGINT AND ca.status = 'active')
+  )
 `
 
 type GetDailyAttendanceMetricsParams struct {
 	InstitutionID  int32       `json:"institution_id"`
 	AttendanceDate pgtype.Date `json:"attendance_date"`
 	PeriodID       pgtype.Int4 `json:"period_id"`
+	TeacherID      pgtype.Int8 `json:"teacher_id"`
 }
 
 type GetDailyAttendanceMetricsRow struct {
@@ -199,9 +206,15 @@ type GetDailyAttendanceMetricsRow struct {
 	ExcusedCount  int64 `json:"excused_count"`
 }
 
-// School-wide totals for a date; a student is counted once, by their current section's record
+// School-wide totals for a date; a student is counted once, by their current
+// section's record. With teacher_id set, only the sections they teach count.
 func (q *Queries) GetDailyAttendanceMetrics(ctx context.Context, arg GetDailyAttendanceMetricsParams) (GetDailyAttendanceMetricsRow, error) {
-	row := q.db.QueryRow(ctx, getDailyAttendanceMetrics, arg.InstitutionID, arg.AttendanceDate, arg.PeriodID)
+	row := q.db.QueryRow(ctx, getDailyAttendanceMetrics,
+		arg.InstitutionID,
+		arg.AttendanceDate,
+		arg.PeriodID,
+		arg.TeacherID,
+	)
 	var i GetDailyAttendanceMetricsRow
 	err := row.Scan(
 		&i.TotalEnrolled,

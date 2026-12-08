@@ -73,6 +73,10 @@ type Config struct {
 
 	// RequestTimeout bounds how long a request may run.
 	RequestTimeout time.Duration
+
+	// AuditRetentionMonths is how many whole months of audit trail are kept
+	// before a month is dropped (AUDIT_RETENTION_MONTHS); 0 keeps everything.
+	AuditRetentionMonths int
 }
 
 // Load reads configuration from environment variables, falling back
@@ -98,6 +102,7 @@ func Load() Config {
 		DBMinConns:            int32(getInt("DB_MIN_CONNS", 2)),
 		DBStatementTimeout:    time.Duration(getInt("DB_STATEMENT_TIMEOUT_SECONDS", 30)) * time.Second,
 		RequestTimeout:        time.Duration(getInt("REQUEST_TIMEOUT_SECONDS", 30)) * time.Second,
+		AuditRetentionMonths:  getInt("AUDIT_RETENTION_MONTHS", 24),
 	}
 }
 
@@ -119,6 +124,9 @@ func (c Config) Validate() error {
 	}
 	if c.DBStatementTimeout < 0 {
 		problems = append(problems, errors.New("DB_STATEMENT_TIMEOUT_SECONDS must not be negative"))
+	}
+	if c.AuditRetentionMonths < 0 {
+		problems = append(problems, errors.New("AUDIT_RETENTION_MONTHS must not be negative (0 keeps the audit trail forever)"))
 	}
 	for _, origin := range c.AllowedOrigins {
 		if origin == "*" {

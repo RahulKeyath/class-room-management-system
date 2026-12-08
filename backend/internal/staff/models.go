@@ -22,13 +22,21 @@ type StaffFields struct {
 type CreateStaffRequest struct {
 	StaffFields
 	Email string `json:"email"`
-	Role  string `json:"role"` // "teacher" or "staff"
+	// Role is the key of any active role of the institution other than the
+	// learner roles ("teacher" when empty). A role that administers access
+	// takes the matching system permission to hand out (see rbac.MayAssign).
+	Role string `json:"role"`
 }
 
 // UpdateStaffRequest is the payload for updating a staff member; every field is
-// replaced, so a missing department_id clears the department. The email and
-// role are the account's sign-in identity and are not changed here.
-type UpdateStaffRequest = StaffFields
+// replaced, so a missing department_id clears the department. The email is
+// the account's sign-in identity and is not changed here. A role, when given,
+// moves the account to it (as CreateStaffRequest's) and signs it out
+// everywhere; when empty the account keeps its role.
+type UpdateStaffRequest struct {
+	StaffFields
+	Role string `json:"role,omitempty"`
+}
 
 // StaffListItem is a staff member as listed in the directory, with their
 // current-term teaching workload.

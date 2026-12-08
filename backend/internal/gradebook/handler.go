@@ -24,9 +24,6 @@ const (
 	maxMarks = 999.99
 )
 
-// RequireRole restricts a route to the given role slugs.
-var RequireRole = httpx.RequireRole
-
 // Handler exposes HTTP endpoints for the gradebook domain.
 type Handler struct {
 	service *Service
@@ -215,13 +212,13 @@ func (h *Handler) SaveMarks(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, resp)
 }
 
-// GetReportCard handles GET /api/v1/gradebook/report-card?student_id=&term_id=
+// GetReportCard handles GET /api/v1/gradebook/report-card?student_id=&term_id=&scope=
 func (h *Handler) GetReportCard(w http.ResponseWriter, r *http.Request) {
-	actor, studentID, termID, ok := studentQuery(w, r)
+	actor, scope, studentID, termID, ok := studentQuery(w, r)
 	if !ok {
 		return
 	}
-	resp, err := h.service.GetReportCard(r.Context(), actor, studentID, termID)
+	resp, err := h.service.GetReportCardScoped(r.Context(), actor, scope, studentID, termID)
 	if err != nil {
 		writeServiceError(w, r, err, "failed to load report card")
 		return
@@ -229,13 +226,13 @@ func (h *Handler) GetReportCard(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, resp)
 }
 
-// GetPerformance handles GET /api/v1/gradebook/performance?student_id=&term_id=
+// GetPerformance handles GET /api/v1/gradebook/performance?student_id=&term_id=&scope=
 func (h *Handler) GetPerformance(w http.ResponseWriter, r *http.Request) {
-	actor, studentID, termID, ok := studentQuery(w, r)
+	actor, scope, studentID, termID, ok := studentQuery(w, r)
 	if !ok {
 		return
 	}
-	resp, err := h.service.GetPerformanceAnalytics(r.Context(), actor, studentID, termID)
+	resp, err := h.service.GetPerformanceAnalyticsScoped(r.Context(), actor, scope, studentID, termID)
 	if err != nil {
 		writeServiceError(w, r, err, "failed to load performance analytics")
 		return
@@ -243,9 +240,9 @@ func (h *Handler) GetPerformance(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, resp)
 }
 
-// GetStudentTestFeed handles GET /api/v1/gradebook/test-feed?student_id=&term_id=&course_id=&status=
+// GetStudentTestFeed handles GET /api/v1/gradebook/test-feed?student_id=&term_id=&course_id=&status=&scope=
 func (h *Handler) GetStudentTestFeed(w http.ResponseWriter, r *http.Request) {
-	actor, studentID, termID, ok := studentQuery(w, r)
+	actor, scope, studentID, termID, ok := studentQuery(w, r)
 	if !ok {
 		return
 	}
@@ -258,7 +255,7 @@ func (h *Handler) GetStudentTestFeed(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "status must be graded, pending, absent, excused, upcoming or recent")
 		return
 	}
-	resp, err := h.service.GetStudentTestFeed(r.Context(), actor, studentID, termID, courseID, filter)
+	resp, err := h.service.GetStudentTestFeedScoped(r.Context(), actor, scope, studentID, termID, courseID, filter)
 	if err != nil {
 		writeServiceError(w, r, err, "failed to load test feed")
 		return
@@ -395,21 +392,32 @@ func normalizeMarks(req *SaveMarksRequest) string {
 	return ""
 }
 
-// studentQuery reads the actor and the optional student_id and term_id parameters.
-func studentQuery(w http.ResponseWriter, r *http.Request) (Actor, *int64, *int32, bool) {
+// studentQuery reads the actor and the optional student_id, term_id and
+// scope parameters. scope=self asks for the account's own results (or its
+// ward's) even when it also grades; it is the only scope there is.
+func studentQuery(w http.ResponseWriter, r *http.Request) (Actor, Scope, *int64, *int32, bool) {
 	actor, ok := actorFrom(w, r)
 	if !ok {
-		return Actor{}, nil, nil, false
+		return Actor{}, AnyStudent, nil, nil, false
+	}
+	scope := AnyStudent
+	switch strings.TrimSpace(r.URL.Query().Get("scope")) {
+	case "":
+	case "self":
+		scope = OwnStudent
+	default:
+		httpx.WriteError(w, http.StatusBadRequest, "scope must be self")
+		return Actor{}, AnyStudent, nil, nil, false
 	}
 	studentID, ok := httpx.QueryID(w, r, "student_id")
 	if !ok {
-		return Actor{}, nil, nil, false
+		return Actor{}, AnyStudent, nil, nil, false
 	}
 	termID, ok := httpx.QueryID32(w, r, "term_id")
 	if !ok {
-		return Actor{}, nil, nil, false
+		return Actor{}, AnyStudent, nil, nil, false
 	}
-	return actor, studentID, termID, true
+	return actor, scope, studentID, termID, true
 }
 
 // assessmentID reads the {id} path parameter.
@@ -418,8 +426,7 @@ func assessmentID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 }
 
 func actorFrom(w http.ResponseWriter, r *http.Request) (Actor, bool) {
-	actor, ok := httpx.ActorFrom(w, r)
-	return Actor(actor), ok
+	return httpx.ActorFrom(w, r)
 }
 
 // writeServiceError maps domain errors to responses; anything else stays internal.
@@ -429,7 +436,7 @@ func writeServiceError(w http.ResponseWriter, r *http.Request, err error, fallba
 		errors.Is(err, ErrNoReportCard):
 		httpx.WriteError(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, ErrNotAssigned), errors.Is(err, ErrNotYourStudent), errors.Is(err, ErrGradeWideNotAllowed),
-		errors.Is(err, ErrClassTeacherOnly), errors.Is(err, ErrAdminOnly):
+		errors.Is(err, ErrClassTeacherOnly), errors.Is(err, ErrAdminOnly), errors.Is(err, ErrSelfNotGranted):
 		httpx.WriteError(w, http.StatusForbidden, err.Error())
 	case errors.Is(err, ErrStudentNotOnRoster), errors.Is(err, ErrMarksOutOfRange), errors.Is(err, ErrDateOutsideTerm),
 		errors.Is(err, ErrInvalidReference):

@@ -12,12 +12,16 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/auth"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/httpx"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/rbac"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/role"
 )
 
 const testSecret = "test-secret"
 
-func TestRequireRole(t *testing.T) {
-	for role, want := range map[string]int{
+// Slot changes need academics.timetable_manage: administrators and staff by default
+func TestSlotChangesNeedTimetableManage(t *testing.T) {
+	for slug, want := range map[string]int{
 		"admin":   http.StatusNoContent,
 		"staff":   http.StatusNoContent,
 		"teacher": http.StatusForbidden,
@@ -27,7 +31,7 @@ func TestRequireRole(t *testing.T) {
 		token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, auth.Claims{
 			UserID:           7,
 			InstitutionID:    3,
-			RoleSlug:         role,
+			RoleSlug:         slug,
 			RegisteredClaims: jwt.RegisteredClaims{ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour))},
 		}).SignedString([]byte(testSecret))
 		if err != nil {
@@ -38,10 +42,10 @@ func TestRequireRole(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/", nil)
 		req.Header.Set("Authorization", "Bearer "+token)
 		rec := httptest.NewRecorder()
-		auth.AuthMiddleware(testSecret)(RequireRole("admin", "staff")(next)).ServeHTTP(rec, req)
+		auth.AuthMiddleware(testSecret, auth.WithPermissionsFor(func(c *auth.Claims) rbac.Set { return role.DefaultPermissionsFor(c.RoleSlug) }))(httpx.RequirePermission(rbac.AcademicsTimetableManage)(next)).ServeHTTP(rec, req)
 
 		if rec.Code != want {
-			t.Errorf("role %s: got status %d, want %d", role, rec.Code, want)
+			t.Errorf("role %s: got status %d, want %d", slug, rec.Code, want)
 		}
 	}
 }

@@ -62,20 +62,23 @@ function sameMark(a: Mark, b: Mark) {
   return a.status === b.status && a.remarks.trim() === b.remarks.trim();
 }
 
-/** P / A / L / E, one of which is chosen. */
+/** P / A / L / E, one of which is chosen; shown, not changed, when disabled. */
 function StatusSegments({
   value,
   onChange,
   name,
+  disabled = false,
 }: {
   value: AttendanceStatus | "";
   onChange: (status: AttendanceStatus) => void;
   name: string;
+  disabled?: boolean;
 }) {
   return (
     <div
       role="radiogroup"
       aria-label={`Attendance for ${name}`}
+      aria-disabled={disabled || undefined}
       className="inline-flex rounded-lg border border-border/80 bg-background p-0.5 shadow-xs"
     >
       {STATUSES.map((status) => {
@@ -88,13 +91,17 @@ function StatusSegments({
             role="radio"
             aria-checked={chosen}
             aria-label={meta.label}
+            aria-disabled={disabled || undefined}
+            disabled={disabled}
             title={meta.label}
             onClick={() => onChange(status)}
             className={cn(
               "h-8 w-9 rounded-md border border-transparent text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
               chosen
                 ? meta.active
-                : "text-muted-foreground hover:bg-muted hover:text-foreground",
+                : disabled
+                  ? "cursor-default text-muted-foreground opacity-85"
+                  : "text-muted-foreground hover:bg-muted hover:text-foreground",
             )}
           >
             {meta.short}
@@ -105,17 +112,37 @@ function StatusSegments({
   );
 }
 
+/**
+ * A student's remarks: edited in place, or, read-only, shown when there are
+ * some (and not offered at all when there are none).
+ */
 function RemarksPopover({
   name,
   mark,
   onChange,
+  readOnly = false,
 }: {
   name: string;
   mark: Mark;
   onChange: (remarks: string) => void;
+  readOnly?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const has = mark.remarks.trim() !== "";
+  if (readOnly && !has) {
+    return (
+      <Button
+        variant="ghost"
+        size="icon"
+        disabled
+        className="h-8 w-8 shrink-0 text-muted-foreground"
+        aria-label={`No remarks for ${name}`}
+        title="Read-only register"
+      >
+        <MessageSquareText className="h-4 w-4" />
+      </Button>
+    );
+  }
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
@@ -127,7 +154,11 @@ function RemarksPopover({
             has ? "text-primary" : "text-muted-foreground",
           )}
           aria-label={
-            has ? `Edit remarks for ${name}` : `Add remarks for ${name}`
+            readOnly
+              ? `Read remarks for ${name}`
+              : has
+                ? `Edit remarks for ${name}`
+                : `Add remarks for ${name}`
           }
           title={has ? mark.remarks : "Add remarks"}
         >
@@ -140,17 +171,21 @@ function RemarksPopover({
           value={mark.remarks}
           maxLength={MAX_REMARKS}
           rows={3}
+          readOnly={readOnly}
+          aria-readonly={readOnly || undefined}
           placeholder="e.g. Doctor's appointment, note from parent"
-          onChange={(e) => onChange(e.target.value)}
+          onChange={readOnly ? undefined : (e) => onChange(e.target.value)}
         />
         <div className="flex items-center justify-between text-xs text-muted-foreground">
           <span>
-            {mark.status === ""
-              ? "Choose a status to save remarks"
-              : `${mark.remarks.length}/${MAX_REMARKS}`}
+            {readOnly
+              ? "Read-only"
+              : mark.status === ""
+                ? "Choose a status to save remarks"
+                : `${mark.remarks.length}/${MAX_REMARKS}`}
           </span>
           <Button size="sm" variant="secondary" onClick={() => setOpen(false)}>
-            Done
+            {readOnly ? "Close" : "Done"}
           </Button>
         </div>
       </PopoverContent>
@@ -205,10 +240,12 @@ export function AttendanceRosterTable({
   periodId: number | null;
   onBack?: () => void;
 }) {
-  const { user } = useAuth();
+  const { user, can } = useAuth();
   const queryClient = useQueryClient();
   const today = toISODate(useNow());
   const isFuture = date > today;
+  // Viewing a register needs attendance.view; recording it .mark or .edit
+  const canMark = can({ any: ["attendance.mark", "attendance.edit"] });
   const queryKey = rosterQueryKey(
     user.institution_id,
     sectionId,
@@ -265,13 +302,17 @@ export function AttendanceRosterTable({
     );
   }, [students, search]);
 
-  const setMark = (s: AttendanceRosterStudent, patch: Partial<Mark>) =>
+  // A register the account may only view is never edited, whatever is clicked
+  const setMark = (s: AttendanceRosterStudent, patch: Partial<Mark>) => {
+    if (!canMark) return;
     setEdits((prev) => ({
       ...prev,
       [s.student_id]: { ...(prev[s.student_id] ?? savedMark(s)), ...patch },
     }));
+  };
 
-  const markAll = (status: AttendanceStatus) =>
+  const markAll = (status: AttendanceStatus) => {
+    if (!canMark) return;
     setEdits((prev) => {
       const next = { ...prev };
       for (const s of students) {
@@ -282,6 +323,7 @@ export function AttendanceRosterTable({
       }
       return next;
     });
+  };
 
   const save = useMutation({
     mutationFn: () =>
@@ -399,11 +441,13 @@ export function AttendanceRosterTable({
                   name={s.full_name}
                   value={mark.status}
                   onChange={(status) => setMark(s, { status })}
+                  disabled={!canMark}
                 />
                 <RemarksPopover
                   name={s.full_name}
                   mark={mark}
                   onChange={(remarks) => setMark(s, { remarks })}
+                  readOnly={!canMark}
                 />
               </div>
             </li>
@@ -476,34 +520,36 @@ export function AttendanceRosterTable({
                 className="h-9 pl-8"
               />
             </div>
-            <div className="flex flex-wrap gap-2">
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => markAll("present")}
-              >
-                <CheckCheck className="mr-1.5 h-4 w-4 text-emerald-600" />
-                Mark All Present
-              </Button>
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => markAll("absent")}
-              >
-                <UserX className="mr-1.5 h-4 w-4 text-rose-600" />
-                Mark All Absent
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={Object.keys(edits).length === 0}
-                onClick={() => setEdits({})}
-                title="Discard unsaved changes"
-              >
-                <RotateCcw className="mr-1.5 h-4 w-4" />
-                Clear
-              </Button>
-            </div>
+            {canMark && (
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => markAll("present")}
+                >
+                  <CheckCheck className="mr-1.5 h-4 w-4 text-emerald-600" />
+                  Mark All Present
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => markAll("absent")}
+                >
+                  <UserX className="mr-1.5 h-4 w-4 text-rose-600" />
+                  Mark All Absent
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={Object.keys(edits).length === 0}
+                  onClick={() => setEdits({})}
+                  title="Discard unsaved changes"
+                >
+                  <RotateCcw className="mr-1.5 h-4 w-4" />
+                  Clear
+                </Button>
+              </div>
+            )}
           </div>
         )}
       </header>
@@ -530,9 +576,16 @@ export function AttendanceRosterTable({
                 Future dates cannot be recorded
               </span>
             )}
+            {!canMark && (
+              <span className="text-xs text-muted-foreground">
+                Your role can view this register but not record it
+              </span>
+            )}
             <Button
               onClick={() => save.mutate()}
-              disabled={changed.length === 0 || isFuture || save.isPending}
+              disabled={
+                changed.length === 0 || isFuture || !canMark || save.isPending
+              }
             >
               <Save className="mr-1.5 h-4 w-4" />
               {save.isPending

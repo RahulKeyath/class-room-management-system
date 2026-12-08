@@ -29,7 +29,7 @@ import {
 import { useAuth } from "@/lib/auth-context";
 import { cn } from "@/lib/utils";
 import { isNotYourChild } from "@/modules/gradebook/lib";
-import { useStudentParam } from "@/modules/gradebook/student-param";
+import { useWardParam } from "@/modules/gradebook/student-param";
 import { fromISODate, toISODate, useNow } from "@/modules/timetable/lib";
 import { STATUSES, STATUS_META, formatRate, rateTone } from "../lib";
 
@@ -315,10 +315,10 @@ function RecentRecords({ history }: { history: AttendanceHistory }) {
 export function StudentAttendanceView() {
   const { user } = useAuth();
   const today = toISODate(useNow());
-  // A parent's chosen child, carried in ?student_id= (and remembered in the
-  // tab) as on the dashboard, /results and /performance; students see their own
-  const [wardParam, setWardId] = useStudentParam();
-  const wardId = user.role === "parent" ? wardParam : undefined;
+  // A guardian's chosen ward, carried in ?ward_id= (and remembered in the
+  // tab) as on the dashboard, /results and /performance; the server ignores
+  // it for a student, who always sees their own
+  const [wardId, setWardId] = useWardParam();
   const [month, setMonth] = useState<string | null>(null);
 
   const history = useQuery({
@@ -339,7 +339,8 @@ export function StudentAttendanceView() {
   }, [history.data, latest, today]);
 
   const data = history.data;
-  const isParent = user.role === "parent";
+  // A guardian is an account with wards, whatever its role is called
+  const isParent = (data?.wards?.length ?? 0) > 0;
 
   return (
     <div className="space-y-6">

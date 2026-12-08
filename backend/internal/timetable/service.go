@@ -11,8 +11,14 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/audit"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/db"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/httpx"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/rbac"
 )
+
+// Actor is the signed-in account a request is made by, with what its role grants.
+type Actor = httpx.Actor
 
 const (
 	clockLayout = "15:04"
@@ -268,6 +274,23 @@ func (s *Service) CreatePeriod(ctx context.Context, institutionID int32, req Cre
 	if err != nil {
 		return nil, err
 	}
+	if err := audit.LogTx(ctx, q, audit.Event{
+		InstitutionID: institutionID,
+		Category:      audit.CategoryTimetable,
+		Action:        "timetable.period.created",
+		ResourceType:  "timetable_period",
+		ResourceID:    audit.ID(created.ID),
+		ResourceLabel: period.Name,
+		Summary:       fmt.Sprintf("Added %s (%s–%s) to the bell schedule", period.Name, period.StartTime, period.EndTime),
+		Metadata: map[string]any{
+			"period_number": period.PeriodNumber,
+			"start_time":    period.StartTime,
+			"end_time":      period.EndTime,
+			"is_break":      period.IsBreak,
+		},
+	}); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, mapWriteError("failed to commit period", err)
 	}
@@ -335,6 +358,23 @@ func (s *Service) UpdatePeriod(ctx context.Context, institutionID, periodID int3
 	if err != nil {
 		return nil, err
 	}
+	if err := audit.LogTx(ctx, q, audit.Event{
+		InstitutionID: institutionID,
+		Category:      audit.CategoryTimetable,
+		Action:        "timetable.period.updated",
+		ResourceType:  "timetable_period",
+		ResourceID:    audit.ID(periodID),
+		ResourceLabel: period.Name,
+		Summary:       fmt.Sprintf("Updated period %s", period.Name),
+		Changes: audit.Changes{}.
+			Set("name", current.Name, period.Name).
+			Set("period_number", current.PeriodNumber, period.PeriodNumber).
+			Set("start_time", formatClock(current.StartTime), period.StartTime).
+			Set("end_time", formatClock(current.EndTime), period.EndTime).
+			Set("is_break", current.IsBreak, period.IsBreak),
+	}); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, mapWriteError("failed to commit period", err)
 	}
@@ -355,7 +395,8 @@ func (s *Service) DeletePeriod(ctx context.Context, institutionID, periodID int3
 	if err := q.LockInstitutionPeriods(ctx, institutionID); err != nil {
 		return fmt.Errorf("failed to lock bell schedule: %w", err)
 	}
-	if _, err := q.GetTimetablePeriodForUpdate(ctx, db.GetTimetablePeriodForUpdateParams{ID: periodID, InstitutionID: institutionID}); errors.Is(err, pgx.ErrNoRows) {
+	current, err := q.GetTimetablePeriodForUpdate(ctx, db.GetTimetablePeriodForUpdateParams{ID: periodID, InstitutionID: institutionID})
+	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrPeriodNotFound
 	} else if err != nil {
 		return fmt.Errorf("failed to fetch period: %w", err)
@@ -375,6 +416,23 @@ func (s *Service) DeletePeriod(ctx context.Context, institutionID, periodID int3
 	}
 	if err := q.ResequenceTimetablePeriods(ctx, institutionID); err != nil {
 		return fmt.Errorf("failed to reorder periods: %w", err)
+	}
+	severity := audit.SeverityInfo
+	if booked > 0 {
+		severity = audit.SeverityWarning
+	}
+	if err := audit.LogTx(ctx, q, audit.Event{
+		InstitutionID: institutionID,
+		Category:      audit.CategoryTimetable,
+		Action:        "timetable.period.deleted",
+		Severity:      severity,
+		ResourceType:  "timetable_period",
+		ResourceID:    audit.ID(periodID),
+		ResourceLabel: current.Name,
+		Summary:       fmt.Sprintf("Removed %s from the bell schedule", current.Name),
+		Metadata:      map[string]any{"force": force, "classes_removed": booked},
+	}); err != nil {
+		return err
 	}
 	return tx.Commit(ctx)
 }
@@ -485,11 +543,13 @@ func (s *Service) TeacherTimetable(ctx context.Context, institutionID int32, tea
 	}, nil
 }
 
-// MyTimetable resolves the signed-in account's own timetable: a teacher's
-// teaching week, a student's section, or a parent's child's section. A parent
-// picks a child with studentID, otherwise the first child placed in a section.
-func (s *Service) MyTimetable(ctx context.Context, institutionID int32, userID int64, role string, termID *int32, studentID *int64) (*TimetableGridResponse, error) {
-	mine, err := s.resolveMine(ctx, institutionID, userID, role, studentID)
+// MyTimetable resolves the signed-in account's own timetable (see
+// resolveMine): its teaching week, its own section, or a linked ward's
+// section. A guardian picks a ward with studentID, otherwise the first placed
+// in a section.
+func (s *Service) MyTimetable(ctx context.Context, actor Actor, termID *int32, studentID *int64) (*TimetableGridResponse, error) {
+	institutionID := actor.InstitutionID
+	mine, err := s.resolveMine(ctx, actor, studentID)
 	if err != nil {
 		return nil, err
 	}
@@ -584,8 +644,9 @@ func (s *Service) DayTimetable(ctx context.Context, institutionID int32, date ti
 }
 
 // MyDayTimetable is DayTimetable for the signed-in account, resolved as in MyTimetable.
-func (s *Service) MyDayTimetable(ctx context.Context, institutionID int32, userID int64, role string, date time.Time, studentID *int64, now time.Time) (*DayTimetableResponse, error) {
-	mine, err := s.resolveMine(ctx, institutionID, userID, role, studentID)
+func (s *Service) MyDayTimetable(ctx context.Context, actor Actor, date time.Time, studentID *int64, now time.Time) (*DayTimetableResponse, error) {
+	institutionID := actor.InstitutionID
+	mine, err := s.resolveMine(ctx, actor, studentID)
 	if err != nil {
 		return nil, err
 	}
@@ -640,64 +701,92 @@ type mine struct {
 	wards     []WardItem
 }
 
-// resolveMine finds the signed-in account's timetable: a teacher's teaching,
-// a student's section, or a parent's child's section. A parent picks a child
-// with studentID, otherwise the first child placed in a section.
-func (s *Service) resolveMine(ctx context.Context, institutionID int32, userID int64, role string, studentID *int64) (mine, error) {
-	switch role {
-	case "teacher":
-		return mine{teacherID: userID}, nil
+// teachesByRole reports whether the actor's role grants teaching delivery
+// (taking attendance, grading or recording syllabus progress), which makes
+// its personal timetable a teaching one.
+func teachesByRole(actor Actor) bool {
+	return actor.HasAny(rbac.AttendanceMark, rbac.AcademicsGrades, rbac.SyllabusDeliver)
+}
 
-	case "student":
-		student, err := s.q.GetStudentSectionByUser(ctx, db.GetStudentSectionByUserParams{UserID: userID, InstitutionID: institutionID})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return mine{}, fmt.Errorf("%w: your account has no student profile", ErrNoTimetable)
-		}
+// resolveMine finds the signed-in account's timetable from what it is linked
+// to, never from the request alone:
+//
+//   - a teaching role's account that teaches anything sees its teaching week;
+//   - else, with academics.timetable_self, an account with a student profile
+//     sees its section, and a guardian a linked ward's (studentID picks one,
+//     by default the first placed in a section);
+//   - else a teaching role's account sees its (empty) teaching week;
+//   - anyone else has no personal timetable.
+func (s *Service) resolveMine(ctx context.Context, actor Actor, studentID *int64) (mine, error) {
+	institutionID, userID := actor.InstitutionID, actor.UserID
+	faculty := teachesByRole(actor)
+	if faculty {
+		teaches, err := s.q.UserHasTeachingAssignments(ctx, db.UserHasTeachingAssignmentsParams{UserID: userID, InstitutionID: institutionID})
 		if err != nil {
+			return mine{}, fmt.Errorf("failed to check teaching assignments: %w", err)
+		}
+		if teaches {
+			return mine{teacherID: userID}, nil
+		}
+	}
+
+	if actor.Has(rbac.AcademicsTimetableSelf) {
+		student, err := s.q.GetStudentSectionByUser(ctx, db.GetStudentSectionByUserParams{UserID: userID, InstitutionID: institutionID})
+		switch {
+		case err == nil && !student.SectionID.Valid:
+			return mine{}, fmt.Errorf("%w: you are not placed in a class section yet", ErrNoTimetable)
+		case err == nil:
+			return mine{sectionID: student.SectionID.Int64}, nil
+		case !errors.Is(err, pgx.ErrNoRows):
 			return mine{}, fmt.Errorf("failed to fetch student profile: %w", err)
 		}
-		if !student.SectionID.Valid {
-			return mine{}, fmt.Errorf("%w: you are not placed in a class section yet", ErrNoTimetable)
-		}
-		return mine{sectionID: student.SectionID.Int64}, nil
 
-	case "parent":
 		rows, err := s.q.ListGuardianWards(ctx, db.ListGuardianWardsParams{UserID: userID, InstitutionID: institutionID})
 		if err != nil {
 			return mine{}, fmt.Errorf("failed to list children: %w", err)
 		}
-		if len(rows) == 0 {
-			return mine{}, fmt.Errorf("%w: no children are linked to your account", ErrNoTimetable)
+		if len(rows) > 0 {
+			return wardTimetable(rows, studentID)
 		}
-		wards := make([]WardItem, 0, len(rows))
-		var chosen *WardItem
-		for _, row := range rows {
-			ward := WardItem{StudentID: row.StudentID, FullName: row.FullName}
-			if row.SectionID.Valid {
-				ward.SectionID = &row.SectionID.Int64
-				ward.ClassName = &row.ClassName.String
-			}
-			wards = append(wards, ward)
-		}
-		for i := range wards {
-			if studentID != nil && wards[i].StudentID == *studentID || studentID == nil && wards[i].SectionID != nil {
-				chosen = &wards[i]
-				break
-			}
-		}
-		switch {
-		case chosen == nil && studentID != nil:
-			return mine{}, fmt.Errorf("%w: student_id is not one of your children", ErrInvalidReference)
-		case chosen == nil:
-			return mine{}, fmt.Errorf("%w: your children are not placed in a class section yet", ErrNoTimetable)
-		case chosen.SectionID == nil:
-			return mine{}, fmt.Errorf("%w: %s is not placed in a class section yet", ErrNoTimetable, chosen.FullName)
-		}
-		return mine{sectionID: *chosen.SectionID, wards: wards}, nil
-
-	default:
-		return mine{}, fmt.Errorf("%w: personal timetables are for teachers, students and parents", ErrNoTimetable)
 	}
+
+	if faculty {
+		return mine{teacherID: userID}, nil
+	}
+	if actor.Has(rbac.AcademicsTimetableSelf) {
+		return mine{}, fmt.Errorf("%w: your account has no student profile or linked children", ErrNoTimetable)
+	}
+	return mine{}, fmt.Errorf("%w: your role has no personal timetable", ErrNoTimetable)
+}
+
+// wardTimetable picks a guardian's ward: the one studentID names, else the
+// first placed in a section.
+func wardTimetable(rows []db.ListGuardianWardsRow, studentID *int64) (mine, error) {
+	wards := make([]WardItem, 0, len(rows))
+	var chosen *WardItem
+	for _, row := range rows {
+		ward := WardItem{StudentID: row.StudentID, FullName: row.FullName}
+		if row.SectionID.Valid {
+			ward.SectionID = &row.SectionID.Int64
+			ward.ClassName = &row.ClassName.String
+		}
+		wards = append(wards, ward)
+	}
+	for i := range wards {
+		if studentID != nil && wards[i].StudentID == *studentID || studentID == nil && wards[i].SectionID != nil {
+			chosen = &wards[i]
+			break
+		}
+	}
+	switch {
+	case chosen == nil && studentID != nil:
+		return mine{}, fmt.Errorf("%w: student_id is not one of your children", ErrInvalidReference)
+	case chosen == nil:
+		return mine{}, fmt.Errorf("%w: your children are not placed in a class section yet", ErrNoTimetable)
+	case chosen.SectionID == nil:
+		return mine{}, fmt.Errorf("%w: %s is not placed in a class section yet", ErrNoTimetable, chosen.FullName)
+	}
+	return mine{sectionID: *chosen.SectionID, wards: wards}, nil
 }
 
 // CheckConflict reports the existing slots a booking would collide with.
@@ -741,14 +830,54 @@ func (s *Service) UpdateSlot(ctx context.Context, institutionID int32, slotID in
 
 // DeleteSlot removes one of the institution's slots.
 func (s *Service) DeleteSlot(ctx context.Context, institutionID int32, slotID int64) error {
-	n, err := s.q.DeleteTimetableSlot(ctx, db.DeleteTimetableSlotParams{ID: slotID, InstitutionID: institutionID})
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	q := s.q.WithTx(tx)
+
+	removed, err := q.DeleteTimetableSlot(ctx, db.DeleteTimetableSlotParams{ID: slotID, InstitutionID: institutionID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrSlotNotFound
+	}
 	if err != nil {
 		return fmt.Errorf("failed to delete slot: %w", err)
 	}
-	if n == 0 {
-		return ErrSlotNotFound
+	if err := audit.LogTx(ctx, q, audit.Event{
+		InstitutionID: institutionID,
+		Category:      audit.CategoryTimetable,
+		Action:        "timetable.slot.deleted",
+		ResourceType:  "timetable_slot",
+		ResourceID:    audit.ID(removed.ID),
+		ResourceLabel: fmt.Sprintf("Section #%d, %s, period #%d", removed.SectionID, dayName(removed.DayOfWeek), removed.PeriodID),
+		Summary:       fmt.Sprintf("Removed a class from section #%d on %s", removed.SectionID, dayName(removed.DayOfWeek)),
+		Metadata:      slotMetadata(removed),
+	}); err != nil {
+		return err
 	}
-	return nil
+	return tx.Commit(ctx)
+}
+
+// slotMetadata is what the audit trail keeps of a slot.
+func slotMetadata(slot db.TimetableSlot) map[string]any {
+	return map[string]any{
+		"academic_term_id": slot.AcademicTermID,
+		"section_id":       slot.SectionID,
+		"day_of_week":      slot.DayOfWeek,
+		"period_id":        slot.PeriodID,
+		"course_id":        slot.CourseID,
+		"teacher_id":       slot.TeacherID,
+		"room_number":      slot.RoomNumber,
+	}
+}
+
+// dayName names a day of the week, 1 (Monday) to 7.
+func dayName(day int16) string {
+	if day >= 1 && day <= 7 {
+		return time.Weekday(day % 7).String()
+	}
+	return fmt.Sprintf("day %d", day)
 }
 
 // writeSlot creates a slot, or updates it when slotID is set. Conflicts are
@@ -762,8 +891,9 @@ func (s *Service) writeSlot(ctx context.Context, institutionID int32, slotID *in
 	defer tx.Rollback(ctx)
 	q := s.q.WithTx(tx)
 
+	var before db.TimetableSlot
 	if slotID != nil {
-		if _, err := q.GetTimetableSlot(ctx, db.GetTimetableSlotParams{ID: *slotID, InstitutionID: institutionID}); errors.Is(err, pgx.ErrNoRows) {
+		if before, err = q.GetTimetableSlot(ctx, db.GetTimetableSlotParams{ID: *slotID, InstitutionID: institutionID}); errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrSlotNotFound
 		} else if err != nil {
 			return nil, fmt.Errorf("failed to fetch slot: %w", err)
@@ -857,6 +987,30 @@ func (s *Service) writeSlot(ctx context.Context, institutionID int32, slotID *in
 	}
 	if err != nil {
 		return nil, mapWriteError("failed to save slot", err)
+	}
+	ev := audit.Event{
+		InstitutionID: institutionID,
+		Category:      audit.CategoryTimetable,
+		Action:        "timetable.slot.created",
+		ResourceType:  "timetable_slot",
+		ResourceID:    audit.ID(saved.ID),
+		ResourceLabel: fmt.Sprintf("%s · %s, %s", course.Code, dayName(saved.DayOfWeek), period.Name),
+		Summary:       fmt.Sprintf("Scheduled %s for section #%d on %s, %s", course.Name, saved.SectionID, dayName(saved.DayOfWeek), period.Name),
+		Metadata:      slotMetadata(saved),
+	}
+	if slotID != nil {
+		ev.Action = "timetable.slot.updated"
+		ev.Summary = fmt.Sprintf("Rescheduled %s for section #%d to %s, %s", course.Name, saved.SectionID, dayName(saved.DayOfWeek), period.Name)
+		ev.Changes = audit.Changes{}.
+			Set("section_id", before.SectionID, saved.SectionID).
+			Set("day_of_week", before.DayOfWeek, saved.DayOfWeek).
+			Set("period_id", before.PeriodID, saved.PeriodID).
+			Set("course_id", before.CourseID, saved.CourseID).
+			Set("teacher_id", before.TeacherID, saved.TeacherID).
+			Set("room_number", before.RoomNumber, saved.RoomNumber)
+	}
+	if err := audit.LogTx(ctx, q, ev); err != nil {
+		return nil, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, mapWriteError("failed to commit slot", err)

@@ -36,9 +36,9 @@ import {
 import { useAuth } from "@/lib/auth-context";
 import {
   EMPLOYMENT_LABELS,
-  ROLE_LABELS,
   STATUS_LABELS,
   useDepartments,
+  useRoleOptions,
 } from "../lib";
 
 // Radix Select reserves the empty string, so "not set" needs its own value
@@ -134,7 +134,7 @@ function formFromProfile(staff: StaffProfile): StaffForm {
   return {
     full_name: staff.full_name,
     email: staff.email,
-    role: staff.role === "staff" ? "staff" : "teacher",
+    role: staff.role,
     employee_id: staff.employee_id,
     designation: staff.designation,
     department: staff.department_id ? String(staff.department_id) : NONE,
@@ -192,7 +192,7 @@ function useStaffMutation<P, R>(
 
 /**
  * Onboards a staff member, or edits one when `staff` is given. Editing keeps
- * the sign-in email and role fixed.
+ * the sign-in email; a new role moves the account to it (signing it out).
  */
 export function StaffFormDialog({
   open,
@@ -206,6 +206,13 @@ export function StaffFormDialog({
   const isEdit = Boolean(staff);
   const [form, setForm] = useState(EMPTY_STAFF);
   const departments = useDepartments();
+  // Any active role of the institution but the learner ones; those
+  // administering access only for an account that may hand them out
+  const roleOptions = useRoleOptions(open);
+  const currentRole = roleOptions.options.find((r) => r.slug === staff?.role);
+  // A role the account may not take away stays as it is
+  const roleLocked =
+    isEdit && currentRole !== undefined && !currentRole.assignable;
 
   const done = (saved: StaffProfile) => {
     onOpenChange(false);
@@ -233,7 +240,10 @@ export function StaffFormDialog({
     e.preventDefault();
     const payload = toPayload(form);
     if (isEdit) {
-      update.mutate(payload);
+      // A new role signs the account out everywhere; the same one is not sent
+      update.mutate(
+        form.role !== staff!.role ? { ...payload, role: form.role } : payload,
+      );
       return;
     }
     create.mutate({ ...payload, email: form.email, role: form.role });
@@ -295,22 +305,39 @@ export function StaffFormDialog({
               <Field
                 id="staff-role"
                 label="Account role"
-                hint={isEdit ? undefined : "Teachers can be assigned subjects."}
+                hint={
+                  roleLocked
+                    ? "This role administers access; only someone who manages roles can change it."
+                    : isEdit && form.role !== staff!.role
+                      ? "Changing the role signs this person out everywhere."
+                      : "The role decides what this person can open and do."
+                }
               >
                 <Select
                   value={form.role}
-                  disabled={isEdit}
+                  disabled={roleLocked || roleOptions.isLoading}
                   onValueChange={(role) =>
                     setForm({ ...form, role: role as StaffRole })
                   }
                 >
                   <SelectTrigger id="staff-role">
-                    <SelectValue />
+                    <SelectValue
+                      placeholder={
+                        roleOptions.isLoading
+                          ? "Loading roles…"
+                          : "Choose a role"
+                      }
+                    />
                   </SelectTrigger>
                   <SelectContent>
-                    {Object.entries(ROLE_LABELS).map(([key, label]) => (
-                      <SelectItem key={key} value={key}>
-                        {label}
+                    {roleOptions.options.map((r) => (
+                      <SelectItem
+                        key={r.slug}
+                        value={r.slug}
+                        disabled={!r.assignable}
+                      >
+                        {r.name}
+                        {r.assignable ? "" : " · needs role management"}
                       </SelectItem>
                     ))}
                   </SelectContent>

@@ -12,8 +12,17 @@ export type RegisterInstitutionPayload = Omit<Institution, "id"> & {
 };
 
 export const institutionsApi = {
-  // The public directory the sign-in screen picks from
-  getInstitutions: () => fetchAPI<Institution[]>("/api/v1/institutions"),
+  // Searches the public directory (at most 50 matches by name, short name,
+  // code, city or domain). The directory is never listed whole: the server
+  // refuses an empty search, so callers only search once something is typed.
+  searchInstitutions: (q: string) =>
+    fetchAPI<Institution[]>(
+      "/api/v1/institutions?" + new URLSearchParams({ q }).toString(),
+    ),
+  // One directory entry: the institution remembered on the sign-in screen,
+  // or the signed-in user's own
+  getInstitution: (id: number) =>
+    fetchAPI<Institution>(`/api/v1/institutions/${id}`),
   // Self-service onboarding: the institution, its default roles, academic
   // year and grades, and its administrator, created together. Refused (403)
   // where self-registration is turned off.

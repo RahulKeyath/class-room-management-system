@@ -1,8 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { RouteRoleGuard } from "@/components/route-role-guard";
+import { PermissionGuard } from "@/components/route-guard";
 import { useAuth } from "@/lib/auth-context";
-import { ROUTE_ACCESS } from "@/modules/dashboard/feature-catalog";
 import { StaffDirectory } from "@/modules/staff/components/staff-directory";
 
 export const Route = createFileRoute("/staff")({
@@ -22,9 +21,9 @@ export const Route = createFileRoute("/staff")({
 function StaffPage() {
   const { user } = useAuth();
   return (
-    <RouteRoleGuard allowed={ROUTE_ACCESS["/staff"]} title="Staff directory">
+    <PermissionGuard path="/staff">
       {/* Keyed so a different tenant never inherits the previous filters or cached view */}
       <StaffDirectory key={user.institution_id} />
-    </RouteRoleGuard>
+    </PermissionGuard>
   );
 }

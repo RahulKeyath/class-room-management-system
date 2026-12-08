@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"math"
 	"math/big"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -13,16 +15,31 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/account"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/audit"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/db"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/dbx"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/httpx"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/rbac"
 )
+
+// Actor is the signed-in account a request is made by, with what its role grants.
+type Actor = httpx.Actor
 
 const dateLayout = "2006-01-02"
 
 const (
+	// The default role of a new staff member
 	roleTeacher = "teacher"
-	roleStaff   = "staff"
+	// The demo registrar's role
+	roleStaff = "staff"
+	// The administrator role, guarded like any role that grants system.roles
+	roleAdmin = "admin"
 )
+
+// learnerRoles are the roles students and guardians are enrolled with; staff
+// are never given them.
+var learnerRoles = []string{"student", "parent"}
 
 var (
 	// ErrNotFound is returned when a staff member is missing or belongs to another institution.
@@ -35,6 +52,13 @@ var (
 	ErrEmployeeIDTaken = errors.New("employee ID is already in use")
 	// ErrAlreadyOnboarded is returned when the account already has a staff profile.
 	ErrAlreadyOnboarded = errors.New("this account already has a staff profile")
+	// ErrPrivilegedRole is returned when a staff member would be given (or
+	// moved off, or signed out of) a role administering access that the actor
+	// may not hand out.
+	ErrPrivilegedRole = errors.New("you may not assign, remove or deactivate a role with system privileges")
+	// ErrLastRoleAdmin is returned when a change (of role, or a departure)
+	// would leave the institution without an active account that can manage roles.
+	ErrLastRoleAdmin = account.ErrLastRoleAdmin
 	// ErrEmailInUse is returned when an email belongs to an account that cannot take the requested role.
 	ErrEmailInUse = errors.New("email is already used by another account")
 	// ErrCourseCodeTaken is returned when the course code is already used in the institution.
@@ -57,6 +81,15 @@ type Service struct {
 	q    *db.Queries
 	// Set on a copy bound to a transaction (InTx), whose reads run in turn
 	serial bool
+	// Told of an account whose tokens a role change revoked
+	onSessionsRevoked func(userID int64)
+}
+
+// SetOnSessionsRevoked registers fn to be told, once committed, of every
+// account a role change has signed out (its token version bumped), so cached
+// sessions can be dropped at once.
+func (s *Service) SetOnSessionsRevoked(fn func(userID int64)) {
+	s.onSessionsRevoked = fn
 }
 
 // NewService creates a new staff service.
@@ -280,9 +313,11 @@ func (s *Service) GetProfile(ctx context.Context, institutionID int32, staffID i
 	return &profile, nil
 }
 
-// CreateStaff creates or links the staff member's account and attaches their
+// CreateStaff creates or links the staff member's account, with the role
+// asked for (which the actor must be allowed to hand out), and attaches their
 // staff profile in one transaction.
-func (s *Service) CreateStaff(ctx context.Context, institutionID int32, req CreateStaffRequest, joiningDate pgtype.Date) (*StaffProfileResponse, error) {
+func (s *Service) CreateStaff(ctx context.Context, actor Actor, req CreateStaffRequest, joiningDate pgtype.Date) (*StaffProfileResponse, error) {
+	institutionID := actor.InstitutionID
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to begin transaction: %w", err)
@@ -290,6 +325,10 @@ func (s *Service) CreateStaff(ctx context.Context, institutionID int32, req Crea
 	defer tx.Rollback(ctx)
 	q := s.q.WithTx(tx)
 
+	role, err := assignableRole(ctx, q, actor, req.Role)
+	if err != nil {
+		return nil, err
+	}
 	departmentID, departmentName, err := resolveDepartment(ctx, q, institutionID, req.DepartmentID)
 	if err != nil {
 		return nil, err
@@ -325,16 +364,58 @@ func (s *Service) CreateStaff(ctx context.Context, institutionID int32, req Crea
 	}); err != nil {
 		return nil, fmt.Errorf("failed to update staff account: %w", err)
 	}
+	// Onboarding someone who has already left (to keep their record) leaves
+	// them unable to sign in; it never reactivates a linked account
+	loginChanged, err := syncLogin(ctx, q, actor, userID, req.Status, false, false)
+	if err != nil {
+		return nil, err
+	}
+	severity := audit.SeverityInfo
+	if privileged(role.Permissions) || loginChanged {
+		severity = audit.SeverityWarning
+	}
+	if err := audit.LogTx(ctx, q, audit.Event{
+		InstitutionID: institutionID,
+		Category:      audit.CategoryStaff,
+		Action:        "staff.created",
+		Severity:      severity,
+		ResourceType:  "staff",
+		ResourceID:    audit.ID(created.ID),
+		ResourceLabel: req.FullName,
+		Summary:       fmt.Sprintf("Onboarded %s as %s (%s)", req.FullName, req.Designation, role.Slug),
+		Metadata: map[string]any{
+			"user_id":         userID,
+			"employee_id":     req.EmployeeID,
+			"email":           req.Email,
+			"role":            role.Slug,
+			"department":      departmentName,
+			"status":          req.Status,
+			"employment_type": req.EmploymentType,
+			"login_disabled":  loginChanged,
+		},
+	}); err != nil {
+		return nil, err
+	}
 
 	if err := tx.Commit(ctx); err != nil {
 		return nil, mapWriteError("failed to commit staff onboarding", err)
+	}
+	if loginChanged && s.onSessionsRevoked != nil {
+		s.onSessionsRevoked(userID)
 	}
 	return s.GetProfile(ctx, institutionID, created.ID)
 }
 
 // UpdateStaff replaces a staff member's details and keeps their account's name,
 // title and department in step. An invalid joining date keeps the current one.
-func (s *Service) UpdateStaff(ctx context.Context, institutionID int32, staffID int64, req UpdateStaffRequest, joiningDate pgtype.Date) (*StaffProfileResponse, error) {
+// A role in the request moves the account to it, when the actor may hand out
+// both that role and the one the account holds now, and revokes the account's
+// tokens. The account's login follows the staff status: a resigned or retired
+// member cannot sign in (their tokens stop working at once), and one made
+// active or on leave again can. No change may leave the institution without
+// an active account that can manage roles.
+func (s *Service) UpdateStaff(ctx context.Context, actor Actor, staffID int64, req UpdateStaffRequest, joiningDate pgtype.Date) (*StaffProfileResponse, error) {
+	institutionID := actor.InstitutionID
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to begin transaction: %w", err)
@@ -352,8 +433,16 @@ func (s *Service) UpdateStaff(ctx context.Context, institutionID int32, staffID 
 	if !joiningDate.Valid {
 		joiningDate = existing.JoiningDate
 	}
+	accountBefore, err := q.GetUserByID(ctx, existing.UserID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch staff account: %w", err)
+	}
 
 	departmentID, departmentName, err := resolveDepartment(ctx, q, institutionID, req.DepartmentID)
+	if err != nil {
+		return nil, err
+	}
+	roleChanged, err := changeRole(ctx, q, actor, existing.UserID, req.Role)
 	if err != nil {
 		return nil, err
 	}
@@ -382,11 +471,224 @@ func (s *Service) UpdateStaff(ctx context.Context, institutionID int32, staffID 
 	}); err != nil {
 		return nil, fmt.Errorf("failed to update staff account: %w", err)
 	}
+	// After the role change, so a departure is checked against the role the
+	// account holds now (and its tokens are revoked once, not twice)
+	loginChanged, err := syncLogin(ctx, q, actor, existing.UserID, req.Status, true, roleChanged)
+	if err != nil {
+		return nil, err
+	}
+	if err := logStaffUpdate(ctx, q, institutionID, existing, accountBefore, req, departmentName, roleChanged, loginChanged); err != nil {
+		return nil, err
+	}
 
 	if err := tx.Commit(ctx); err != nil {
 		return nil, mapWriteError("failed to commit staff update", err)
 	}
+	if (roleChanged || loginChanged) && s.onSessionsRevoked != nil {
+		// The account's role, tokens or login status changed in the
+		// transaction; its cached session goes now
+		s.onSessionsRevoked(existing.UserID)
+	}
 	return s.GetProfile(ctx, institutionID, staffID)
+}
+
+// logStaffUpdate records what an update moved. A change of role, a departure
+// or a login switched on or off is a warning; contact details are noted as
+// changed without their values.
+func logStaffUpdate(ctx context.Context, q *db.Queries, institutionID int32, before db.StaffProfile, account db.GetUserByIDRow,
+	req UpdateStaffRequest, departmentName string, roleChanged, loginChanged bool) error {
+	role := account.Role
+	if roleChanged {
+		role = req.Role
+	}
+	login := account.Status
+	if loginChanged {
+		login = staffUserStatus(req.Status)
+	}
+	changes := audit.Changes{}.
+		Set("full_name", account.FullName, req.FullName).
+		Set("employee_id", before.EmployeeID, req.EmployeeID).
+		Set("designation", before.Designation, req.Designation).
+		Set("department", account.Department, departmentName).
+		Set("employment_type", before.EmploymentType, req.EmploymentType).
+		Set("status", before.Status, req.Status).
+		Set("role", account.Role, role).
+		Set("login_status", account.Status, login)
+	if before.Phone != req.Phone || before.EmergencyContact != req.EmergencyContact || before.Address.String != req.Address {
+		changes["contact_details"] = map[string]any{"changed": true}
+	}
+
+	severity := audit.SeverityInfo
+	leaving := before.Status != req.Status && (req.Status == "resigned" || req.Status == "retired")
+	if roleChanged || loginChanged || leaving {
+		severity = audit.SeverityWarning
+	}
+	summary := fmt.Sprintf("Updated staff member %s", req.FullName)
+	switch {
+	case roleChanged:
+		summary += fmt.Sprintf(": role %s → %s", account.Role, role)
+	case leaving:
+		summary += fmt.Sprintf(": %s", req.Status)
+	}
+	return audit.LogTx(ctx, q, audit.Event{
+		InstitutionID: institutionID,
+		Category:      audit.CategoryStaff,
+		Action:        "staff.updated",
+		Severity:      severity,
+		ResourceType:  "staff",
+		ResourceID:    audit.ID(before.ID),
+		ResourceLabel: req.FullName,
+		Summary:       summary,
+		Changes:       changes,
+		Metadata:      map[string]any{"user_id": before.UserID, "sessions_revoked": roleChanged || loginChanged},
+	})
+}
+
+// privileged reports whether grants include a system permission.
+func privileged(perms []string) bool {
+	for _, p := range perms {
+		if strings.HasPrefix(p, "system.") {
+			return true
+		}
+	}
+	return false
+}
+
+// staffUserStatus maps a staff profile status to the backing login status.
+// Resigned and retired staff have left the institution and cannot sign in;
+// staff on leave keep their login, as they keep their teaching (see
+// ErrStaffInactive).
+func staffUserStatus(profileStatus string) string {
+	if profileStatus == "resigned" || profileStatus == "retired" {
+		return account.Inactive
+	}
+	return account.Active
+}
+
+// syncLogin moves the staff member's login to follow their profile status
+// within q's transaction, reporting whether it moved either way. Only an update
+// (reactivate) restores a login. Changing the login of an account holding a
+// role that administers access is as guarded as changing that role
+// (ErrPrivilegedRole), and deactivating may not leave the institution without
+// anyone who can manage roles (ErrLastRoleAdmin).
+func syncLogin(ctx context.Context, q *db.Queries, actor Actor, userID int64, profileStatus string, reactivate, tokensRevoked bool) (bool, error) {
+	change, err := account.Plan(ctx, q, actor.InstitutionID, userID, staffUserStatus(profileStatus), reactivate)
+	if errors.Is(err, account.ErrNotFound) {
+		return false, ErrNotFound
+	}
+	if err != nil {
+		return false, err
+	}
+	if !change.Changes {
+		return false, nil
+	}
+	if acct := change.Account; acct.RoleID.Valid {
+		current, err := q.GetRoleWithPermissionsByID(ctx, db.GetRoleWithPermissionsByIDParams{ID: acct.RoleID.Int32, InstitutionID: actor.InstitutionID})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return false, fmt.Errorf("failed to fetch current role: %w", err)
+		}
+		if err == nil && !mayHandOut(actor, current.Slug, current.Permissions) {
+			return false, ErrPrivilegedRole
+		}
+	}
+	if err := account.Apply(ctx, q, actor.InstitutionID, change, tokensRevoked); err != nil {
+		if errors.Is(err, account.ErrNotFound) {
+			return false, ErrNotFound
+		}
+		return false, err
+	}
+	return change.Changes, nil
+}
+
+// assignableRole is the institution's role with the key, when the actor may
+// give it to a staff member: it must be active, not a learner role, and, when
+// it administers access (or is the administrator role), one the actor's own
+// grants allow handing out (rbac.MayAssign).
+func assignableRole(ctx context.Context, q *db.Queries, actor Actor, slug string) (db.GetRoleWithPermissionsBySlugRow, error) {
+	role, err := q.GetRoleWithPermissionsBySlug(ctx, db.GetRoleWithPermissionsBySlugParams{InstitutionID: actor.InstitutionID, Slug: slug})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return role, fmt.Errorf("%w: role %q is not a role of your institution", ErrInvalidReference, slug)
+	}
+	if err != nil {
+		return role, fmt.Errorf("failed to fetch role: %w", err)
+	}
+	if role.Status != "active" {
+		return role, fmt.Errorf("%w: role %q is inactive", ErrInvalidReference, slug)
+	}
+	if slices.Contains(learnerRoles, role.Slug) {
+		return role, fmt.Errorf("%w: students and guardians are enrolled, not onboarded as staff", ErrInvalidReference)
+	}
+	if !mayHandOut(actor, role.Slug, role.Permissions) {
+		return role, ErrPrivilegedRole
+	}
+	return role, nil
+}
+
+// mayHandOut reports whether the actor may give (or take away) a role with
+// the key and grants. The administrator role is guarded as system.roles is,
+// whatever it has been left granting.
+func mayHandOut(actor Actor, slug string, perms []string) bool {
+	target := rbac.NewSet(perms...)
+	if slug == roleAdmin {
+		target[rbac.SystemRoles] = struct{}{}
+	}
+	return rbac.MayAssign(actor.Permissions, target)
+}
+
+// changeRole moves the account to the role with the key, within q's
+// transaction, reporting whether it moved. An empty key, or the account's own,
+// changes nothing.
+func changeRole(ctx context.Context, q *db.Queries, actor Actor, userID int64, slug string) (bool, error) {
+	if slug == "" {
+		return false, nil
+	}
+	account, err := q.GetUserByID(ctx, userID)
+	if err != nil {
+		return false, fmt.Errorf("failed to fetch staff account: %w", err)
+	}
+	if !account.InstitutionID.Valid || account.InstitutionID.Int32 != actor.InstitutionID {
+		return false, ErrNotFound
+	}
+	if account.Role == slug {
+		return false, nil
+	}
+	role, err := assignableRole(ctx, q, actor, slug)
+	if err != nil {
+		return false, err
+	}
+	// Taking a privileged role away is as guarded as handing it out
+	if account.RoleID.Valid {
+		current, err := q.GetRoleWithPermissionsByID(ctx, db.GetRoleWithPermissionsByIDParams{ID: account.RoleID.Int32, InstitutionID: actor.InstitutionID})
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return false, fmt.Errorf("failed to fetch current role: %w", err)
+		}
+		if err == nil && !mayHandOut(actor, current.Slug, current.Permissions) {
+			return false, ErrPrivilegedRole
+		}
+	}
+
+	if err := q.LockInstitutionAccessControl(ctx, actor.InstitutionID); err != nil {
+		return false, fmt.Errorf("failed to lock roles: %w", err)
+	}
+	before, err := q.CountActiveRoleAdmins(ctx, actor.InstitutionID)
+	if err != nil {
+		return false, fmt.Errorf("failed to count role administrators: %w", err)
+	}
+	n, err := q.UpdateUserRole(ctx, db.UpdateUserRoleParams{ID: userID, InstitutionID: actor.InstitutionID, RoleID: role.ID, Slug: role.Slug})
+	if err != nil {
+		return false, fmt.Errorf("failed to change role: %w", err)
+	}
+	if n == 0 {
+		return false, ErrNotFound
+	}
+	after, err := q.CountActiveRoleAdmins(ctx, actor.InstitutionID)
+	if err != nil {
+		return false, fmt.Errorf("failed to count role administrators: %w", err)
+	}
+	if before > 0 && after == 0 {
+		return false, ErrLastRoleAdmin
+	}
+	return true, nil
 }
 
 // ListTeacherCourses lists every subject the staff member teaches, current term first.
@@ -462,6 +764,26 @@ func (s *Service) AssignCourse(ctx context.Context, institutionID int32, staffID
 	if err != nil {
 		return nil, mapWriteError("failed to assign course", err)
 	}
+	if err := audit.LogTx(ctx, q, audit.Event{
+		InstitutionID: institutionID,
+		Category:      audit.CategoryStaff,
+		Action:        "staff.course.assigned",
+		ResourceType:  "course_assignment",
+		ResourceID:    audit.ID(created.ID),
+		ResourceLabel: fmt.Sprintf("%s · section #%d", course.Code, section.ID),
+		Summary:       fmt.Sprintf("Assigned %s (%s) in section #%d to staff member #%d", course.Name, course.Code, section.ID, staffID),
+		Metadata: map[string]any{
+			"staff_id":         staffID,
+			"teacher_user_id":  teacher.UserID,
+			"course_id":        course.ID,
+			"course_code":      course.Code,
+			"section_id":       section.ID,
+			"academic_term_id": section.AcademicTermID.Int32,
+			"periods_per_week": req.PeriodsPerWeek,
+		},
+	}); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, mapWriteError("failed to commit course assignment", err)
 	}
@@ -480,12 +802,39 @@ func (s *Service) AssignCourse(ctx context.Context, institutionID int32, staffID
 
 // RemoveCourseAssignment deletes one of the institution's course assignments.
 func (s *Service) RemoveCourseAssignment(ctx context.Context, institutionID int32, assignmentID int64) error {
-	n, err := s.q.DeleteCourseAssignment(ctx, db.DeleteCourseAssignmentParams{ID: assignmentID, InstitutionID: institutionID})
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	q := s.q.WithTx(tx)
+
+	removed, err := q.DeleteCourseAssignment(ctx, db.DeleteCourseAssignmentParams{ID: assignmentID, InstitutionID: institutionID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrAssignmentNotFound
+	}
 	if err != nil {
 		return fmt.Errorf("failed to delete course assignment: %w", err)
 	}
-	if n == 0 {
-		return ErrAssignmentNotFound
+	if err := audit.LogTx(ctx, q, audit.Event{
+		InstitutionID: institutionID,
+		Category:      audit.CategoryStaff,
+		Action:        "staff.course.removed",
+		ResourceType:  "course_assignment",
+		ResourceID:    audit.ID(removed.ID),
+		ResourceLabel: fmt.Sprintf("Course assignment #%d", removed.ID),
+		Summary:       fmt.Sprintf("Removed course assignment #%d", removed.ID),
+		Metadata: map[string]any{
+			"teacher_user_id":  removed.TeacherID,
+			"course_id":        removed.CourseID,
+			"section_id":       removed.SectionID,
+			"academic_term_id": removed.AcademicTermID,
+		},
+	}); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("failed to commit course assignment removal: %w", err)
 	}
 	return nil
 }
@@ -516,11 +865,18 @@ func (s *Service) ListCourses(ctx context.Context, institutionID int32) ([]Cours
 
 // CreateCourse adds a subject to the institution's course catalog.
 func (s *Service) CreateCourse(ctx context.Context, institutionID int32, req CreateCourseRequest) (*CourseResponse, error) {
-	departmentID, departmentName, err := resolveDepartment(ctx, s.q, institutionID, req.DepartmentID)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	q := s.q.WithTx(tx)
+
+	departmentID, departmentName, err := resolveDepartment(ctx, q, institutionID, req.DepartmentID)
 	if err != nil {
 		return nil, err
 	}
-	created, err := s.q.CreateCourse(ctx, db.CreateCourseParams{
+	created, err := q.CreateCourse(ctx, db.CreateCourseParams{
 		InstitutionID: institutionID,
 		Name:          req.Name,
 		Code:          req.Code,
@@ -531,6 +887,21 @@ func (s *Service) CreateCourse(ctx context.Context, institutionID int32, req Cre
 	})
 	if err != nil {
 		return nil, mapWriteError("failed to create course", err)
+	}
+	if err := audit.LogTx(ctx, q, audit.Event{
+		InstitutionID: institutionID,
+		Category:      audit.CategoryAcademics,
+		Action:        "course.created",
+		ResourceType:  "course",
+		ResourceID:    audit.ID(created.ID),
+		ResourceLabel: fmt.Sprintf("%s (%s)", created.Name, created.Code),
+		Summary:       fmt.Sprintf("Added %s (%s) to the course catalog", created.Name, created.Code),
+		Metadata:      map[string]any{"code": created.Code, "department": departmentName, "status": created.Status},
+	}); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, mapWriteError("failed to commit course", err)
 	}
 
 	course := &CourseResponse{
@@ -597,10 +968,15 @@ func resolveDepartment(ctx context.Context, q *db.Queries, institutionID int32, 
 }
 
 // resolveAccount returns the institution's account for the email, creating it
-// with the role when it does not exist. An account that exists elsewhere or with
-// another role is never taken over.
+// with the role when it does not exist. Emails are unique per institution, so
+// an account with the same email at another institution is a separate person's
+// sign-in and is left alone; one in this institution with another role is never
+// taken over.
 func resolveAccount(ctx context.Context, q *db.Queries, institutionID int32, role, email, fullName, title string) (int64, error) {
-	existing, err := q.GetUserByEmail(ctx, email)
+	existing, err := q.GetUserByInstitutionAndEmail(ctx, db.GetUserByInstitutionAndEmailParams{
+		InstitutionID: institutionID,
+		Email:         email,
+	})
 	if err == nil {
 		if !existing.InstitutionID.Valid || existing.InstitutionID.Int32 != institutionID || existing.Role != role {
 			return 0, ErrEmailInUse
@@ -642,7 +1018,7 @@ func mapWriteError(msg string, err error) error {
 			return ErrEmployeeIDTaken
 		case "staff_profiles_user_id_key":
 			return ErrAlreadyOnboarded
-		case "users_email_key":
+		case "uq_users_institution_email", "uq_users_institution_lower_email", "users_email_key":
 			return ErrEmailInUse
 		case "uq_courses_institution_code":
 			return ErrCourseCodeTaken

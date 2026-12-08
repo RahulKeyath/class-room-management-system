@@ -61,6 +61,7 @@ import {
   type AssessmentStatus,
   type GradebookClass,
 } from "@/lib/api";
+import { AccessUnavailableNotice } from "@/components/route-guard";
 import { useAuth } from "@/lib/auth-context";
 import { cn } from "@/lib/utils";
 import {
@@ -152,6 +153,18 @@ const STATUS_TOASTS: Record<
  * spreadsheet to enter marks. Teachers only see the courses they teach.
  */
 export function GradebookManager() {
+  const { can } = useAuth();
+  // academics.grades manages the assessments of the courses the account
+  // teaches; gradebook.oversight manages every section's, superseding it
+  // school-wide (the API scopes each the same way). Checked here as well as by
+  // the page, so mounting this alone never offers its write controls to an
+  // account without either.
+  if (!can({ any: ["academics.grades", "gradebook.oversight"] }))
+    return <AccessUnavailableNotice title="Gradebook" />;
+  return <GradebookWorkspace />;
+}
+
+function GradebookWorkspace() {
   const { user } = useAuth();
   const queryClient = useQueryClient();
   const institution = user.institution_id;

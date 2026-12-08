@@ -8,6 +8,7 @@ import {
   type GuardianRelationship,
 } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
+import { hasCapability, type PermissionSet } from "@/lib/permissions";
 
 export const STATUS_LABELS: Record<EnrollmentStatus, string> = {
   active: "Active",
@@ -41,9 +42,9 @@ export const RELATIONSHIP_LABELS: Record<GuardianRelationship, string> = {
 
 export const BLOOD_GROUPS = ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"];
 
-// Roles the API lets enrol and edit students
-export function canManageStudents(role: string) {
-  return role === "admin" || role === "staff";
+// Whether the API lets the account enrol and edit students (students.edit)
+export function canManageStudents(perms: PermissionSet) {
+  return hasCapability(perms, "manageStudents");
 }
 
 // Calendar dates must not shift with the viewer's timezone

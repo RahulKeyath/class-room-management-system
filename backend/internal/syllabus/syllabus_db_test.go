@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/role"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/tenant"
 	schema "github.com/RahulKeyath/class-room-management-system/backend/sql"
 )
@@ -42,8 +43,17 @@ type school struct {
 	studentA, studentB, loose int64
 }
 
-func (s school) actor(role string, user int64) Actor {
-	return Actor{InstitutionID: s.id, UserID: user, Role: role}
+// The default roles the tests act as; each acts with its default grants
+const (
+	roleAdmin   = "admin"
+	roleStaff   = "staff"
+	roleTeacher = "teacher"
+	roleStudent = "student"
+	roleParent  = "parent"
+)
+
+func (s school) actor(slug string, user int64) Actor {
+	return Actor{InstitutionID: s.id, UserID: user, Role: slug, Permissions: role.DefaultPermissionsFor(slug)}
 }
 func (s school) adminActor() Actor { return s.actor(roleAdmin, s.admin) }
 

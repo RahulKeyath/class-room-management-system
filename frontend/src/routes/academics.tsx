@@ -1,9 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 
-import { RouteRoleGuard } from "@/components/route-role-guard";
+import { PermissionGuard } from "@/components/route-guard";
 import { useAuth } from "@/lib/auth-context";
 import { AcademicsManager } from "@/modules/academics/components/academics-manager";
-import { ROUTE_ACCESS } from "@/modules/dashboard/feature-catalog";
 
 export const Route = createFileRoute("/academics")({
   head: () => ({
@@ -22,12 +21,9 @@ export const Route = createFileRoute("/academics")({
 function AcademicsPage() {
   const { user } = useAuth();
   return (
-    <RouteRoleGuard
-      allowed={ROUTE_ACCESS["/academics"]}
-      title="Academic structure"
-    >
+    <PermissionGuard path="/academics">
       {/* Keyed so a different tenant never inherits the previous selection or cached view */}
       <AcademicsManager key={user.institution_id} />
-    </RouteRoleGuard>
+    </PermissionGuard>
   );
 }

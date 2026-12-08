@@ -12,7 +12,10 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/audit"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/db"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/httpx"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/rbac"
 )
 
 const (
@@ -23,8 +26,12 @@ const (
 var (
 	// ErrSectionNotFound is returned when a section is missing or belongs to another institution.
 	ErrSectionNotFound = errors.New("section not found")
-	// ErrNotAssigned is returned when a teacher takes attendance for a section they do not teach.
+	// ErrNotAssigned is returned when an account without attendance oversight
+	// reaches a section (or a student of one) it is not assigned to.
 	ErrNotAssigned = errors.New("you do not teach this section")
+	// ErrOversightOnly is returned when an account without attendance oversight
+	// asks for a school-wide attendance report.
+	ErrOversightOnly = errors.New("school-wide attendance reports need attendance oversight")
 	// ErrSectionClosed is returned when attendance is recorded for an archived section.
 	ErrSectionClosed = errors.New("section is archived")
 	// ErrDateOutsideTerm is returned when a date falls outside the section's term.
@@ -51,11 +58,23 @@ var demoDomains = []string{"northgate.edu", "beacon.edu"}
 // demoSchoolDays is how many past weekdays of demo attendance are seeded.
 const demoSchoolDays = 5
 
-// Actor is the signed-in account a request is made by, taken from its token.
-type Actor struct {
-	InstitutionID int32
-	UserID        int64
-	Role          string
+// Actor is the signed-in account a request is made by, with what its role grants.
+type Actor = httpx.Actor
+
+// schoolWide reports whether the actor oversees every section's attendance.
+// Anyone else who may see or take attendance is held to the sections they are
+// assigned to: as class teacher, on the timetable or by a subject assignment.
+func schoolWide(actor Actor) bool {
+	return actor.Has(rbac.AttendanceEdit)
+}
+
+// teacherScope is the user a section query is narrowed to: the actor, unless
+// they oversee every section.
+func teacherScope(actor Actor) pgtype.Int8 {
+	if schoolWide(actor) {
+		return pgtype.Int8{}
+	}
+	return pgtype.Int8{Int64: actor.UserID, Valid: true}
 }
 
 // Service encapsulates the business logic for the attendance domain. Every
@@ -66,7 +85,33 @@ type Service struct {
 	q    *db.Queries
 	// Set on a copy bound to a transaction (InTx), whose reads run in turn
 	serial bool
+	// Told of every register saved, inside its transaction (SetOnAttendanceSaved)
+	onSaved RegisterHook
 }
+
+// SavedRegister is a register just saved: a section's attendance for a day,
+// or one period of it.
+type SavedRegister struct {
+	InstitutionID int32
+	SectionID     int64
+	SectionName   string
+	Date          time.Time
+	// PeriodID is the period recorded; nil for the day's (homeroom) register
+	PeriodID *int32
+	MarkedBy int64
+	// StudentIDs and Statuses are the records saved, side by side
+	StudentIDs []int64
+	Statuses   []string
+}
+
+// RegisterHook is told of a saved register with q bound to its transaction,
+// before it commits: an error rolls the register back, so whatever the hook
+// writes commits with it or not at all.
+type RegisterHook func(ctx context.Context, q *db.Queries, reg SavedRegister) error
+
+// SetOnAttendanceSaved sets the hook told of every saved register. It is set
+// once, before the service is used.
+func (s *Service) SetOnAttendanceSaved(fn RegisterHook) { s.onSaved = fn }
 
 // NewService creates a new attendance service backed by the given
 // PostgreSQL connection pool.
@@ -242,6 +287,23 @@ func (s *Service) SaveBatch(ctx context.Context, actor Actor, req BatchAttendanc
 		if err != nil {
 			return nil, fmt.Errorf("failed to save attendance: %w", err)
 		}
+		if err := logBatch(ctx, q, actor, section, req, date, statuses); err != nil {
+			return nil, err
+		}
+		if s.onSaved != nil {
+			if err := s.onSaved(ctx, q, SavedRegister{
+				InstitutionID: actor.InstitutionID,
+				SectionID:     section.ID,
+				SectionName:   section.ClassName,
+				Date:          date,
+				PeriodID:      req.PeriodID,
+				MarkedBy:      actor.UserID,
+				StudentIDs:    studentIDs,
+				Statuses:      statuses,
+			}); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("failed to commit attendance: %w", err)
@@ -252,6 +314,50 @@ func (s *Service) SaveBatch(ctx context.Context, actor Actor, req BatchAttendanc
 		return nil, err
 	}
 	return &BatchAttendanceResponse{Saved: len(req.Records), Roster: *roster}, nil
+}
+
+// logBatch records a saved register as one event: how many students, and
+// how many of each status. Overriding a past day's register under oversight
+// (attendance.edit) is a warning.
+func logBatch(ctx context.Context, q *db.Queries, actor Actor, section db.GetAttendanceSectionRow,
+	req BatchAttendanceRequest, date time.Time, statuses []string) error {
+	counts := map[string]int{}
+	for _, st := range statuses {
+		counts[st]++
+	}
+	day := date.Format(dateLayout)
+	historical := day < time.Now().Format(dateLayout)
+	severity := audit.SeverityInfo
+	if historical && schoolWide(actor) {
+		severity = audit.SeverityWarning
+	}
+	session := "the day"
+	metadata := map[string]any{
+		"date":             day,
+		"period_id":        nil,
+		"academic_term_id": section.AcademicTermID.Int32,
+		"saved_count":      len(statuses),
+		"status_counts":    counts,
+		"historical":       historical,
+		"oversight":        schoolWide(actor),
+	}
+	if req.PeriodID != nil {
+		session = fmt.Sprintf("period #%d", *req.PeriodID)
+		metadata["period_id"] = *req.PeriodID
+	}
+	return audit.LogTx(ctx, q, audit.Event{
+		InstitutionID: actor.InstitutionID,
+		Category:      audit.CategoryAttendance,
+		Action:        "attendance.batch.saved",
+		Severity:      severity,
+		ResourceType:  "section",
+		ResourceID:    audit.ID(section.ID),
+		ResourceLabel: section.ClassName,
+		Summary: fmt.Sprintf("Saved attendance for %d students of %s on %s (%s): %d present, %d absent, %d late, %d excused",
+			len(statuses), section.ClassName, day, session,
+			counts["present"], counts["absent"], counts["late"], counts["excused"]),
+		Metadata: metadata,
+	})
 }
 
 // GetActiveSession finds the class a teacher can take attendance for now: the
@@ -306,8 +412,11 @@ func (s *Service) GetActiveSession(ctx context.Context, institutionID int32, use
 	return resp, nil
 }
 
-// GetStats totals the institution's attendance for a date and period (or the day).
-func (s *Service) GetStats(ctx context.Context, institutionID int32, date time.Time, periodID *int32) (*StatsResponse, error) {
+// GetStats totals attendance for a date and period (or the day): the
+// institution's, or for an actor without oversight that of the sections they
+// are assigned to.
+func (s *Service) GetStats(ctx context.Context, actor Actor, date time.Time, periodID *int32) (*StatsResponse, error) {
+	institutionID := actor.InstitutionID
 	if _, err := loadPeriod(ctx, s.q, institutionID, periodID); err != nil {
 		return nil, err
 	}
@@ -315,6 +424,7 @@ func (s *Service) GetStats(ctx context.Context, institutionID int32, date time.T
 		InstitutionID:  institutionID,
 		AttendanceDate: pgDate(date),
 		PeriodID:       optInt4(periodID),
+		TeacherID:      teacherScope(actor),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to load attendance totals: %w", err)
@@ -327,7 +437,8 @@ func (s *Service) GetStats(ctx context.Context, institutionID int32, date time.T
 }
 
 // ListSectionsSummary lists a term's sections (the current term by default)
-// with their attendance for a date. Teachers only see the sections they teach.
+// with their attendance for a date. Without attendance oversight, only the
+// sections the actor is assigned to.
 func (s *Service) ListSectionsSummary(ctx context.Context, actor Actor, date time.Time, periodID, termID *int32) (*SectionsSummaryResponse, error) {
 	term, err := s.resolveTerm(ctx, actor.InstitutionID, termID)
 	if err != nil {
@@ -341,9 +452,7 @@ func (s *Service) ListSectionsSummary(ctx context.Context, actor Actor, date tim
 		PeriodID:       optInt4(periodID),
 		InstitutionID:  int4(actor.InstitutionID),
 		AcademicTermID: int4(term.ID),
-	}
-	if actor.Role == "teacher" {
-		params.TeacherID = pgtype.Int8{Int64: actor.UserID, Valid: true}
+		TeacherID:      teacherScope(actor),
 	}
 	rows, err := s.q.GetSectionDailyStats(ctx, params)
 	if err != nil {
@@ -371,8 +480,13 @@ func (s *Service) ListSectionsSummary(ctx context.Context, actor Actor, date tim
 }
 
 // ListAtRisk lists a term's students (the current term by default) attending
-// under 90% of at least three marked days.
-func (s *Service) ListAtRisk(ctx context.Context, institutionID int32, termID *int32) (*AtRiskResponse, error) {
+// under 90% of at least three marked days. It spans the school, so it needs
+// attendance oversight.
+func (s *Service) ListAtRisk(ctx context.Context, actor Actor, termID *int32) (*AtRiskResponse, error) {
+	if !schoolWide(actor) {
+		return nil, ErrOversightOnly
+	}
+	institutionID := actor.InstitutionID
 	term, err := s.resolveTerm(ctx, institutionID, termID)
 	if err != nil {
 		return nil, err
@@ -401,52 +515,22 @@ func (s *Service) ListAtRisk(ctx context.Context, institutionID int32, termID *i
 }
 
 // MyHistory returns a student's attendance in a term (the current term by
-// default): a student's own, a parent's child's (chosen with studentID, else
-// the first), or for faculty any student of the institution named by studentID.
+// default). Who the student is comes from the account, never the request
+// alone:
+//
+//   - an account that may see attendance (attendance.view or attendance.edit)
+//     and names a student with studentID gets that student, when it oversees
+//     attendance or is assigned to the student's section;
+//   - otherwise, with attendance.self, the account's own student profile
+//     (studentID is ignored), or else the linked ward studentID names (by
+//     default the first);
+//   - anyone else is refused.
 func (s *Service) MyHistory(ctx context.Context, actor Actor, studentID *int64, termID *int32) (*HistoryResponse, error) {
 	resp := &HistoryResponse{}
+	faculty := actor.HasAny(rbac.AttendanceView, rbac.AttendanceEdit)
 
-	switch actor.Role {
-	case "student":
-		row, err := s.q.GetAttendanceStudentByUser(ctx, db.GetAttendanceStudentByUserParams{UserID: actor.UserID, InstitutionID: actor.InstitutionID})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, fmt.Errorf("%w: your account has no student profile", ErrNoHistory)
-		}
-		if err != nil {
-			return nil, fmt.Errorf("failed to fetch student profile: %w", err)
-		}
-		resp.Student = StudentSummary{ID: row.ID, FullName: row.FullName, AdmissionNumber: row.AdmissionNumber, ClassName: row.ClassName}
-
-	case "parent":
-		rows, err := s.q.ListGuardianWards(ctx, db.ListGuardianWardsParams{UserID: actor.UserID, InstitutionID: actor.InstitutionID})
-		if err != nil {
-			return nil, fmt.Errorf("failed to list children: %w", err)
-		}
-		if len(rows) == 0 {
-			return nil, fmt.Errorf("%w: no children are linked to your account", ErrNoHistory)
-		}
-		chosen := -1
-		resp.Wards = make([]WardItem, 0, len(rows))
-		for i, row := range rows {
-			ward := WardItem{StudentID: row.StudentID, FullName: row.FullName}
-			if row.ClassName.Valid {
-				ward.ClassName = &row.ClassName.String
-			}
-			resp.Wards = append(resp.Wards, ward)
-			if chosen < 0 && (studentID == nil || *studentID == row.StudentID) {
-				chosen = i
-			}
-		}
-		if chosen < 0 {
-			return nil, fmt.Errorf("%w: student_id is not one of your children", ErrInvalidReference)
-		}
-		studentID = &rows[chosen].StudentID
-		fallthrough
-
-	default:
-		if studentID == nil {
-			return nil, fmt.Errorf("%w: student_id is required", ErrInvalidReference)
-		}
+	switch {
+	case studentID != nil && faculty:
 		row, err := s.q.GetAttendanceStudent(ctx, db.GetAttendanceStudentParams{ID: *studentID, InstitutionID: actor.InstitutionID})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrStudentNotFound
@@ -454,7 +538,28 @@ func (s *Service) MyHistory(ctx context.Context, actor Actor, studentID *int64, 
 		if err != nil {
 			return nil, fmt.Errorf("failed to fetch student: %w", err)
 		}
+		if !schoolWide(actor) {
+			if !row.SectionID.Valid {
+				return nil, ErrNotAssigned
+			}
+			if _, err := loadSection(ctx, s.q, actor, row.SectionID.Int64); err != nil {
+				return nil, err
+			}
+		}
 		resp.Student = StudentSummary{ID: row.ID, FullName: row.FullName, AdmissionNumber: row.AdmissionNumber, ClassName: row.ClassName}
+
+	case actor.Has(rbac.AttendanceSelf):
+		student, wards, err := s.ownLearner(ctx, actor, studentID)
+		if err != nil {
+			return nil, err
+		}
+		resp.Student, resp.Wards = student, wards
+
+	case faculty:
+		return nil, fmt.Errorf("%w: student_id is required", ErrInvalidReference)
+
+	default:
+		return nil, fmt.Errorf("%w: your role cannot see attendance histories", ErrNoHistory)
 	}
 
 	params := db.GetStudentAttendanceHistoryParams{StudentID: resp.Student.ID, InstitutionID: actor.InstitutionID}
@@ -517,11 +622,57 @@ func (s *Service) resolveTerm(ctx context.Context, institutionID int32, termID *
 	return TermSummary{ID: term.ID, Name: term.Name, IsCurrent: term.IsCurrent}, nil
 }
 
-// loadSection fetches a section of the actor's institution, refusing teachers
-// a section they do not teach.
+// ownLearner is the student an account's own history is of: its student
+// profile, or else the linked ward studentID names (by default the first),
+// with every ward listed. An account with neither has no history.
+func (s *Service) ownLearner(ctx context.Context, actor Actor, studentID *int64) (StudentSummary, []WardItem, error) {
+	row, err := s.q.GetAttendanceStudentByUser(ctx, db.GetAttendanceStudentByUserParams{UserID: actor.UserID, InstitutionID: actor.InstitutionID})
+	if err == nil {
+		// A student only ever sees their own, whatever student_id says
+		return StudentSummary{ID: row.ID, FullName: row.FullName, AdmissionNumber: row.AdmissionNumber, ClassName: row.ClassName}, nil, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return StudentSummary{}, nil, fmt.Errorf("failed to fetch student profile: %w", err)
+	}
+
+	rows, err := s.q.ListGuardianWards(ctx, db.ListGuardianWardsParams{UserID: actor.UserID, InstitutionID: actor.InstitutionID})
+	if err != nil {
+		return StudentSummary{}, nil, fmt.Errorf("failed to list children: %w", err)
+	}
+	if len(rows) == 0 {
+		return StudentSummary{}, nil, fmt.Errorf("%w: your account has no student profile or linked children", ErrNoHistory)
+	}
+	chosen := -1
+	wards := make([]WardItem, 0, len(rows))
+	for i, row := range rows {
+		ward := WardItem{StudentID: row.StudentID, FullName: row.FullName}
+		if row.ClassName.Valid {
+			ward.ClassName = &row.ClassName.String
+		}
+		wards = append(wards, ward)
+		if chosen < 0 && (studentID == nil || *studentID == row.StudentID) {
+			chosen = i
+		}
+	}
+	if chosen < 0 {
+		return StudentSummary{}, nil, fmt.Errorf("%w: student_id is not one of your children", ErrInvalidReference)
+	}
+	ward, err := s.q.GetAttendanceStudent(ctx, db.GetAttendanceStudentParams{ID: rows[chosen].StudentID, InstitutionID: actor.InstitutionID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return StudentSummary{}, nil, ErrStudentNotFound
+	}
+	if err != nil {
+		return StudentSummary{}, nil, fmt.Errorf("failed to fetch student: %w", err)
+	}
+	return StudentSummary{ID: ward.ID, FullName: ward.FullName, AdmissionNumber: ward.AdmissionNumber, ClassName: ward.ClassName}, wards, nil
+}
+
+// loadSection fetches a section of the actor's institution, refusing an actor
+// without attendance oversight a section they are not assigned to.
 func loadSection(ctx context.Context, q *db.Queries, actor Actor, sectionID int64) (db.GetAttendanceSectionRow, error) {
+	scoped := !schoolWide(actor)
 	var teacherID int64
-	if actor.Role == "teacher" {
+	if scoped {
 		teacherID = actor.UserID
 	}
 	section, err := q.GetAttendanceSection(ctx, db.GetAttendanceSectionParams{
@@ -535,7 +686,7 @@ func loadSection(ctx context.Context, q *db.Queries, actor Actor, sectionID int6
 	if err != nil {
 		return section, fmt.Errorf("failed to fetch section: %w", err)
 	}
-	if actor.Role == "teacher" && !section.IsAssigned {
+	if scoped && !section.IsAssigned {
 		return section, ErrNotAssigned
 	}
 	return section, nil

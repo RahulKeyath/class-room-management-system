@@ -1,5 +1,5 @@
 import { memo } from "react";
-import { HelpCircle, KeyRound } from "lucide-react";
+import { KeyRound, LifeBuoy, ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -7,103 +7,187 @@ import {
   DialogDescription,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from "@/components/ui/dialog";
-import type { PublicRole } from "@/lib/api";
 import type { Institution } from "@/lib/institutions";
-import { DEMO_LOGIN_ENABLED, getDemoCredentials } from "./auth-constants";
+import {
+  type Credentials,
+  type HelpTopic,
+  DEMO_LOGIN_ENABLED,
+  DEMO_ROLES,
+  PLATFORM_NAME,
+  getDemoCredentials,
+} from "./auth-constants";
 
-export const AuthHelpModal = memo(function AuthHelpModal({
-  open,
-  onOpenChange,
+/** The demo accounts on the selected institution's domain, each one click from the form. */
+function DemoAccounts({
   institution,
-  roleOptions,
-  isLoading,
+  onUse,
 }: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  institution: Institution;
-  roleOptions: PublicRole[];
-  isLoading?: boolean;
+  institution?: Institution;
+  onUse: (credentials: Credentials) => void;
 }) {
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogTrigger asChild>
-        <Button
-          variant="ghost"
-          size="sm"
-          className="text-xs text-muted-foreground hover:text-foreground gap-1.5 h-7 px-2.5 hover:bg-muted/60 cursor-pointer"
-        >
-          <HelpCircle className="h-3.5 w-3.5" />
-          <span>Help & Support</span>
-        </Button>
-      </DialogTrigger>
+    <section className="rounded-xl border border-dashed border-border bg-muted/40 p-3.5">
+      <p className="text-xs font-semibold text-foreground">Demo accounts</p>
+      {institution ? (
+        <>
+          <p className="mt-0.5 text-[11px] text-muted-foreground">
+            Seeded on the demo institutions only.
+          </p>
+          <ul className="mt-2.5 space-y-1">
+            {DEMO_ROLES.map(({ role, label }) => {
+              const creds = getDemoCredentials(role, institution);
+              if (!creds.email) return null;
+              return (
+                <li
+                  key={role}
+                  className="flex items-center justify-between gap-3 text-[11px]"
+                >
+                  <span className="min-w-0 truncate font-mono text-muted-foreground">
+                    <span className="font-sans font-medium text-foreground">
+                      {label}
+                    </span>{" "}
+                    {creds.email} / {creds.password}
+                  </span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-6 shrink-0 px-2 text-[11px] cursor-pointer"
+                    onClick={() => onUse(creds)}
+                  >
+                    Use
+                  </Button>
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      ) : (
+        <p className="mt-0.5 text-[11px] text-muted-foreground">
+          Select a demo institution first; its demo accounts are listed here.
+        </p>
+      )}
+    </section>
+  );
+}
 
-      <DialogContent className="sm:max-w-md">
-        <DialogHeader>
-          <div className="flex items-center gap-2 mb-1">
-            <div className="h-8 w-8 rounded-lg bg-primary/10 text-primary flex items-center justify-center">
-              <KeyRound className="h-4 w-4" />
-            </div>
-            <DialogTitle className="text-lg">
-              Institutional Access Support
-            </DialogTitle>
-          </div>
-          <DialogDescription className="text-xs text-muted-foreground">
-            Credentials for {institution.name} are issued by the Office of
-            Academic Affairs.
-          </DialogDescription>
-        </DialogHeader>
+function AccessHelp({
+  institution,
+  onUseDemoAccount,
+}: {
+  institution?: Institution;
+  onUseDemoAccount: (credentials: Credentials) => void;
+}) {
+  return (
+    <>
+      <DialogHeader>
+        <div className="mb-1 flex h-9 w-9 items-center justify-center rounded-lg bg-primary-glow/10 text-primary-glow">
+          <LifeBuoy className="h-4 w-4" />
+        </div>
+        <DialogTitle>Sign-in help</DialogTitle>
+        <DialogDescription>
+          {institution
+            ? `Accounts at ${institution.name} are issued and reset by its administrators.`
+            : "Accounts are issued and reset by your institution's administrators."}
+        </DialogDescription>
+      </DialogHeader>
 
-        <div className="space-y-3.5 text-xs py-2">
-          {DEMO_LOGIN_ENABLED && (
-            <div className="p-3 rounded-lg bg-muted/60 border border-border">
-              <p className="font-semibold text-foreground mb-1">
-                Demo Access Credentials
-              </p>
-              <p className="text-muted-foreground leading-relaxed">
-                You can use the 1-click Quick Access buttons or enter:
-              </p>
-              <div className="mt-2 space-y-1 font-mono text-[11px]">
-                {isLoading && (
-                  <p className="text-muted-foreground">Loading roles…</p>
-                )}
-                {roleOptions.map((opt) => {
-                  const creds = getDemoCredentials(opt.slug, institution);
-                  if (!creds.email) return null;
-                  return (
-                    <div key={opt.id}>
-                      <span className="text-primary font-medium">
-                        {opt.name}:
-                      </span>{" "}
-                      {creds.email} / {creds.password}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
+      <div className="space-y-3 text-xs">
+        <section className="rounded-xl border border-border/80 p-3.5">
+          <p className="flex items-center gap-1.5 font-semibold text-foreground">
+            <KeyRound className="h-3.5 w-3.5 text-muted-foreground" />
+            Forgotten your password?
+          </p>
+          <p className="mt-1 leading-relaxed text-muted-foreground">
+            Passwords are reset by your institution, not here. Ask your
+            administrator or IT office to set a new one, then sign in with the
+            same email.
+          </p>
+        </section>
 
-          <div className="p-3 rounded-lg border border-border/80 space-y-1.5">
-            <div className="flex items-center justify-between font-medium text-foreground">
-              <span>IT Services Helpdesk</span>
-              <span className="text-[11px] text-accent">Ext. 401</span>
-            </div>
-            <p className="text-muted-foreground">
-              Email:{" "}
-              <span className="text-foreground">
+        <section className="rounded-xl border border-border/80 p-3.5">
+          <p className="font-semibold text-foreground">IT helpdesk</p>
+          {institution ? (
+            <p className="mt-1 text-muted-foreground">
+              {institution.shortName}:{" "}
+              <span className="font-mono text-foreground">
                 helpdesk@{institution.domain}
               </span>
             </p>
-            <p className="text-muted-foreground">
-              Hours: Monday – Friday, 07:30 – 17:30 EST
+          ) : (
+            <p className="mt-1 leading-relaxed text-muted-foreground">
+              Contact your school's IT office. Select your institution to see
+              its helpdesk address.
             </p>
-          </div>
-        </div>
+          )}
+        </section>
 
+        {DEMO_LOGIN_ENABLED && (
+          <DemoAccounts institution={institution} onUse={onUseDemoAccount} />
+        )}
+      </div>
+    </>
+  );
+}
+
+function PrivacyNote({ institution }: { institution?: Institution }) {
+  return (
+    <>
+      <DialogHeader>
+        <div className="mb-1 flex h-9 w-9 items-center justify-center rounded-lg bg-primary-glow/10 text-primary-glow">
+          <ShieldCheck className="h-4 w-4" />
+        </div>
+        <DialogTitle>Privacy</DialogTitle>
+        <DialogDescription>
+          How {PLATFORM_NAME} handles your sign-in.
+        </DialogDescription>
+      </DialogHeader>
+      <ul className="list-disc space-y-2 pl-4 text-xs leading-relaxed text-muted-foreground">
+        <li>
+          Your email and password are checked only against the account{" "}
+          {institution ? institution.name : "the institution you select"} issued
+          you. Accounts at other institutions are never consulted.
+        </li>
+        <li>Passwords are stored only as salted Argon2id hashes.</li>
+        <li>
+          Repeated failed attempts on an account are slowed down to protect it.
+        </li>
+        <li>
+          Your session ends when you sign out or close this browser tab. On this
+          device, the sign-in screen remembers only the institution you last
+          chose.
+        </li>
+      </ul>
+    </>
+  );
+}
+
+export const AuthHelpModal = memo(function AuthHelpModal({
+  topic,
+  onClose,
+  institution,
+  onUseDemoAccount,
+}: {
+  topic: HelpTopic | null;
+  onClose: () => void;
+  institution?: Institution;
+  onUseDemoAccount: (credentials: Credentials) => void;
+}) {
+  return (
+    <Dialog open={topic !== null} onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className="sm:max-w-md">
+        {topic === "privacy" ? (
+          <PrivacyNote institution={institution} />
+        ) : (
+          <AccessHelp
+            institution={institution}
+            onUseDemoAccount={onUseDemoAccount}
+          />
+        )}
         <div className="flex justify-end">
-          <Button size="sm" onClick={() => onOpenChange(false)}>
-            Understood
+          <Button size="sm" onClick={onClose} className="cursor-pointer">
+            Done
           </Button>
         </div>
       </DialogContent>

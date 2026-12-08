@@ -1,5 +1,4 @@
 import React, { memo, useMemo, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -9,17 +8,12 @@ import {
   Building2,
   Loader2,
   ShieldCheck,
-  Sparkles,
   UserCog,
 } from "lucide-react";
 import { toast } from "sonner";
 import { api, apiErrorMessage } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
-import {
-  type Institution,
-  findInstitutionByCodeOrDomain,
-  saveLastInstitution,
-} from "@/lib/institutions";
+import { type Institution, saveLastInstitution } from "@/lib/institutions";
 
 const INSTITUTION_TYPES: Institution["type"][] = [
   "K-12 Campus",
@@ -96,11 +90,12 @@ function normalizeDomain(input: string): string {
     .replace(/\/.*$/, "");
 }
 
-/** Returns the first validation problem, or undefined when the form is good to submit. */
-function validate(
-  form: FormState,
-  institutions: Institution[],
-): string | undefined {
+/**
+ * Returns the first validation problem, or undefined when the form is good to
+ * submit. Whether the code or domain is taken is the server's to say (409):
+ * the directory is never downloaded to check.
+ */
+function validate(form: FormState): string | undefined {
   if (!form.name.trim()) return "Institution full name is required.";
   if (!form.shortName.trim()) return "Short display name is required.";
   if (!form.campus.trim() || !form.city.trim())
@@ -112,10 +107,6 @@ function validate(
   const year = Number(form.established);
   if (!Number.isInteger(year) || year < 1800 || year > CURRENT_YEAR)
     return `Founding year must be between 1800 and ${CURRENT_YEAR}.`;
-  if (findInstitutionByCodeOrDomain(institutions, form.code))
-    return `Campus code ${form.code.trim().toUpperCase()} is already registered.`;
-  if (findInstitutionByCodeOrDomain(institutions, domain))
-    return `The domain ${domain} is already linked to an institution.`;
   if (!form.adminName.trim()) return "Administrator name is required.";
   if (!EMAIL_PATTERN.test(form.adminEmail.trim()))
     return "Enter a valid administrator email.";
@@ -179,9 +170,9 @@ export const RegisterInstitutionStep = memo(function RegisterInstitutionStep({
   onSuccess,
 }: {
   onCancel: () => void;
-  onSuccess: (inst: Institution) => void;
+  /** Registered, but not signed in: back to the sign-in form for it */
+  onSuccess: (inst: Institution, adminEmail: string) => void;
 }) {
-  const queryClient = useQueryClient();
   const { login } = useAuth();
   const [form, setForm] = useState<FormState>(INITIAL_FORM);
   const [codeEdited, setCodeEdited] = useState(false);
@@ -218,9 +209,7 @@ export const RegisterInstitutionStep = memo(function RegisterInstitutionStep({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmitting) return;
-    const known =
-      queryClient.getQueryData<Institution[]>(["institutions"]) ?? [];
-    const problem = validate(form, known);
+    const problem = validate(form);
     if (problem) {
       toast.error("Please review your registration", { description: problem });
       return;
@@ -237,19 +226,19 @@ export const RegisterInstitutionStep = memo(function RegisterInstitutionStep({
         adminEmail,
         adminPassword: form.adminPassword,
       });
-      await queryClient.invalidateQueries({ queryKey: ["institutions"] });
       saveLastInstitution(newInst);
-      // The administrator account exists now, so sign straight in
+      // The administrator account exists now, so sign straight in to it
       const signedIn = await login({
+        institutionId: newInst.id,
         email: adminEmail,
         password: form.adminPassword,
       });
       toast.success("Institution Registered!", {
-        description: signedIn
+        description: signedIn.ok
           ? `${newInst.name} is ready. You are signed in as its administrator.`
           : `${newInst.name} is ready. Sign in with ${adminEmail}.`,
       });
-      if (!signedIn) onSuccess(newInst);
+      if (!signedIn.ok) onSuccess(newInst, adminEmail);
     } catch (err) {
       toast.error("Registration failed", { description: apiErrorMessage(err) });
     } finally {
@@ -267,18 +256,15 @@ export const RegisterInstitutionStep = memo(function RegisterInstitutionStep({
           className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors mb-3 cursor-pointer group"
         >
           <ArrowLeft className="h-3.5 w-3.5 transition-transform group-hover:-translate-x-0.5" />
-          Back to Institution Search
+          Back to sign in
         </button>
-        <div className="flex">
-          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-accent/10 text-accent text-xs font-semibold mb-2.5 border border-accent/20">
-            <Sparkles className="h-3.5 w-3.5" />
-            <span>Institutional Onboarding • Self-Service Portal</span>
-          </div>
-        </div>
-        <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-foreground">
-          Register Your Institution
-        </h2>
-        <p className="text-sm text-muted-foreground mt-1">
+        <p className="text-[11px] font-medium uppercase tracking-[0.2em] text-muted-foreground">
+          Self-service onboarding
+        </p>
+        <h1 className="mt-2 font-serif text-3xl tracking-tight text-foreground">
+          Register your institution
+        </h1>
+        <p className="text-sm text-muted-foreground mt-1.5">
           Set up your campus workspace, domain access, and administrative
           credentials in minutes.
         </p>

@@ -11,6 +11,7 @@ import {
   LayoutGrid,
   ListTodo,
   Plus,
+  School,
   UserRound,
   Users,
   type LucideIcon,
@@ -48,11 +49,18 @@ import {
   type TimetablePeriod,
   type TimetableSlot,
 } from "@/lib/api";
+import { AccessUnavailableNotice } from "@/components/route-guard";
+import { ViewSwitcher, type ViewOption } from "@/components/view-switcher";
 import { useAuth } from "@/lib/auth-context";
+import { hasCapability } from "@/lib/permissions";
 import { isNotYourChild } from "@/modules/gradebook/lib";
-import { useStudentParam } from "@/modules/gradebook/student-param";
+import {
+  useScopedViewChoice,
+  useWardParam,
+} from "@/modules/gradebook/student-param";
 import {
   DAY_LABELS,
+  canBrowseTimetables,
   canManageBellSchedule,
   canManageTimetable,
   toISODate,
@@ -340,22 +348,55 @@ export function TimetableManager({
   initialTermId?: string;
   initialGradeId?: string;
 } = {}) {
-  const { user } = useAuth();
-  return user.role === "student" || user.role === "parent" ? (
-    <PersonalTimetable />
-  ) : (
-    <TimetableBrowser
-      initialSectionId={initialSectionId}
-      initialTeacherId={initialTeacherId}
-      initialTermId={initialTermId}
-      initialGradeId={initialGradeId}
-    />
+  const { permissions, can } = useAuth();
+  const views: ViewOption<TimetableView>[] = [];
+  if (canBrowseTimetables(permissions))
+    views.push({ value: "school", label: "School Timetable", icon: School });
+  if (can("academics.timetable_self"))
+    views.push({
+      value: "mine",
+      label: "My / Ward Timetable",
+      icon: CalendarDays,
+    });
+  // ?scope=self (a learner dashboard's link) opens the account's own
+  const [view, setView] = useScopedViewChoice(
+    views.map((v) => v.value),
+    "mine",
+  );
+
+  if (view === undefined) return <AccessUnavailableNotice title="Timetable" />;
+  const page =
+    view === "school" ? (
+      <TimetableBrowser
+        initialSectionId={initialSectionId}
+        initialTeacherId={initialTeacherId}
+        initialTermId={initialTermId}
+        initialGradeId={initialGradeId}
+      />
+    ) : (
+      <PersonalTimetable />
+    );
+  if (views.length < 2) return page;
+  // Who browses every timetable and has their own (or a ward's) switches
+  return (
+    <div className="space-y-4">
+      <ViewSwitcher
+        views={views}
+        value={view}
+        onChange={setView}
+        label="Timetable view"
+      />
+      {page}
+    </div>
   );
 }
 
+type TimetableView = "school" | "mine";
+
 /**
- * Admins, staff and teachers browse any section's or teacher's week; admins and
- * staff also schedule, reschedule and remove classes.
+ * Browsing any section's or teacher's week (academics.timetable); with
+ * academics.timetable_manage, also scheduling, rescheduling and removing
+ * classes and changing the bell schedule.
  */
 function TimetableBrowser({
   initialSectionId,
@@ -368,10 +409,11 @@ function TimetableBrowser({
   initialTermId?: string;
   initialGradeId?: string;
 }) {
-  const { user } = useAuth();
+  const { user, permissions } = useAuth();
   const institution = user.institution_id;
-  const canManage = canManageTimetable(user.role);
-  const isTeacher = user.role === "teacher";
+  const canManage = canManageTimetable(permissions);
+  // A teaching account that does not run the timetable opens on its own week
+  const isTeacher = hasCapability(permissions, "teaching") && !canManage;
 
   const [mode, setMode] = useState<ViewMode>(
     initialTeacherId ? "teacher" : isTeacher ? "teacher" : "section",
@@ -388,7 +430,7 @@ function TimetableBrowser({
   const [bellOpen, setBellOpen] = useState(false);
   const [draft, setDraft] = useState<SlotDraft>({});
   const [deleting, setDeleting] = useState<TimetableSlot | null>(null);
-  const canManageBells = canManageBellSchedule(user.role);
+  const canManageBells = canManageBellSchedule(permissions);
 
   const terms = useQuery({
     queryKey: ["timetable-options", "terms", institution],
@@ -747,15 +789,16 @@ function isUnplacedChild(err: unknown) {
 }
 
 /**
- * A student's own section, or a parent's child's section, with a switcher for
- * parents of more than one placed child.
+ * The account's own timetable: its teaching week, its own section, or a
+ * guardian's ward's section, with a switcher for guardians of more than one
+ * placed child.
  */
 function PersonalTimetable() {
   const { user } = useAuth();
-  // A parent's chosen child, carried in ?student_id= (and remembered in the
-  // tab) as on the dashboard, /attendance, /results and /performance
-  const [wardParam, setStudentId] = useStudentParam();
-  const chosen = user.role === "parent" ? wardParam : undefined;
+  // A guardian's chosen ward, carried in ?ward_id= (and remembered in the
+  // tab) as on the dashboard, /attendance, /results and /performance. The
+  // server ignores it for a student, who always sees their own.
+  const [chosen, setStudentId] = useWardParam();
   // A chosen child with no timetable yet (not placed in a section) gives way
   // here to the first child who has one, keeping the choice for other pages
   const [unplaced, setUnplaced] = useState<number>();
@@ -797,9 +840,7 @@ function PersonalTimetable() {
     <div className="space-y-6">
       <PageHeader
         title={
-          user.role === "parent" && shownWard
-            ? `${shownWard.full_name}'s Timetable`
-            : "My Timetable"
+          shownWard ? `${shownWard.full_name}'s Timetable` : "My Timetable"
         }
         description={
           sectionName

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -12,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/audit"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/db"
 )
 
@@ -28,6 +30,9 @@ var (
 	ErrDepartmentTaken = errors.New("a department with this name already exists")
 	// ErrUnknownPermission is returned when a role is granted a permission that does not exist.
 	ErrUnknownPermission = errors.New("unknown permission")
+	// ErrLastRoleAdmin is returned when a change to a role would leave the
+	// institution without an active account that can manage roles.
+	ErrLastRoleAdmin = errors.New("this would leave your institution without anyone who can manage roles")
 )
 
 // Service encapsulates the business logic for roles, departments and the
@@ -37,6 +42,21 @@ var (
 type Service struct {
 	pool *pgxpool.Pool
 	q    *db.Queries
+	// Told of every role whose grants, status or key a committed change touched
+	onRoleChanged func(ctx context.Context, roleID int32)
+}
+
+// SetOnRoleChanged registers fn to be told, synchronously and once committed,
+// of every role a change touched, so whatever caches the role's grants (the
+// auth service) drops them before the change's response is written.
+func (s *Service) SetOnRoleChanged(fn func(ctx context.Context, roleID int32)) {
+	s.onRoleChanged = fn
+}
+
+func (s *Service) roleChanged(ctx context.Context, roleID int32) {
+	if s.onRoleChanged != nil {
+		s.onRoleChanged(ctx, roleID)
+	}
 }
 
 // NewService creates a new role service.
@@ -77,14 +97,30 @@ func (s *Service) ListDepartments(ctx context.Context, institutionID int32) ([]D
 
 // CreateDepartment adds a department to the institution.
 func (s *Service) CreateDepartment(ctx context.Context, institutionID int32, name string) (*Department, error) {
-	row, err := s.q.CreateDepartment(ctx, db.CreateDepartmentParams{InstitutionID: institutionID, Name: name})
-	if isUniqueViolation(err) {
-		return nil, ErrDepartmentTaken
-	}
+	var created Department
+	err := s.inTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
+		row, err := q.CreateDepartment(ctx, db.CreateDepartmentParams{InstitutionID: institutionID, Name: name})
+		if isUniqueViolation(err) {
+			return ErrDepartmentTaken
+		}
+		if err != nil {
+			return fmt.Errorf("failed to create department: %w", err)
+		}
+		created = Department{ID: row.ID, Name: row.Name}
+		return audit.LogTx(ctx, q, audit.Event{
+			InstitutionID: institutionID,
+			Category:      audit.CategoryAccess,
+			Action:        "department.created",
+			ResourceType:  "department",
+			ResourceID:    audit.ID(row.ID),
+			ResourceLabel: row.Name,
+			Summary:       fmt.Sprintf("Created department %s", row.Name),
+		})
+	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to create department: %w", err)
+		return nil, err
 	}
-	return &Department{ID: row.ID, Name: row.Name}, nil
+	return &created, nil
 }
 
 // RenameDepartment renames one of the institution's departments in place.
@@ -115,7 +151,16 @@ func (s *Service) RenameDepartment(ctx context.Context, institutionID int32, old
 			return fmt.Errorf("failed to update staff department labels: %w", err)
 		}
 		renamed = Department{ID: row.ID, Name: row.Name}
-		return nil
+		return audit.LogTx(ctx, q, audit.Event{
+			InstitutionID: institutionID,
+			Category:      audit.CategoryAccess,
+			Action:        "department.renamed",
+			ResourceType:  "department",
+			ResourceID:    audit.ID(row.ID),
+			ResourceLabel: row.Name,
+			Summary:       fmt.Sprintf("Renamed department %s to %s", oldName, row.Name),
+			Changes:       audit.Changes{}.Set("name", oldName, row.Name),
+		})
 	})
 	if err != nil {
 		return nil, err
@@ -128,21 +173,31 @@ func (s *Service) RenameDepartment(ctx context.Context, institutionID int32, old
 // without a department, as are its staff and courses.
 func (s *Service) DeleteDepartment(ctx context.Context, institutionID int32, name, reassignTo string) error {
 	return s.inTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
-		if reassignTo != "" {
-			departments, err := q.ListDepartments(ctx, institutionID)
-			if err != nil {
-				return fmt.Errorf("failed to fetch departments: %w", err)
+		departments, err := q.ListDepartments(ctx, institutionID)
+		if err != nil {
+			return fmt.Errorf("failed to fetch departments: %w", err)
+		}
+		var departmentID int32
+		for _, d := range departments {
+			if d.Name == name {
+				departmentID = d.ID
 			}
+		}
+		metadata := map[string]any{}
+		if reassignTo != "" {
 			if !slices.ContainsFunc(departments, func(d db.ListDepartmentsRow) bool { return d.Name == reassignTo }) {
 				return fmt.Errorf("%w: department %q", ErrNotFound, reassignTo)
 			}
-			if _, err := q.ReassignRolesDepartment(ctx, db.ReassignRolesDepartmentParams{
+			moved, err := q.ReassignRolesDepartment(ctx, db.ReassignRolesDepartmentParams{
 				InstitutionID: institutionID,
 				OldName:       pgtype.Text{String: name, Valid: true},
 				NewName:       pgtype.Text{String: reassignTo, Valid: true},
-			}); err != nil {
+			})
+			if err != nil {
 				return fmt.Errorf("failed to reassign roles: %w", err)
 			}
+			metadata["reassigned_to"] = reassignTo
+			metadata["roles_reassigned"] = moved
 		}
 		n, err := q.DeleteDepartment(ctx, db.DeleteDepartmentParams{InstitutionID: institutionID, Name: name})
 		if err != nil {
@@ -151,7 +206,22 @@ func (s *Service) DeleteDepartment(ctx context.Context, institutionID int32, nam
 		if n == 0 {
 			return ErrNotFound
 		}
-		return nil
+		ev := audit.Event{
+			InstitutionID: institutionID,
+			Category:      audit.CategoryAccess,
+			Action:        "department.deleted",
+			ResourceType:  "department",
+			ResourceLabel: name,
+			Summary:       fmt.Sprintf("Deleted department %s", name),
+			Metadata:      metadata,
+		}
+		if departmentID > 0 {
+			ev.ResourceID = audit.ID(departmentID)
+		}
+		if reassignTo != "" {
+			ev.Summary += fmt.Sprintf(", moving its roles to %s", reassignTo)
+		}
+		return audit.LogTx(ctx, q, ev)
 	})
 }
 
@@ -215,29 +285,6 @@ func checkPermissions(ctx context.Context, q *db.Queries, ids []string) error {
 
 /* ── Roles ───────────────────────────────────────────────── */
 
-// ListPublicRoles returns the institution's active roles as the sign-in
-// screen shows them, without their permissions.
-func (s *Service) ListPublicRoles(ctx context.Context, institutionID int32) ([]PublicRole, error) {
-	rows, err := s.q.ListRolesByInstitution(ctx, institutionID)
-	if err != nil {
-		return nil, fmt.Errorf("failed to list roles for institution %d: %w", institutionID, err)
-	}
-	roles := make([]PublicRole, 0, len(rows))
-	for _, r := range rows {
-		roles = append(roles, PublicRole{
-			ID:             r.ID,
-			Name:           r.Name,
-			Slug:           r.Slug,
-			DepartmentName: r.DepartmentName.String,
-			Description:    r.Description.String,
-			Color:          r.Color,
-			IconName:       r.IconName,
-			InstitutionID:  r.InstitutionID,
-		})
-	}
-	return roles, nil
-}
-
 // ListRoles returns every role of the institution, active and inactive, with
 // its permissions.
 func (s *Service) ListRoles(ctx context.Context, institutionID int32) ([]RoleDetail, error) {
@@ -288,7 +335,24 @@ func (s *Service) CreateRole(ctx context.Context, institutionID int32, req RoleR
 		if err != nil {
 			return fmt.Errorf("failed to create role: %w", err)
 		}
-		return grant(ctx, q, created.ID, req.Permissions)
+		if err := grant(ctx, q, created.ID, req.Permissions); err != nil {
+			return err
+		}
+		granted, _ := audit.SetDiff(nil, req.Permissions)
+		return audit.LogTx(ctx, q, audit.Event{
+			InstitutionID: institutionID,
+			Category:      audit.CategoryAccess,
+			Action:        "role.created",
+			Severity:      accessSeverity(req.Permissions),
+			ResourceType:  "role",
+			ResourceID:    audit.ID(created.ID),
+			ResourceLabel: created.Name,
+			Summary:       fmt.Sprintf("Created role %s (%s) granting %d permissions", created.Name, created.Slug, len(granted)),
+			Changes: audit.Changes{}.
+				List("permissions", nil, req.Permissions).
+				Set("status", nil, created.Status),
+			Metadata: map[string]any{"slug": created.Slug, "department": created.DepartmentName.String},
+		})
 	})
 	if err != nil {
 		return nil, err
@@ -298,10 +362,20 @@ func (s *Service) CreateRole(ctx context.Context, institutionID int32, req RoleR
 }
 
 // UpdateRole updates one of the institution's roles and replaces its
-// permissions. A system role keeps its key and stays active.
+// permissions. A system role keeps its key and stays active. The role's
+// accounts follow a new key, and every session of theirs is authorized by the
+// role's new grants from the next request on. No change may leave the
+// institution without an active account that can manage roles.
 func (s *Service) UpdateRole(ctx context.Context, institutionID, id int32, req RoleRequest) (*RoleDetail, error) {
 	var updated db.Role
 	err := s.inTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
+		if err := q.LockInstitutionAccessControl(ctx, institutionID); err != nil {
+			return fmt.Errorf("failed to lock roles: %w", err)
+		}
+		adminsBefore, err := q.CountActiveRoleAdmins(ctx, institutionID)
+		if err != nil {
+			return fmt.Errorf("failed to count role administrators: %w", err)
+		}
 		existing, err := q.GetRoleForUpdate(ctx, db.GetRoleForUpdateParams{ID: id, InstitutionID: institutionID})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
@@ -317,6 +391,10 @@ func (s *Service) UpdateRole(ctx context.Context, institutionID, id int32, req R
 		}
 		if err := checkPermissions(ctx, q, req.Permissions); err != nil {
 			return err
+		}
+		before, err := q.GetRoleWithPermissionsByID(ctx, db.GetRoleWithPermissionsByIDParams{ID: id, InstitutionID: institutionID})
+		if err != nil {
+			return fmt.Errorf("failed to load role permissions: %w", err)
 		}
 		department, err := ensureDepartment(ctx, q, institutionID, req.Department)
 		if err != nil {
@@ -342,11 +420,56 @@ func (s *Service) UpdateRole(ctx context.Context, institutionID, id int32, req R
 		if err := q.DeleteRolePermissions(ctx, id); err != nil {
 			return fmt.Errorf("failed to clear old permissions: %w", err)
 		}
-		return grant(ctx, q, id, req.Permissions)
+		if err := grant(ctx, q, id, req.Permissions); err != nil {
+			return err
+		}
+		// Accounts carry their role's key (and their tokens the key they were issued with)
+		if err := q.SyncUserRoleSlugByRoleID(ctx, db.SyncUserRoleSlugByRoleIDParams{
+			RoleID: id, InstitutionID: institutionID, Slug: updated.Slug,
+		}); err != nil {
+			return fmt.Errorf("failed to update the role's accounts: %w", err)
+		}
+		adminsAfter, err := q.CountActiveRoleAdmins(ctx, institutionID)
+		if err != nil {
+			return fmt.Errorf("failed to count role administrators: %w", err)
+		}
+		if adminsBefore > 0 && adminsAfter == 0 {
+			return ErrLastRoleAdmin
+		}
+		changes := audit.Changes{}.
+			Set("name", existing.Name, updated.Name).
+			Set("slug", existing.Slug, updated.Slug).
+			Set("department", existing.DepartmentName.String, updated.DepartmentName.String).
+			Set("description", existing.Description.String, updated.Description.String).
+			Set("status", existing.Status, updated.Status).
+			Set("color", existing.Color, updated.Color).
+			Set("icon", existing.IconName, updated.IconName).
+			List("permissions", before.Permissions, req.Permissions)
+		added, removed := audit.SetDiff(before.Permissions, req.Permissions)
+		summary := fmt.Sprintf("Updated role %s", updated.Name)
+		if len(added)+len(removed) > 0 {
+			summary += fmt.Sprintf(": %d permissions granted, %d revoked", len(added), len(removed))
+		}
+		if existing.Status != updated.Status {
+			summary += fmt.Sprintf(" (%s → %s)", existing.Status, updated.Status)
+		}
+		return audit.LogTx(ctx, q, audit.Event{
+			InstitutionID: institutionID,
+			Category:      audit.CategoryAccess,
+			Action:        "role.updated",
+			Severity:      accessSeverity(added, removed),
+			ResourceType:  "role",
+			ResourceID:    audit.ID(id),
+			ResourceLabel: updated.Name,
+			Summary:       summary,
+			Changes:       changes,
+			Metadata:      map[string]any{"slug": updated.Slug, "system_role": existing.IsSystem},
+		})
 	})
 	if err != nil {
 		return nil, err
 	}
+	s.roleChanged(ctx, id)
 	result := dbRoleToDetail(updated, req.Permissions)
 	return &result, nil
 }
@@ -354,7 +477,7 @@ func (s *Service) UpdateRole(ctx context.Context, institutionID, id int32, req R
 // DeleteRole removes one of the institution's roles (its permission grants
 // cascade). System roles, and roles users still hold, stay.
 func (s *Service) DeleteRole(ctx context.Context, institutionID, id int32) error {
-	return s.inTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
+	err := s.inTx(ctx, func(q *db.Queries, _ pgx.Tx) error {
 		existing, err := q.GetRoleForUpdate(ctx, db.GetRoleForUpdateParams{ID: id, InstitutionID: institutionID})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
@@ -364,6 +487,10 @@ func (s *Service) DeleteRole(ctx context.Context, institutionID, id int32) error
 		}
 		if existing.IsSystem {
 			return ErrSystemRole
+		}
+		held, err := q.GetRoleWithPermissionsByID(ctx, db.GetRoleWithPermissionsByIDParams{ID: id, InstitutionID: institutionID})
+		if err != nil {
+			return fmt.Errorf("failed to load role permissions: %w", err)
 		}
 		n, err := q.DeleteRole(ctx, db.DeleteRoleParams{ID: id, InstitutionID: institutionID})
 		if isForeignKeyViolation(err) {
@@ -375,8 +502,36 @@ func (s *Service) DeleteRole(ctx context.Context, institutionID, id int32) error
 		if n == 0 {
 			return ErrNotFound
 		}
-		return nil
+		return audit.LogTx(ctx, q, audit.Event{
+			InstitutionID: institutionID,
+			Category:      audit.CategoryAccess,
+			Action:        "role.deleted",
+			Severity:      accessSeverity(held.Permissions),
+			ResourceType:  "role",
+			ResourceID:    audit.ID(id),
+			ResourceLabel: existing.Name,
+			Summary:       fmt.Sprintf("Deleted role %s (%s)", existing.Name, existing.Slug),
+			Changes:       audit.Changes{}.List("permissions", held.Permissions, nil),
+			Metadata:      map[string]any{"slug": existing.Slug, "status": existing.Status},
+		})
 	})
+	if err == nil {
+		s.roleChanged(ctx, id)
+	}
+	return err
+}
+
+// accessSeverity rates a change to what roles grant: a warning, or critical
+// when it touches a system permission (roles, accounts, the audit trail).
+func accessSeverity(permissionSets ...[]string) string {
+	for _, set := range permissionSets {
+		for _, p := range set {
+			if strings.HasPrefix(p, "system.") {
+				return audit.SeverityCritical
+			}
+		}
+	}
+	return audit.SeverityWarning
 }
 
 // SeedRoles gives every institution that has no roles yet the canonical default roles.

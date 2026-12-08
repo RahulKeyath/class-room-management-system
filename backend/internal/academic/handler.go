@@ -15,9 +15,6 @@ import (
 
 const maxBodyBytes = 16 << 10
 
-// RequireAdmin restricts a route to administrators.
-var RequireAdmin = httpx.RequireRole("admin")
-
 // Handler exposes HTTP endpoints for the academic domain.
 type Handler struct {
 	service *Service

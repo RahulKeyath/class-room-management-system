@@ -352,9 +352,13 @@ func (q *Queries) GetGrade(ctx context.Context, arg GetGradeParams) (Grade, erro
 }
 
 const getInstitutionTeacher = `-- name: GetInstitutionTeacher :one
-SELECT id, full_name, email, title
-FROM users
-WHERE institution_id = $1 AND id = $2 AND role = 'teacher' AND status = 'active'
+SELECT u.id, u.full_name, u.email, u.title
+FROM users u
+WHERE u.institution_id = $1 AND u.id = $2 AND u.status = 'active'
+  AND EXISTS (
+          SELECT 1 FROM roles r JOIN role_permissions rp ON rp.role_id = r.id
+          WHERE r.id = u.role_id AND r.status = 'active'
+            AND rp.permission_id IN ('attendance.mark', 'academics.grades', 'syllabus.deliver'))
 `
 
 type GetInstitutionTeacherParams struct {
@@ -377,6 +381,44 @@ func (q *Queries) GetInstitutionTeacher(ctx context.Context, arg GetInstitutionT
 		&i.FullName,
 		&i.Email,
 		&i.Title,
+	)
+	return i, err
+}
+
+const getSectionForUpdate = `-- name: GetSectionForUpdate :one
+SELECT id, name, section_name, room_number, capacity, teacher_id, status
+FROM classes
+WHERE institution_id = $1 AND id = $2
+FOR UPDATE
+`
+
+type GetSectionForUpdateParams struct {
+	InstitutionID pgtype.Int4 `json:"institution_id"`
+	ID            int64       `json:"id"`
+}
+
+type GetSectionForUpdateRow struct {
+	ID          int64       `json:"id"`
+	Name        string      `json:"name"`
+	SectionName string      `json:"section_name"`
+	RoomNumber  string      `json:"room_number"`
+	Capacity    int32       `json:"capacity"`
+	TeacherID   pgtype.Int8 `json:"teacher_id"`
+	Status      string      `json:"status"`
+}
+
+// A section as it stands, locked for the change about to be made to it
+func (q *Queries) GetSectionForUpdate(ctx context.Context, arg GetSectionForUpdateParams) (GetSectionForUpdateRow, error) {
+	row := q.db.QueryRow(ctx, getSectionForUpdate, arg.InstitutionID, arg.ID)
+	var i GetSectionForUpdateRow
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.SectionName,
+		&i.RoomNumber,
+		&i.Capacity,
+		&i.TeacherID,
+		&i.Status,
 	)
 	return i, err
 }
@@ -498,10 +540,14 @@ func (q *Queries) ListGrades(ctx context.Context, institutionID int32) ([]Grade,
 }
 
 const listInstitutionTeachers = `-- name: ListInstitutionTeachers :many
-SELECT id, full_name, email, title
-FROM users
-WHERE institution_id = $1 AND role = 'teacher' AND status = 'active'
-ORDER BY full_name ASC
+SELECT u.id, u.full_name, u.email, u.title
+FROM users u
+WHERE u.institution_id = $1 AND u.status = 'active'
+  AND EXISTS (
+          SELECT 1 FROM roles r JOIN role_permissions rp ON rp.role_id = r.id
+          WHERE r.id = u.role_id AND r.status = 'active'
+            AND rp.permission_id IN ('attendance.mark', 'academics.grades', 'syllabus.deliver'))
+ORDER BY u.full_name ASC
 `
 
 type ListInstitutionTeachersRow struct {
@@ -511,6 +557,9 @@ type ListInstitutionTeachersRow struct {
 	Title    string `json:"title"`
 }
 
+// Teachers are the active accounts whose role grants teaching delivery:
+// taking attendance, grading or recording syllabus progress, whatever the
+// role is called
 func (q *Queries) ListInstitutionTeachers(ctx context.Context, institutionID pgtype.Int4) ([]ListInstitutionTeachersRow, error) {
 	rows, err := q.db.Query(ctx, listInstitutionTeachers, institutionID)
 	if err != nil {

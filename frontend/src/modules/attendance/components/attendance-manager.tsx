@@ -24,7 +24,10 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api, apiErrorMessage, type ActiveAttendanceSession } from "@/lib/api";
+import { AccessUnavailableNotice } from "@/components/route-guard";
+import { ViewSwitcher, type ViewOption } from "@/components/view-switcher";
 import { useAuth } from "@/lib/auth-context";
+import { useScopedViewChoice } from "@/modules/gradebook/student-param";
 import { DateNavigator } from "@/modules/timetable/components/day-agenda";
 import { fromISODate, timeRange, toISODate } from "@/modules/timetable/lib";
 import { HOMEROOM, formatRate, periodFromValue, sectionLabel } from "../lib";
@@ -321,16 +324,57 @@ function TeacherAttendance() {
   );
 }
 
-/** Attendance for whoever is signed in: oversight, marking, or a personal record. */
+/**
+ * Attendance as the account's role grants it: school-wide oversight
+ * (attendance.edit), the registers of the sections it is assigned to
+ * (attendance.view or .mark), or its own (or its ward's) record
+ * (attendance.self).
+ */
 export function AttendanceManager() {
-  const { user } = useAuth();
-  switch (user.role) {
-    case "student":
-    case "parent":
-      return <StudentAttendanceView />;
-    case "teacher":
-      return <TeacherAttendance />;
-    default:
-      return <AdminAttendance />;
-  }
+  const { can } = useAuth();
+  const views: ViewOption<AttendanceView>[] = [];
+  if (can("attendance.edit"))
+    views.push({
+      value: "oversight",
+      label: "Registers & Oversight",
+      icon: ShieldAlert,
+    });
+  else if (can({ any: ["attendance.view", "attendance.mark"] }))
+    views.push({ value: "registers", label: "My Registers", icon: Users });
+  if (can("attendance.self"))
+    views.push({
+      value: "self",
+      label: "My / Ward Attendance",
+      icon: GraduationCap,
+    });
+  // ?scope=self (a learner dashboard's link) opens the account's own record
+  const [view, setView] = useScopedViewChoice(
+    views.map((v) => v.value),
+    "self",
+  );
+
+  if (view === undefined) return <AccessUnavailableNotice title="Attendance" />;
+  const page =
+    view === "oversight" ? (
+      <AdminAttendance />
+    ) : view === "registers" ? (
+      <TeacherAttendance />
+    ) : (
+      <StudentAttendanceView />
+    );
+  if (views.length < 2) return page;
+  // An account that keeps registers and has its own (or a ward's) record too
+  return (
+    <div className="space-y-4">
+      <ViewSwitcher
+        views={views}
+        value={view}
+        onChange={setView}
+        label="Attendance view"
+      />
+      {page}
+    </div>
+  );
 }
+
+type AttendanceView = "oversight" | "registers" | "self";

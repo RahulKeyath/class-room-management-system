@@ -13,19 +13,15 @@ import {
   BookOpen,
   KeyRound,
   X,
-  LogIn,
   Edit2,
   CheckCircle2,
   Calendar,
   Lock,
   ExternalLink,
 } from "lucide-react";
-import { AVAILABLE_PERMISSIONS } from "../data/mock-roles";
 import { getRoleIcon, getRoleColorTokens } from "../lib/role-visuals";
 import type { UserRoleItem, PermissionDefinition } from "../types";
-import { useRole } from "@/lib/role-context";
-import { toast } from "sonner";
-import type { Role as SystemRole } from "@/lib/mock-data";
+import { useAuth } from "@/lib/auth-context";
 
 interface RoleDetailsPanelProps {
   role: UserRoleItem | null;
@@ -38,31 +34,16 @@ export function RoleDetailsPanel({
   role,
   onClose,
   onEdit,
-  permissions = AVAILABLE_PERMISSIONS,
+  permissions = [],
 }: RoleDetailsPanelProps) {
-
-  const { role: currentActiveRole, setRole } = useRole();
+  const { user } = useAuth();
 
   if (!role) return null;
 
   const IconComponent = getRoleIcon(role.iconName);
   const colorTokens = getRoleColorTokens(role.color);
-  const isCurrentActive = currentActiveRole === role.slug;
-
-  const handleSimulateRole = () => {
-    // Only core supported system roles can switch authentication session directly
-    const validRoles: SystemRole[] = ["admin", "teacher", "student", "parent", "staff"];
-    if (validRoles.includes(role.slug as SystemRole)) {
-      setRole(role.slug as SystemRole);
-      toast.success(`Switched active view to ${role.name}!`, {
-        description: `You are now browsing the portal with ${role.name} access permissions.`,
-      });
-    } else {
-      toast.info(`Simulating ${role.name} access`, {
-        description: `Custom policy preview activated for ${role.name}.`,
-      });
-    }
-  };
+  // The signed-in account's own role: editing it changes its own access
+  const isOwnRole = user.role_id === Number(role.id);
 
   return (
     <div className="bg-card border border-border/80 rounded-2xl p-5 shadow-sm space-y-5 animate-in fade-in slide-in-from-right-4 duration-300">
@@ -77,14 +58,18 @@ export function RoleDetailsPanel({
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <h3 className="text-lg font-bold text-foreground tracking-tight">{role.name}</h3>
+              <h3 className="text-lg font-bold text-foreground tracking-tight">
+                {role.name}
+              </h3>
               {role.isSystem && (
                 <span className="text-[10px] font-semibold bg-primary/10 text-primary px-2 py-0.5 rounded-full">
                   System
                 </span>
               )}
             </div>
-            <p className="text-xs text-muted-foreground mt-0.5 font-mono">{role.slug}</p>
+            <p className="text-xs text-muted-foreground mt-0.5 font-mono">
+              {role.slug}
+            </p>
           </div>
         </div>
 
@@ -109,7 +94,9 @@ export function RoleDetailsPanel({
         >
           <span
             className={`h-1.5 w-1.5 rounded-full mr-1.5 ${
-              role.status === "active" ? "bg-emerald-500 animate-pulse" : "bg-muted-foreground"
+              role.status === "active"
+                ? "bg-emerald-500 animate-pulse"
+                : "bg-muted-foreground"
             }`}
           />
           {role.status === "active" ? "Active Policy" : "Inactive Policy"}
@@ -129,32 +116,19 @@ export function RoleDetailsPanel({
         {role.description}
       </p>
 
-      {/* Primary Actions: Switch & Edit */}
-      <div className="grid grid-cols-2 gap-2 pt-1">
-        <Button
-          onClick={handleSimulateRole}
-          variant={isCurrentActive ? "outline" : "default"}
-          size="sm"
-          className="text-xs gap-1.5 font-medium shadow-xs"
-        >
-          {isCurrentActive ? (
-            <>
-              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-              Active Session
-            </>
-          ) : (
-            <>
-              <LogIn className="h-3.5 w-3.5" />
-              Switch to Role
-            </>
-          )}
-        </Button>
-
+      {/* Primary action: Edit */}
+      <div className="space-y-2 pt-1">
+        {isOwnRole && (
+          <p className="flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
+            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+            Your role · changes apply to your own access immediately
+          </p>
+        )}
         <Button
           onClick={() => onEdit(role)}
           variant="outline"
           size="sm"
-          className="text-xs gap-1.5 font-medium"
+          className="w-full text-xs gap-1.5 font-medium"
         >
           <Edit2 className="h-3.5 w-3.5" />
           Edit Permissions
@@ -188,7 +162,9 @@ export function RoleDetailsPanel({
                   <p className="font-semibold text-foreground text-[11px] truncate">
                     {def?.name || permId}
                   </p>
-                  <p className="text-[10px] text-muted-foreground truncate">{def?.category}</p>
+                  <p className="text-[10px] text-muted-foreground truncate">
+                    {def?.category}
+                  </p>
                 </div>
                 <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
               </div>
@@ -225,7 +201,9 @@ export function RoleDetailsPanel({
                   <p className="text-xs font-semibold text-foreground truncate leading-tight">
                     {u.name}
                   </p>
-                  <p className="text-[10px] text-muted-foreground truncate">{u.email}</p>
+                  <p className="text-[10px] text-muted-foreground truncate">
+                    {u.email}
+                  </p>
                 </div>
               </div>
             ))}

@@ -9,16 +9,20 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/auth"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/httpx"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/rbac"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/role"
 )
 
 const testSecret = "test-secret"
 
 var testNow = time.Date(2026, time.November, 4, 0, 0, 0, 0, time.UTC)
 
-func TestRequireRole(t *testing.T) {
-	for role, want := range map[string]int{
+// Course assignments need academics.courses: administrators and registrars (staff) by default
+func TestCourseAssignmentsNeedCourses(t *testing.T) {
+	for slug, want := range map[string]int{
 		"admin":   http.StatusNoContent,
-		"staff":   http.StatusForbidden,
+		"staff":   http.StatusNoContent,
 		"teacher": http.StatusForbidden,
 		"student": http.StatusForbidden,
 		"parent":  http.StatusForbidden,
@@ -26,7 +30,7 @@ func TestRequireRole(t *testing.T) {
 		token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, auth.Claims{
 			UserID:           7,
 			InstitutionID:    3,
-			RoleSlug:         role,
+			RoleSlug:         slug,
 			RegisteredClaims: jwt.RegisteredClaims{ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour))},
 		}).SignedString([]byte(testSecret))
 		if err != nil {
@@ -37,10 +41,10 @@ func TestRequireRole(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/", nil)
 		req.Header.Set("Authorization", "Bearer "+token)
 		rec := httptest.NewRecorder()
-		auth.AuthMiddleware(testSecret)(RequireRole("admin")(next)).ServeHTTP(rec, req)
+		auth.AuthMiddleware(testSecret, auth.WithPermissionsFor(func(c *auth.Claims) rbac.Set { return role.DefaultPermissionsFor(c.RoleSlug) }))(httpx.RequirePermission(rbac.AcademicsCourses)(next)).ServeHTTP(rec, req)
 
 		if rec.Code != want {
-			t.Errorf("role %s: got status %d, want %d", role, rec.Code, want)
+			t.Errorf("role %s: got status %d, want %d", slug, rec.Code, want)
 		}
 	}
 }
@@ -99,7 +103,9 @@ func TestNormalizeCreate(t *testing.T) {
 		"missing name":        func(r *CreateStaffRequest) { r.FullName = " " },
 		"missing employee id": func(r *CreateStaffRequest) { r.EmployeeID = "" },
 		"bad email":           func(r *CreateStaffRequest) { r.Email = "not-an-email" },
-		"admin role":          func(r *CreateStaffRequest) { r.Role = "admin" },
+		"malformed role":      func(r *CreateStaffRequest) { r.Role = "Head Teacher" },
+		"learner role":        func(r *CreateStaffRequest) { r.Role = "student" },
+		"guardian role":       func(r *CreateStaffRequest) { r.Role = "parent" },
 		"bad phone":           func(r *CreateStaffRequest) { r.Phone = "call me" },
 		"bad employment type": func(r *CreateStaffRequest) { r.EmploymentType = "intern" },
 		"bad status":          func(r *CreateStaffRequest) { r.Status = "fired" },
@@ -169,6 +175,16 @@ func TestCreditsRoundTrip(t *testing.T) {
 	for _, v := range []float64{0.5, 1, 1.5, 12.3} {
 		if got := credits(numeric(v)); got != v {
 			t.Errorf("credits(numeric(%v)) = %v", v, got)
+		}
+	}
+}
+
+func TestStaffUserStatus(t *testing.T) {
+	for profile, want := range map[string]string{
+		"active": "active", "on_leave": "active", "resigned": "inactive", "retired": "inactive",
+	} {
+		if got := staffUserStatus(profile); got != want {
+			t.Errorf("staffUserStatus(%q) = %q, want %q", profile, got, want)
 		}
 	}
 }

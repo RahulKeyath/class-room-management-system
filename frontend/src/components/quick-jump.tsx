@@ -68,19 +68,19 @@ function FeatureRow({
 
 /**
  * The header's quick jump: a button, and "/" or ⌘K (Ctrl+K), open a search of
- * every page and task the signed-in role may open (featuresFor, the
- * dashboard's own catalog). On the dashboard its hero search takes the
- * shortcuts instead, so they never open both. A custom role, with nothing to
- * open, gets no button.
+ * every page and task the signed-in account's permissions open (featuresFor,
+ * the dashboard's own catalog). On the dashboard its hero search takes the
+ * shortcuts instead, so they never open both. A role that opens nothing gets
+ * no button.
  */
 export function QuickJump() {
-  const { user } = useAuth();
+  const { permissions } = useAuth();
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [mac] = useState(isMac);
 
-  const features = useMemo(() => featuresFor(user.role), [user.role]);
+  const features = useMemo(() => featuresFor(permissions), [permissions]);
   const all = useMemo(
     () => [...features.modules, ...features.workflows],
     [features],

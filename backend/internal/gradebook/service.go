@@ -15,8 +15,11 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/audit"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/db"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/dbx"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/httpx"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/rbac"
 )
 
 const dateLayout = "2006-01-02"
@@ -46,27 +49,53 @@ var (
 	ErrNotYourStudent = errors.New("you do not teach this student")
 	// ErrGradeWideNotAllowed is returned when a teacher sets or changes an
 	// assessment for a whole grade without teaching its course in every section.
-	ErrGradeWideNotAllowed = errors.New("only administrators and staff can set or change a grade-wide assessment for sections you do not teach")
+	ErrGradeWideNotAllowed = errors.New("only accounts with gradebook oversight can set or change a grade-wide assessment for sections you do not teach")
 	// ErrAssessmentHasResults is returned when an assessment with recorded results is deleted.
 	ErrAssessmentHasResults = errors.New("assessment has recorded results; clear them before deleting it")
 	// ErrResultsIncomplete is returned when results are released before every
 	// student on the assessment has marks or an absence recorded.
 	ErrResultsIncomplete = errors.New("every student needs marks or an absence before results are published")
-	// ErrAdminOnly is returned when anyone but an administrator or staff asks
-	// for a school-wide report.
-	ErrAdminOnly = errors.New("school-wide performance reports are for administrators and staff")
+	// ErrAdminOnly is returned when an account without gradebook oversight
+	// asks for a school-wide report.
+	ErrAdminOnly = errors.New("school-wide performance reports need gradebook oversight")
+	// ErrSelfNotGranted is returned when an account without gradebook.self asks
+	// for its own results (OwnStudent).
+	ErrSelfNotGranted = errors.New("this role cannot view its own results")
 	// ErrClassTeacherOnly is returned when a subject teacher asks for a view of
 	// every course a student takes (their report card or analytics), which only
 	// their class teacher and administrators may see.
 	ErrClassTeacherOnly = errors.New("comprehensive 360° analytics and report cards are restricted to the student's class teacher and administrators")
 )
 
-// Actor is the signed-in account a request is made by, taken from its token.
-type Actor struct {
-	InstitutionID int32
-	UserID        int64
-	Role          string
+// Actor is the signed-in account a request is made by, with what its role grants.
+type Actor = httpx.Actor
+
+// canSeeSchool reports whether the actor oversees the whole school's
+// gradebook. Anyone else who grades (academics.grades) is held to the courses
+// and sections they teach.
+func canSeeSchool(actor Actor) bool {
+	return actor.Has(rbac.GradebookOversight)
 }
+
+// isGrader reports whether the actor may look up any student's results by id
+// (within the scope canSeeSchool sets), rather than only their own.
+func isGrader(actor Actor) bool {
+	return actor.HasAny(rbac.AcademicsGrades, rbac.GradebookOversight)
+}
+
+// Scope is whose results a learner-facing request resolves to.
+type Scope int
+
+const (
+	// AnyStudent is the default: a grader's named student, else the
+	// account's own (see resolveStudent).
+	AnyStudent Scope = iota
+	// OwnStudent is the account's own student profile, or its linked ward
+	// studentID names, even when it also grades: a teacher who is also a
+	// parent reads their own child's results as a parent, released results
+	// only, without needing to teach them. It takes gradebook.self.
+	OwnStudent
+)
 
 // Service encapsulates the business logic for assessments and results. Every
 // method is scoped to the institution it is given, which handlers take from
@@ -76,6 +105,60 @@ type Service struct {
 	q    *db.Queries
 	// Set on a copy bound to a transaction (InTx), whose reads run in turn
 	serial bool
+	// Told of results released and withdrawn, inside the transaction that
+	// does it (SetOnResultsPublished, SetOnResultsWithdrawn)
+	onPublished, onWithdrawn ResultsHook
+}
+
+// ResultsReleased is an assessment whose results were just released, or
+// withdrawn.
+type ResultsReleased struct {
+	InstitutionID int32
+	AssessmentID  int64
+	Title         string
+	CourseName    string
+	GradeID       int32
+	// SectionID is the assessment's section; nil for one set for its whole grade
+	SectionID *int64
+	// By is the account that released (or withdrew) them
+	By int64
+}
+
+// ResultsHook is told of a release or withdrawal with q bound to the
+// transaction making it, before it commits: an error rolls the change back,
+// so whatever the hook writes commits with it or not at all.
+type ResultsHook func(ctx context.Context, q *db.Queries, ev ResultsReleased) error
+
+// SetOnResultsPublished sets the hook told of every release. It is set once,
+// before the service is used.
+func (s *Service) SetOnResultsPublished(fn ResultsHook) { s.onPublished = fn }
+
+// SetOnResultsWithdrawn sets the hook told of every withdrawal of released
+// results. It is set once, before the service is used.
+func (s *Service) SetOnResultsWithdrawn(fn ResultsHook) { s.onWithdrawn = fn }
+
+func releasedOf(actor Actor, a db.GetAssessmentRow) ResultsReleased {
+	ev := ResultsReleased{
+		InstitutionID: actor.InstitutionID,
+		AssessmentID:  a.ID,
+		Title:         a.Title,
+		CourseName:    a.CourseName,
+		GradeID:       a.GradeID,
+		By:            actor.UserID,
+	}
+	if a.SectionID.Valid {
+		ev.SectionID = &a.SectionID.Int64
+	}
+	return ev
+}
+
+// withdrawn tells the withdrawal hook, when there is one, that a's released
+// results are withdrawn.
+func (s *Service) withdrawn(ctx context.Context, q *db.Queries, actor Actor, a db.GetAssessmentRow) error {
+	if s.onWithdrawn == nil || a.Status != StatusCompleted {
+		return nil
+	}
+	return s.onWithdrawn(ctx, q, releasedOf(actor, a))
 }
 
 // NewService creates a new gradebook service backed by the given PostgreSQL
@@ -265,7 +348,14 @@ func (s *Service) ListAssessments(ctx context.Context, actor Actor, termID *int3
 // section must be an active section of its grade and term, and its date must
 // fall in the term.
 func (s *Service) CreateAssessment(ctx context.Context, actor Actor, req CreateAssessmentRequest, date time.Time) (*RosterResponse, error) {
-	term, err := s.q.GetGradebookTerm(ctx, db.GetGradebookTermParams{ID: req.AcademicTermID, InstitutionID: actor.InstitutionID})
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	q := s.q.WithTx(tx)
+
+	term, err := q.GetGradebookTerm(ctx, db.GetGradebookTermParams{ID: req.AcademicTermID, InstitutionID: actor.InstitutionID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrTermNotFound
 	}
@@ -275,14 +365,14 @@ func (s *Service) CreateAssessment(ctx context.Context, actor Actor, req CreateA
 	if err := checkDateInTerm(term, date); err != nil {
 		return nil, err
 	}
-	if _, err := s.q.GetGradebookGrade(ctx, db.GetGradebookGradeParams{ID: req.GradeID, InstitutionID: actor.InstitutionID}); err != nil {
+	if _, err := q.GetGradebookGrade(ctx, db.GetGradebookGradeParams{ID: req.GradeID, InstitutionID: actor.InstitutionID}); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, fmt.Errorf("%w: grade_id is not a grade of your institution", ErrInvalidReference)
 		}
 		return nil, fmt.Errorf("failed to fetch grade: %w", err)
 	}
 	if req.SectionID != nil {
-		section, err := s.q.GetGradebookSection(ctx, db.GetGradebookSectionParams{ID: *req.SectionID, InstitutionID: actor.InstitutionID})
+		section, err := q.GetGradebookSection(ctx, db.GetGradebookSectionParams{ID: *req.SectionID, InstitutionID: actor.InstitutionID})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, fmt.Errorf("%w: section_id is not a section of your institution", ErrInvalidReference)
 		}
@@ -296,7 +386,7 @@ func (s *Service) CreateAssessment(ctx context.Context, actor Actor, req CreateA
 			return nil, ErrSectionClosed
 		}
 	}
-	course, err := s.q.GetGradebookCourse(ctx, db.GetGradebookCourseParams{ID: req.CourseID, InstitutionID: actor.InstitutionID})
+	course, err := q.GetGradebookCourse(ctx, db.GetGradebookCourseParams{ID: req.CourseID, InstitutionID: actor.InstitutionID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, fmt.Errorf("%w: course_id is not a course of your institution", ErrInvalidReference)
 	}
@@ -307,14 +397,14 @@ func (s *Service) CreateAssessment(ctx context.Context, actor Actor, req CreateA
 		return nil, fmt.Errorf("%w: %s is archived", ErrInvalidReference, course.Name)
 	}
 	switch {
-	case actor.Role != "teacher":
+	case canSeeSchool(actor):
 	case req.SectionID == nil:
 		// A teacher may only set a grade-wide assessment for sections they all teach
-		if err := checkTeachesWholeGrade(ctx, s.q, actor, req.AcademicTermID, req.GradeID, req.CourseID); err != nil {
+		if err := checkTeachesWholeGrade(ctx, q, actor, req.AcademicTermID, req.GradeID, req.CourseID); err != nil {
 			return nil, err
 		}
 	default:
-		teaches, err := s.q.TeacherTeachesCourse(ctx, db.TeacherTeachesCourseParams{
+		teaches, err := q.TeacherTeachesCourse(ctx, db.TeacherTeachesCourseParams{
 			InstitutionID:  actor.InstitutionID,
 			AcademicTermID: req.AcademicTermID,
 			GradeID:        req.GradeID,
@@ -330,7 +420,7 @@ func (s *Service) CreateAssessment(ctx context.Context, actor Actor, req CreateA
 		}
 	}
 
-	id, err := s.q.CreateAssessment(ctx, db.CreateAssessmentParams{
+	id, err := q.CreateAssessment(ctx, db.CreateAssessmentParams{
 		InstitutionID:    actor.InstitutionID,
 		AcademicTermID:   req.AcademicTermID,
 		GradeID:          req.GradeID,
@@ -346,6 +436,35 @@ func (s *Service) CreateAssessment(ctx context.Context, actor Actor, req CreateA
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create assessment: %w", err)
+	}
+	scope := "the whole grade"
+	if req.SectionID != nil {
+		scope = fmt.Sprintf("section #%d", *req.SectionID)
+	}
+	if err := audit.LogTx(ctx, q, audit.Event{
+		InstitutionID: actor.InstitutionID,
+		Category:      audit.CategoryGradebook,
+		Action:        "gradebook.assessment.created",
+		ResourceType:  "assessment",
+		ResourceID:    audit.ID(id),
+		ResourceLabel: req.Title,
+		Summary:       fmt.Sprintf("Set %s (%s) in %s for %s", req.Title, req.AssessmentType, course.Name, scope),
+		Metadata: map[string]any{
+			"academic_term_id":  req.AcademicTermID,
+			"grade_id":          req.GradeID,
+			"section_id":        req.SectionID,
+			"course_id":         req.CourseID,
+			"assessment_type":   req.AssessmentType,
+			"total_marks":       req.TotalMarks,
+			"passing_marks":     req.PassingMarks,
+			"weight_percentage": req.WeightPercentage,
+			"assessment_date":   date.Format(time.DateOnly),
+		},
+	}); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("failed to commit assessment: %w", err)
 	}
 	return s.GetRoster(ctx, actor, id)
 }
@@ -401,11 +520,47 @@ func (s *Service) UpdateAssessment(ctx context.Context, actor Actor, id int64, r
 	if err != nil {
 		return nil, fmt.Errorf("failed to update assessment: %w", err)
 	}
+	regraded := 0
 	for _, m := range marks {
 		if grade := DeriveGrade(m.MarksObtained, req.TotalMarks); grade != m.Grade {
 			if err := q.SetResultGrade(ctx, db.SetResultGradeParams{ID: m.ID, InstitutionID: actor.InstitutionID, Grade: grade}); err != nil {
 				return nil, fmt.Errorf("failed to regrade result: %w", err)
 			}
+			regraded++
+		}
+	}
+	severity := audit.SeverityInfo
+	if a.Status == StatusCompleted {
+		// Released results move with it
+		severity = audit.SeverityWarning
+	}
+	if err := audit.LogTx(ctx, q, audit.Event{
+		InstitutionID: actor.InstitutionID,
+		Category:      audit.CategoryGradebook,
+		Action:        "gradebook.assessment.updated",
+		Severity:      severity,
+		ResourceType:  "assessment",
+		ResourceID:    audit.ID(id),
+		ResourceLabel: req.Title,
+		Summary:       fmt.Sprintf("Updated assessment %s (%s)", req.Title, a.CourseName),
+		Changes: audit.Changes{}.
+			Set("title", a.Title, req.Title).
+			Set("assessment_type", a.AssessmentType, string(req.AssessmentType)).
+			Set("total_marks", a.TotalMarks, req.TotalMarks).
+			Set("passing_marks", a.PassingMarks, req.PassingMarks).
+			Set("weight_percentage", a.WeightPercentage, req.WeightPercentage).
+			Set("assessment_date", a.AssessmentDate.Time.Format(time.DateOnly), date.Format(time.DateOnly)),
+		Metadata: map[string]any{"status": a.Status, "results_regraded": regraded},
+	}); err != nil {
+		return nil, err
+	}
+	// Released results' alert is re-raised under the new title: still live,
+	// it keeps its place in feeds and who has read it
+	if a.Status == StatusCompleted && req.Title != a.Title && s.onPublished != nil {
+		renamed := a
+		renamed.Title = req.Title
+		if err := s.onPublished(ctx, q, releasedOf(actor, renamed)); err != nil {
+			return nil, err
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -421,13 +576,65 @@ func (s *Service) UpdateAssessmentStatus(ctx context.Context, actor Actor, id in
 	if status == StatusCompleted {
 		return s.PublishAssessmentResults(ctx, actor, id)
 	}
-	if _, err := loadManagedAssessment(ctx, s.q, actor, id); err != nil {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	q := s.q.WithTx(tx)
+
+	a, err := loadManagedAssessment(ctx, q, actor, id)
+	if err != nil {
 		return nil, err
 	}
-	if err := s.q.UpdateAssessmentStatus(ctx, db.UpdateAssessmentStatusParams{ID: id, InstitutionID: actor.InstitutionID, Status: status}); err != nil {
+	if err := q.UpdateAssessmentStatus(ctx, db.UpdateAssessmentStatusParams{ID: id, InstitutionID: actor.InstitutionID, Status: status}); err != nil {
 		return nil, fmt.Errorf("failed to update assessment status: %w", err)
 	}
+	if err := logStatusChange(ctx, q, actor, a, status, 0); err != nil {
+		return nil, err
+	}
+	// Released results going back to draft or published are withdrawn
+	if err := s.withdrawn(ctx, q, actor, a); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("failed to commit status: %w", err)
+	}
 	return s.GetRoster(ctx, actor, id)
+}
+
+// logStatusChange records an assessment moving between draft, published and
+// completed. Releasing results, or withdrawing released ones, is a warning.
+func logStatusChange(ctx context.Context, q *db.Queries, actor Actor, a db.GetAssessmentRow, status string, released int64) error {
+	if a.Status == status {
+		return nil
+	}
+	severity := audit.SeverityInfo
+	summary := fmt.Sprintf("Moved %s (%s) from %s to %s", a.Title, a.CourseName, a.Status, status)
+	switch {
+	case status == StatusCompleted:
+		severity = audit.SeverityWarning
+		summary = fmt.Sprintf("Released the results of %s (%s): %d results", a.Title, a.CourseName, released)
+	case a.Status == StatusCompleted:
+		severity = audit.SeverityWarning
+		summary = fmt.Sprintf("Withdrew the released results of %s (%s), now %s", a.Title, a.CourseName, status)
+	}
+	metadata := map[string]any{"course_id": a.CourseID, "academic_term_id": a.AcademicTermID}
+	if status == StatusCompleted {
+		metadata["results_released"] = released
+	}
+	return audit.LogTx(ctx, q, audit.Event{
+		InstitutionID: actor.InstitutionID,
+		Category:      audit.CategoryGradebook,
+		Action:        "gradebook.assessment.status_changed",
+		Severity:      severity,
+		ResourceType:  "assessment",
+		ResourceID:    audit.ID(a.ID),
+		ResourceLabel: a.Title,
+		Summary:       summary,
+		Changes:       audit.Changes{}.Set("status", a.Status, status),
+		Metadata:      metadata,
+	})
 }
 
 // PublishAssessmentResults releases an assessment's results to its students
@@ -467,6 +674,14 @@ func (s *Service) PublishAssessmentResults(ctx context.Context, actor Actor, id 
 	if len(bySection) > 0 {
 		return nil, fmt.Errorf("%w: %s", ErrResultsIncomplete, missingResults(bySection, !a.SectionID.Valid))
 	}
+	if err := logStatusChange(ctx, q, actor, a, StatusCompleted, recorded); err != nil {
+		return nil, err
+	}
+	if s.onPublished != nil {
+		if err := s.onPublished(ctx, q, releasedOf(actor, a)); err != nil {
+			return nil, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("failed to commit status: %w", err)
 	}
@@ -483,7 +698,8 @@ func (s *Service) DeleteAssessment(ctx context.Context, actor Actor, id int64) e
 	defer tx.Rollback(ctx)
 	q := s.q.WithTx(tx)
 
-	if _, err := loadManagedAssessment(ctx, q, actor, id); err != nil {
+	a, err := loadManagedAssessment(ctx, q, actor, id)
+	if err != nil {
 		return err
 	}
 	recorded, err := q.CountRecordedResults(ctx, db.CountRecordedResultsParams{InstitutionID: actor.InstitutionID, AssessmentID: id})
@@ -499,6 +715,26 @@ func (s *Service) DeleteAssessment(ctx context.Context, actor Actor, id int64) e
 	}
 	if deleted == 0 {
 		return ErrAssessmentNotFound
+	}
+	if err := s.withdrawn(ctx, q, actor, a); err != nil {
+		return err
+	}
+	if err := audit.LogTx(ctx, q, audit.Event{
+		InstitutionID: actor.InstitutionID,
+		Category:      audit.CategoryGradebook,
+		Action:        "gradebook.assessment.deleted",
+		ResourceType:  "assessment",
+		ResourceID:    audit.ID(id),
+		ResourceLabel: a.Title,
+		Summary:       fmt.Sprintf("Deleted assessment %s (%s)", a.Title, a.CourseName),
+		Metadata: map[string]any{
+			"course_id":        a.CourseID,
+			"academic_term_id": a.AcademicTermID,
+			"status":           a.Status,
+			"assessment_type":  a.AssessmentType,
+		},
+	}); err != nil {
+		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("failed to commit assessment deletion: %w", err)
@@ -646,6 +882,43 @@ func (s *Service) SaveMarks(ctx context.Context, actor Actor, req SaveMarksReque
 			return nil, fmt.Errorf("failed to save marks: %w", err)
 		}
 	}
+	if len(req.Marks) > 0 {
+		absent, excused := 0, 0
+		for _, m := range req.Marks {
+			switch {
+			case m.IsExcused:
+				excused++
+			case m.IsAbsent:
+				absent++
+			}
+		}
+		severity := audit.SeverityInfo
+		if a.Status == StatusCompleted {
+			// Changing results already released to students and parents
+			severity = audit.SeverityWarning
+		}
+		if err := audit.LogTx(ctx, q, audit.Event{
+			InstitutionID: actor.InstitutionID,
+			Category:      audit.CategoryGradebook,
+			Action:        "gradebook.marks.saved",
+			Severity:      severity,
+			ResourceType:  "assessment",
+			ResourceID:    audit.ID(a.ID),
+			ResourceLabel: a.Title,
+			Summary: fmt.Sprintf("Saved marks for %d students in %s (%s)",
+				len(upsert.StudentIds), a.Title, a.CourseName),
+			Metadata: map[string]any{
+				"saved_count":   len(upsert.StudentIds),
+				"cleared_count": len(cleared),
+				"absent_count":  absent,
+				"excused_count": excused,
+				"status":        a.Status,
+				"course_id":     a.CourseID,
+			},
+		}); err != nil {
+			return nil, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("failed to commit marks: %w", err)
 	}
@@ -663,7 +936,12 @@ func (s *Service) SaveMarks(ctx context.Context, actor Actor, req SaveMarksReque
 // studentID. A teacher must be the student's class teacher, as the report card
 // spans every course.
 func (s *Service) GetReportCard(ctx context.Context, actor Actor, studentID *int64, termID *int32) (*StudentReportCardResponse, error) {
-	st, term, err := s.studentTerm(ctx, actor, studentID, termID)
+	return s.GetReportCardScoped(ctx, actor, AnyStudent, studentID, termID)
+}
+
+// GetReportCardScoped is GetReportCard, resolving the student in scope.
+func (s *Service) GetReportCardScoped(ctx context.Context, actor Actor, scope Scope, studentID *int64, termID *int32) (*StudentReportCardResponse, error) {
+	st, term, err := s.studentTerm(ctx, actor, scope, studentID, termID)
 	if err != nil {
 		return nil, err
 	}
@@ -693,12 +971,29 @@ func (l Learner) Wards() []WardItem { return l.ref.wards }
 // does, in the current term (else every term). A subject teacher, who sees only
 // some of a student's courses, may not ask for one.
 func (s *Service) ResolveLearner(ctx context.Context, actor Actor, studentID *int64) (Learner, error) {
-	st, term, err := s.studentTerm(ctx, actor, studentID, nil)
+	st, term, err := s.studentTerm(ctx, actor, AnyStudent, studentID, nil)
 	if err != nil {
 		return Learner{}, err
 	}
 	if st.courses != nil {
 		return Learner{}, ErrClassTeacherOnly
+	}
+	return Learner{ref: st, term: term}, nil
+}
+
+// ResolveOwnLearner resolves the account's own learner, in the current term
+// (else every term): its student profile, or else the linked ward studentID
+// names (by default the first). Their results show once released. It fails
+// with ErrNoReportCard when the account has neither; it checks no permission,
+// so callers decide which of the learner's reports the actor may see.
+func (s *Service) ResolveOwnLearner(ctx context.Context, actor Actor, studentID *int64) (Learner, error) {
+	st, err := s.ownStudent(ctx, actor, studentID)
+	if err != nil {
+		return Learner{}, err
+	}
+	term, err := s.termOrAll(ctx, actor.InstitutionID, nil)
+	if err != nil {
+		return Learner{}, err
 	}
 	return Learner{ref: st, term: term}, nil
 }
@@ -759,7 +1054,13 @@ func (s *Service) reportCard(ctx context.Context, actor Actor, st studentRef, te
 // assessment they do best in and their attendance, with their month-by-month
 // progression through the term.
 func (s *Service) GetPerformanceAnalytics(ctx context.Context, actor Actor, studentID *int64, termID *int32) (*PerformanceAnalyticsResponse, error) {
-	st, term, err := s.studentTerm(ctx, actor, studentID, termID)
+	return s.GetPerformanceAnalyticsScoped(ctx, actor, AnyStudent, studentID, termID)
+}
+
+// GetPerformanceAnalyticsScoped is GetPerformanceAnalytics, resolving the
+// student in scope.
+func (s *Service) GetPerformanceAnalyticsScoped(ctx context.Context, actor Actor, scope Scope, studentID *int64, termID *int32) (*PerformanceAnalyticsResponse, error) {
+	st, term, err := s.studentTerm(ctx, actor, scope, studentID, termID)
 	if err != nil {
 		return nil, err
 	}
@@ -1005,7 +1306,12 @@ const recentWindow = 24 * time.Hour
 // its assessment's results are released; faculty see it as soon as it is
 // recorded. A subject teacher sees only the courses they teach the student.
 func (s *Service) GetStudentTestFeed(ctx context.Context, actor Actor, studentID *int64, termID *int32, courseID *int32, filter string) (*StudentTestFeedResponse, error) {
-	st, term, err := s.studentTerm(ctx, actor, studentID, termID)
+	return s.GetStudentTestFeedScoped(ctx, actor, AnyStudent, studentID, termID, courseID, filter)
+}
+
+// GetStudentTestFeedScoped is GetStudentTestFeed, resolving the student in scope.
+func (s *Service) GetStudentTestFeedScoped(ctx context.Context, actor Actor, scope Scope, studentID *int64, termID *int32, courseID *int32, filter string) (*StudentTestFeedResponse, error) {
+	st, term, err := s.studentTerm(ctx, actor, scope, studentID, termID)
 	if err != nil {
 		return nil, err
 	}
@@ -1036,7 +1342,7 @@ func (s *Service) testFeed(ctx context.Context, actor Actor, st studentRef, term
 		Today:             pgDate(now),
 		RecentSince:       pgtype.Timestamptz{Time: now.Add(-recentWindow), Valid: true},
 		StudentID:         st.id,
-		IncludeUnreleased: actor.Role != "student" && actor.Role != "parent",
+		IncludeUnreleased: !st.self, // a learner's own results show only once released
 		InstitutionID:     actor.InstitutionID,
 		AcademicTermID:    optInt4(resp.TermID),
 		CourseID:          optInt4(courseID),
@@ -1169,62 +1475,57 @@ type studentRef struct {
 	// The only courses the actor may see the student's results in, for a
 	// subject teacher; nil when they may see every course
 	courses []int32
+	// Resolved as the actor's own results (or their ward's), which show
+	// released results only
+	self bool
 }
 
-// resolveStudent finds whose results the actor may see: a student their own, a
-// parent their chosen child (else the first), faculty the student they name.
-// A teacher sees every course of the students of a section they are class
-// teacher of, and only the courses they teach of the others they teach.
-func (s *Service) resolveStudent(ctx context.Context, actor Actor, studentID *int64) (studentRef, error) {
+// resolveStudent finds whose results the actor may see. Who the student is
+// comes from the account, never the request alone:
+//
+//   - a grader (academics.grades or gradebook.oversight) naming a student with
+//     studentID gets that student: with oversight in every course; otherwise
+//     every course when they are the student's class teacher, and only the
+//     courses they teach the student for anyone else they teach;
+//   - otherwise, with gradebook.self, the account's own student profile
+//     (studentID is ignored), or else the linked ward studentID names (by
+//     default the first), released results only;
+//   - anyone else is refused.
+//
+// In OwnStudent scope only the second applies, whatever else the account may
+// do, so an account that both grades and has wards of its own can tell the
+// two apart.
+func (s *Service) resolveStudent(ctx context.Context, actor Actor, scope Scope, studentID *int64) (studentRef, error) {
 	var ref studentRef
-	switch actor.Role {
-	case "student":
-		row, err := s.q.GetAttendanceStudentByUser(ctx, db.GetAttendanceStudentByUserParams{UserID: actor.UserID, InstitutionID: actor.InstitutionID})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ref, fmt.Errorf("%w: your account has no student profile", ErrNoReportCard)
+	if scope == OwnStudent {
+		if !actor.Has(rbac.GradebookSelf) {
+			return ref, ErrSelfNotGranted
 		}
-		if err != nil {
-			return ref, fmt.Errorf("failed to fetch student profile: %w", err)
-		}
-		return studentRef{id: row.ID, fullName: row.FullName, admissionNumber: row.AdmissionNumber, className: row.ClassName, sectionID: row.SectionID}, nil
-
-	case "parent":
-		rows, err := s.q.ListGuardianWards(ctx, db.ListGuardianWardsParams{UserID: actor.UserID, InstitutionID: actor.InstitutionID})
-		if err != nil {
-			return ref, fmt.Errorf("failed to list children: %w", err)
-		}
-		if len(rows) == 0 {
-			return ref, fmt.Errorf("%w: no children are linked to your account", ErrNoReportCard)
-		}
-		chosen := -1
-		ref.wards = make([]WardItem, 0, len(rows))
-		for i, row := range rows {
-			ward := WardItem{StudentID: row.StudentID, FullName: row.FullName}
-			if row.ClassName.Valid {
-				ward.ClassName = &row.ClassName.String
-			}
-			ref.wards = append(ref.wards, ward)
-			if chosen < 0 && (studentID == nil || *studentID == row.StudentID) {
-				chosen = i
-			}
-		}
-		if chosen < 0 {
-			return ref, fmt.Errorf("%w: student_id is not one of your children", ErrInvalidReference)
-		}
-		studentID = &rows[chosen].StudentID
+		return s.ownStudent(ctx, actor, studentID)
 	}
-
-	if studentID == nil {
+	switch {
+	case studentID != nil && isGrader(actor):
+		return s.gradedStudent(ctx, actor, *studentID)
+	case actor.Has(rbac.GradebookSelf):
+		return s.ownStudent(ctx, actor, studentID)
+	case isGrader(actor):
 		return ref, fmt.Errorf("%w: student_id is required", ErrInvalidReference)
+	default:
+		return ref, fmt.Errorf("%w: your role cannot see student results", ErrNoReportCard)
 	}
-	row, err := s.q.GetAttendanceStudent(ctx, db.GetAttendanceStudentParams{ID: *studentID, InstitutionID: actor.InstitutionID})
+}
+
+// gradedStudent is a student a grader names, scoped as resolveStudent says.
+func (s *Service) gradedStudent(ctx context.Context, actor Actor, studentID int64) (studentRef, error) {
+	var ref studentRef
+	row, err := s.q.GetAttendanceStudent(ctx, db.GetAttendanceStudentParams{ID: studentID, InstitutionID: actor.InstitutionID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ref, ErrStudentNotFound
 	}
 	if err != nil {
 		return ref, fmt.Errorf("failed to fetch student: %w", err)
 	}
-	if actor.Role == "teacher" {
+	if !canSeeSchool(actor) {
 		access, err := s.q.GetTeacherStudentAccess(ctx, db.GetTeacherStudentAccessParams{
 			StudentID:     row.ID,
 			InstitutionID: actor.InstitutionID,
@@ -1246,11 +1547,58 @@ func (s *Service) resolveStudent(ctx context.Context, actor Actor, studentID *in
 	return ref, nil
 }
 
+// ownStudent is the account's own student profile, or else its linked ward
+// studentID names (by default the first), with every ward listed.
+func (s *Service) ownStudent(ctx context.Context, actor Actor, studentID *int64) (studentRef, error) {
+	ref := studentRef{self: true}
+	row, err := s.q.GetAttendanceStudentByUser(ctx, db.GetAttendanceStudentByUserParams{UserID: actor.UserID, InstitutionID: actor.InstitutionID})
+	if err == nil {
+		// A student only ever sees their own, whatever student_id says
+		ref.id, ref.fullName, ref.admissionNumber, ref.className, ref.sectionID = row.ID, row.FullName, row.AdmissionNumber, row.ClassName, row.SectionID
+		return ref, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return ref, fmt.Errorf("failed to fetch student profile: %w", err)
+	}
+
+	rows, err := s.q.ListGuardianWards(ctx, db.ListGuardianWardsParams{UserID: actor.UserID, InstitutionID: actor.InstitutionID})
+	if err != nil {
+		return ref, fmt.Errorf("failed to list children: %w", err)
+	}
+	if len(rows) == 0 {
+		return ref, fmt.Errorf("%w: your account has no student profile or linked children", ErrNoReportCard)
+	}
+	chosen := -1
+	ref.wards = make([]WardItem, 0, len(rows))
+	for i, row := range rows {
+		ward := WardItem{StudentID: row.StudentID, FullName: row.FullName}
+		if row.ClassName.Valid {
+			ward.ClassName = &row.ClassName.String
+		}
+		ref.wards = append(ref.wards, ward)
+		if chosen < 0 && (studentID == nil || *studentID == row.StudentID) {
+			chosen = i
+		}
+	}
+	if chosen < 0 {
+		return ref, fmt.Errorf("%w: student_id is not one of your children", ErrInvalidReference)
+	}
+	ward, err := s.q.GetAttendanceStudent(ctx, db.GetAttendanceStudentParams{ID: rows[chosen].StudentID, InstitutionID: actor.InstitutionID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ref, ErrStudentNotFound
+	}
+	if err != nil {
+		return ref, fmt.Errorf("failed to fetch student: %w", err)
+	}
+	ref.id, ref.fullName, ref.admissionNumber, ref.className, ref.sectionID = ward.ID, ward.FullName, ward.AdmissionNumber, ward.ClassName, ward.SectionID
+	return ref, nil
+}
+
 // studentTerm resolves whose results the actor may see (see resolveStudent)
 // and in which term: the one named, else the current term. Without a current
 // term, the term is nil and every term's results are shown.
-func (s *Service) studentTerm(ctx context.Context, actor Actor, studentID *int64, termID *int32) (studentRef, *TermSummary, error) {
-	st, err := s.resolveStudent(ctx, actor, studentID)
+func (s *Service) studentTerm(ctx context.Context, actor Actor, scope Scope, studentID *int64, termID *int32) (studentRef, *TermSummary, error) {
+	st, err := s.resolveStudent(ctx, actor, scope, studentID)
 	if err != nil {
 		return st, nil, err
 	}
@@ -1300,11 +1648,6 @@ func (s *Service) resolveTerm(ctx context.Context, institutionID int32, termID *
 		return TermSummary{}, fmt.Errorf("failed to fetch current term: %w", err)
 	}
 	return TermSummary{ID: term.ID, Name: term.Name}, nil
-}
-
-// canSeeSchool reports whether the actor may see school-wide reports.
-func canSeeSchool(actor Actor) bool {
-	return actor.Role == "admin" || actor.Role == "staff"
 }
 
 // cohortStudent is a student's overall standing, summed course by course as
@@ -1800,7 +2143,7 @@ func loadAssessment(ctx context.Context, q *db.Queries, actor Actor, id int64) (
 	if err != nil {
 		return a, fmt.Errorf("failed to fetch assessment: %w", err)
 	}
-	if actor.Role == "teacher" {
+	if !canSeeSchool(actor) {
 		teaches, err := q.TeacherTeachesCourse(ctx, db.TeacherTeachesCourseParams{
 			InstitutionID:  actor.InstitutionID,
 			AcademicTermID: a.AcademicTermID,
@@ -1826,7 +2169,7 @@ func loadManagedAssessment(ctx context.Context, q *db.Queries, actor Actor, id i
 	if err != nil {
 		return a, err
 	}
-	if actor.Role == "teacher" && !a.SectionID.Valid {
+	if !canSeeSchool(actor) && !a.SectionID.Valid {
 		if err := checkTeachesWholeGrade(ctx, q, actor, a.AcademicTermID, a.GradeID, a.CourseID); err != nil {
 			return a, err
 		}
@@ -2071,9 +2414,10 @@ func toAssessmentItem(a db.GetAssessmentRow) AssessmentItem {
 	return item
 }
 
-// teacherFilter limits a query to what a teacher teaches; other roles see everything.
+// teacherFilter limits a query to what the actor teaches, unless they oversee
+// the whole school's gradebook.
 func teacherFilter(actor Actor) pgtype.Int8 {
-	if actor.Role != "teacher" {
+	if canSeeSchool(actor) {
 		return pgtype.Int8{}
 	}
 	return pgtype.Int8{Int64: actor.UserID, Valid: true}

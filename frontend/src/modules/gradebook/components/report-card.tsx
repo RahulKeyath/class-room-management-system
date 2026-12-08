@@ -36,7 +36,12 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { api, apiErrorMessage, type StudentReportCard } from "@/lib/api";
+import {
+  api,
+  apiErrorMessage,
+  type GradebookScope,
+  type StudentReportCard,
+} from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import { cn } from "@/lib/utils";
 import {
@@ -45,6 +50,7 @@ import {
   formatDate,
   formatMarks,
   gradeTone,
+  learnerKeys,
   rankLabel,
   typeLabel,
 } from "../lib";
@@ -378,22 +384,24 @@ export function ReportCardSheet({ card }: { card: StudentReportCard }) {
 export function ReportCardPanel({
   termId,
   studentId,
+  scope,
   enabled = true,
 }: {
   termId: number | undefined;
   studentId: number | undefined;
+  /** "self": the account's own (or its ward's), even when it also grades */
+  scope?: GradebookScope;
   enabled?: boolean;
 }) {
   const { user } = useAuth();
   const card = useQuery({
-    queryKey: [
-      "gradebook",
-      "report-card",
+    queryKey: learnerKeys.reportCard(
       user.institution_id,
       termId,
       studentId,
-    ],
-    queryFn: () => api.getStudentReportCard(termId, studentId),
+      scope,
+    ),
+    queryFn: () => api.getStudentReportCard(termId, studentId, scope),
     enabled,
   });
   if (card.error) {

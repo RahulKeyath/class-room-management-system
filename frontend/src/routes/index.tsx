@@ -2,11 +2,11 @@ import { createFileRoute } from "@tanstack/react-router";
 
 import { useAuth } from "@/lib/auth-context";
 import { DashboardHub } from "@/modules/dashboard/components/dashboard-hub";
-import { validateStudentSearch } from "@/modules/gradebook/student-param";
+import { validateWardSearch } from "@/modules/gradebook/student-param";
 
 export const Route = createFileRoute("/")({
-  // A parent's chosen child, as on /results and /performance
-  validateSearch: validateStudentSearch,
+  // A guardian's chosen ward, as on the other pages that show one
+  validateSearch: validateWardSearch,
   head: () => ({
     meta: [
       { title: "Dashboard — Classroom Suite" },

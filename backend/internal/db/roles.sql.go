@@ -27,6 +27,23 @@ func (q *Queries) AddRolePermissions(ctx context.Context, arg AddRolePermissions
 	return err
 }
 
+const countActiveRoleAdmins = `-- name: CountActiveRoleAdmins :one
+SELECT COUNT(*)::BIGINT
+FROM users u
+JOIN roles r ON r.id = u.role_id AND r.institution_id = u.institution_id
+JOIN role_permissions rp ON rp.role_id = r.id AND rp.permission_id = 'system.roles'
+WHERE u.institution_id = $1::INT AND u.status = 'active' AND r.status = 'active'
+`
+
+// The active accounts that can still manage roles (system.roles through an
+// active role). An institution is never left with none.
+func (q *Queries) CountActiveRoleAdmins(ctx context.Context, institutionID int32) (int64, error) {
+	row := q.db.QueryRow(ctx, countActiveRoleAdmins, institutionID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const createDepartment = `-- name: CreateDepartment :one
 INSERT INTO departments (institution_id, name) VALUES ($1, $2)
 RETURNING id, name
@@ -189,6 +206,80 @@ func (q *Queries) GetRoleForUpdate(ctx context.Context, arg GetRoleForUpdatePara
 	return i, err
 }
 
+const getRoleWithPermissionsByID = `-- name: GetRoleWithPermissionsByID :one
+SELECT r.id, r.institution_id, r.slug, r.status,
+       COALESCE(array_agg(rp.permission_id ORDER BY rp.permission_id)
+                FILTER (WHERE rp.permission_id IS NOT NULL), '{}')::TEXT[] AS permissions
+FROM roles r
+LEFT JOIN role_permissions rp ON rp.role_id = r.id
+WHERE r.id = $1 AND r.institution_id = $2
+GROUP BY r.id
+`
+
+type GetRoleWithPermissionsByIDParams struct {
+	ID            int32 `json:"id"`
+	InstitutionID int32 `json:"institution_id"`
+}
+
+type GetRoleWithPermissionsByIDRow struct {
+	ID            int32    `json:"id"`
+	InstitutionID int32    `json:"institution_id"`
+	Slug          string   `json:"slug"`
+	Status        string   `json:"status"`
+	Permissions   []string `json:"permissions"`
+}
+
+// A role with its grants: what every authenticated request is authorized by
+// (cached per role) and what assigning the role would hand out
+func (q *Queries) GetRoleWithPermissionsByID(ctx context.Context, arg GetRoleWithPermissionsByIDParams) (GetRoleWithPermissionsByIDRow, error) {
+	row := q.db.QueryRow(ctx, getRoleWithPermissionsByID, arg.ID, arg.InstitutionID)
+	var i GetRoleWithPermissionsByIDRow
+	err := row.Scan(
+		&i.ID,
+		&i.InstitutionID,
+		&i.Slug,
+		&i.Status,
+		&i.Permissions,
+	)
+	return i, err
+}
+
+const getRoleWithPermissionsBySlug = `-- name: GetRoleWithPermissionsBySlug :one
+SELECT r.id, r.institution_id, r.slug, r.status,
+       COALESCE(array_agg(rp.permission_id ORDER BY rp.permission_id)
+                FILTER (WHERE rp.permission_id IS NOT NULL), '{}')::TEXT[] AS permissions
+FROM roles r
+LEFT JOIN role_permissions rp ON rp.role_id = r.id
+WHERE r.institution_id = $1 AND r.slug = $2
+GROUP BY r.id
+`
+
+type GetRoleWithPermissionsBySlugParams struct {
+	InstitutionID int32  `json:"institution_id"`
+	Slug          string `json:"slug"`
+}
+
+type GetRoleWithPermissionsBySlugRow struct {
+	ID            int32    `json:"id"`
+	InstitutionID int32    `json:"institution_id"`
+	Slug          string   `json:"slug"`
+	Status        string   `json:"status"`
+	Permissions   []string `json:"permissions"`
+}
+
+func (q *Queries) GetRoleWithPermissionsBySlug(ctx context.Context, arg GetRoleWithPermissionsBySlugParams) (GetRoleWithPermissionsBySlugRow, error) {
+	row := q.db.QueryRow(ctx, getRoleWithPermissionsBySlug, arg.InstitutionID, arg.Slug)
+	var i GetRoleWithPermissionsBySlugRow
+	err := row.Scan(
+		&i.ID,
+		&i.InstitutionID,
+		&i.Slug,
+		&i.Status,
+		&i.Permissions,
+	)
+	return i, err
+}
+
 const listDepartments = `-- name: ListDepartments :many
 
 SELECT id, name FROM departments
@@ -330,47 +421,6 @@ func (q *Queries) ListRolePermissionsByInstitution(ctx context.Context, institut
 	return items, nil
 }
 
-const listRolesByInstitution = `-- name: ListRolesByInstitution :many
-SELECT id, name, slug, department_name, description, status, is_system, color, icon_name, created_at, updated_at, institution_id
-FROM roles
-WHERE institution_id = $1 AND status = 'active'
-ORDER BY is_system DESC, id ASC
-`
-
-// The sign-in screen's role picker: active roles only
-func (q *Queries) ListRolesByInstitution(ctx context.Context, institutionID int32) ([]Role, error) {
-	rows, err := q.db.Query(ctx, listRolesByInstitution, institutionID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []Role
-	for rows.Next() {
-		var i Role
-		if err := rows.Scan(
-			&i.ID,
-			&i.Name,
-			&i.Slug,
-			&i.DepartmentName,
-			&i.Description,
-			&i.Status,
-			&i.IsSystem,
-			&i.Color,
-			&i.IconName,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.InstitutionID,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listRolesByInstitutionAllStatuses = `-- name: ListRolesByInstitutionAllStatuses :many
 SELECT id, name, slug, department_name, description, status, is_system, color, icon_name, created_at, updated_at, institution_id
 FROM roles
@@ -410,6 +460,18 @@ func (q *Queries) ListRolesByInstitutionAllStatuses(ctx context.Context, institu
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockInstitutionAccessControl = `-- name: LockInstitutionAccessControl :exec
+SELECT pg_advisory_xact_lock(21, $1::INT)
+`
+
+// Serializes changes to who can manage roles in one institution (role edits,
+// role changes of accounts) until the transaction ends, so two at once cannot
+// each leave the other's last administrator standing and together leave none
+func (q *Queries) LockInstitutionAccessControl(ctx context.Context, institutionID int32) error {
+	_, err := q.db.Exec(ctx, lockInstitutionAccessControl, institutionID)
+	return err
 }
 
 const reassignRolesDepartment = `-- name: ReassignRolesDepartment :execrows

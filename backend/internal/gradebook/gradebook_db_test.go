@@ -18,6 +18,9 @@ import (
 	"github.com/pressly/goose/v3"
 
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/auth"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/httpx"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/rbac"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/role"
 	schema "github.com/RahulKeyath/class-room-management-system/backend/sql"
 )
 
@@ -43,11 +46,11 @@ type school struct {
 }
 
 func (s school) admin() Actor {
-	return Actor{InstitutionID: s.institutionID, UserID: s.adminID, Role: "admin"}
+	return Actor{InstitutionID: s.institutionID, UserID: s.adminID, Role: "admin", Permissions: role.DefaultPermissionsFor("admin")}
 }
 
 func (s school) teacher() Actor {
-	return Actor{InstitutionID: s.institutionID, UserID: s.teacherID, Role: "teacher"}
+	return Actor{InstitutionID: s.institutionID, UserID: s.teacherID, Role: "teacher", Permissions: role.DefaultPermissionsFor("teacher")}
 }
 
 // openTestDB needs TEST_DATABASE_URL pointing at a disposable database, which
@@ -368,7 +371,7 @@ func TestAssessmentLifecycle(t *testing.T) {
 
 	// Results reach the report card only once released: not while published
 	// and being graded, nor as a draft
-	student := Actor{InstitutionID: s.institutionID, UserID: s.studentUserID, Role: "student"}
+	student := Actor{InstitutionID: s.institutionID, UserID: s.studentUserID, Role: "student", Permissions: role.DefaultPermissionsFor("student")}
 	if card, err := svc.GetReportCard(ctx, student, nil, nil); err != nil || len(card.Subjects) != 0 {
 		t.Errorf("unreleased results on report card: %v %+v", err, card)
 	}
@@ -446,7 +449,7 @@ func TestTeacherScope(t *testing.T) {
 	svc := NewService(pool)
 	s := newSchool(t, pool)
 	ctx := context.Background()
-	other := Actor{InstitutionID: s.institutionID, UserID: s.otherTeacher, Role: "teacher"}
+	other := Actor{InstitutionID: s.institutionID, UserID: s.otherTeacher, Role: "teacher", Permissions: role.DefaultPermissionsFor("teacher")}
 
 	// Only the course and section taught
 	if _, err := svc.CreateAssessment(ctx, s.teacher(), s.assessment(&s.sectionA, s.englishID, "Essay", 20, 100), nov16); !errors.Is(err, ErrNotAssigned) {
@@ -595,7 +598,7 @@ func TestReportCardAndAnalytics(t *testing.T) {
 	save(t, svc, s.admin(), quiz.Assessment.ID, map[int64]*float64{a: new(0.0), b: new(10.0), c: new(10.0)})
 
 	// A student sees their own report card, with no student_id needed
-	student := Actor{InstitutionID: s.institutionID, UserID: s.studentUserID, Role: "student"}
+	student := Actor{InstitutionID: s.institutionID, UserID: s.studentUserID, Role: "student", Permissions: role.DefaultPermissionsFor("student")}
 	card, err := svc.GetReportCard(ctx, student, nil, nil)
 	if err != nil {
 		t.Fatalf("report card: %v", err)
@@ -627,7 +630,7 @@ func TestReportCardAndAnalytics(t *testing.T) {
 	}
 
 	// A parent sees their child's, and only their child's
-	parent := Actor{InstitutionID: s.institutionID, UserID: s.parentUserID, Role: "parent"}
+	parent := Actor{InstitutionID: s.institutionID, UserID: s.parentUserID, Role: "parent", Permissions: role.DefaultPermissionsFor("parent")}
 	if card, err := svc.GetReportCard(ctx, parent, nil, nil); err != nil || card.StudentID != a || len(card.Wards) != 1 {
 		t.Errorf("parent report card: %v %+v", err, card)
 	}
@@ -674,7 +677,7 @@ func TestReportCardAndAnalytics(t *testing.T) {
 	if _, err := svc.GetReportCard(ctx, s.teacher(), &s.studentB, nil); !errors.Is(err, ErrNotYourStudent) {
 		t.Errorf("teacher asking for another section's student: got %v", err)
 	}
-	other := Actor{InstitutionID: s.institutionID, UserID: s.otherTeacher, Role: "teacher"}
+	other := Actor{InstitutionID: s.institutionID, UserID: s.otherTeacher, Role: "teacher", Permissions: role.DefaultPermissionsFor("teacher")}
 	if _, err := svc.GetPerformanceAnalytics(ctx, other, &a, nil); !errors.Is(err, ErrNotYourStudent) {
 		t.Errorf("teacher of nothing asking for analytics: got %v", err)
 	}
@@ -884,15 +887,15 @@ func TestInstitutionalReports(t *testing.T) {
 		t.Errorf("grade 2 analytics: %v %+v", err, second)
 	}
 
-	// Administrators and staff only; everyone else is refused
-	staff := Actor{InstitutionID: s.institutionID, UserID: s.adminID, Role: "staff"}
+	// Gradebook oversight only (administrators and staff by default); everyone else is refused
+	staff := Actor{InstitutionID: s.institutionID, UserID: s.adminID, Role: "staff", Permissions: role.DefaultPermissionsFor("staff")}
 	if _, err := svc.GetInstitutionalReportCard(ctx, staff, nil); err != nil {
 		t.Errorf("staff: %v", err)
 	}
 	for _, actor := range []Actor{
 		s.teacher(),
-		{InstitutionID: s.institutionID, UserID: s.studentUserID, Role: "student"},
-		{InstitutionID: s.institutionID, UserID: s.parentUserID, Role: "parent"},
+		{InstitutionID: s.institutionID, UserID: s.studentUserID, Role: "student", Permissions: role.DefaultPermissionsFor("student")},
+		{InstitutionID: s.institutionID, UserID: s.parentUserID, Role: "parent", Permissions: role.DefaultPermissionsFor("parent")},
 	} {
 		if _, err := svc.GetInstitutionalReportCard(ctx, actor, nil); !errors.Is(err, ErrAdminOnly) {
 			t.Errorf("%s report: got %v", actor.Role, err)
@@ -916,9 +919,9 @@ func TestInstitutionalReports(t *testing.T) {
 	// Over HTTP, the routes are for administrators and staff
 	h := NewHandler(svc)
 	r := chi.NewRouter()
-	r.Use(auth.AuthMiddleware(testSecret))
-	r.With(RequireRole("admin", "staff")).Get("/institutional-overview", h.GetInstitutionalReportCard)
-	r.With(RequireRole("admin", "staff")).Get("/institutional-analytics", h.GetInstitutionalAnalytics)
+	r.Use(auth.AuthMiddleware(testSecret, auth.WithPermissionsFor(func(c *auth.Claims) rbac.Set { return role.DefaultPermissionsFor(c.RoleSlug) })))
+	r.With(httpx.RequirePermission(rbac.GradebookOversight)).Get("/institutional-overview", h.GetInstitutionalReportCard)
+	r.With(httpx.RequirePermission(rbac.GradebookOversight)).Get("/institutional-analytics", h.GetInstitutionalAnalytics)
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, signedRequest(t, http.MethodGet, "/institutional-overview", nil, s.institutionID, s.adminID, "admin"))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"overall_average":60`) {
@@ -1034,7 +1037,7 @@ func TestPerformanceAnalytics(t *testing.T) {
 	mark(a, "2026-10-13", nil, "absent")
 	mark(b, "2026-10-12", &periodID, "absent")
 
-	student := Actor{InstitutionID: s.institutionID, UserID: s.studentUserID, Role: "student"}
+	student := Actor{InstitutionID: s.institutionID, UserID: s.studentUserID, Role: "student", Permissions: role.DefaultPermissionsFor("student")}
 	perf, err := svc.GetPerformanceAnalytics(ctx, student, nil, nil)
 	if err != nil {
 		t.Fatalf("analytics: %v", err)
@@ -1107,7 +1110,7 @@ func TestPerformanceAnalytics(t *testing.T) {
 	if own, err := svc.GetPerformanceAnalytics(ctx, student, &b, nil); err != nil || own.StudentID != a {
 		t.Errorf("student asking for another student: %v %+v", err, own)
 	}
-	parent := Actor{InstitutionID: s.institutionID, UserID: s.parentUserID, Role: "parent"}
+	parent := Actor{InstitutionID: s.institutionID, UserID: s.parentUserID, Role: "parent", Permissions: role.DefaultPermissionsFor("parent")}
 	if _, err := svc.GetPerformanceAnalytics(ctx, parent, &b, nil); !errors.Is(err, ErrInvalidReference) {
 		t.Errorf("parent asking for another child: got %v", err)
 	}
@@ -1180,7 +1183,7 @@ func TestStudentTestFeed(t *testing.T) {
 		}
 		return strings.Join(titles, ", ")
 	}
-	student := Actor{InstitutionID: s.institutionID, UserID: s.studentUserID, Role: "student"}
+	student := Actor{InstitutionID: s.institutionID, UserID: s.studentUserID, Role: "student", Permissions: role.DefaultPermissionsFor("student")}
 	feed, err := svc.GetStudentTestFeed(ctx, student, nil, nil, nil, "")
 	if err != nil {
 		t.Fatalf("feed: %v", err)
@@ -1283,7 +1286,7 @@ func TestStudentTestFeed(t *testing.T) {
 	if own, err := svc.GetStudentTestFeed(ctx, student, &b, nil, nil, ""); err != nil || own.StudentID != a {
 		t.Errorf("student asking for another student: %v %+v", err, own)
 	}
-	parent := Actor{InstitutionID: s.institutionID, UserID: s.parentUserID, Role: "parent"}
+	parent := Actor{InstitutionID: s.institutionID, UserID: s.parentUserID, Role: "parent", Permissions: role.DefaultPermissionsFor("parent")}
 	child, err := svc.GetStudentTestFeed(ctx, parent, nil, nil, nil, "")
 	if err != nil || child.StudentID != a || len(child.Wards) != 1 || titlesOf(child) != everyTest || child.Summary.GradedTests != 3 {
 		t.Errorf("parent's child: %v %+v", err, child)
@@ -1318,7 +1321,7 @@ func TestStudentTestFeed(t *testing.T) {
 	if _, err := svc.GetStudentTestFeed(ctx, s.teacher(), &s.studentB, nil, nil, ""); !errors.Is(err, ErrNotYourStudent) {
 		t.Errorf("teacher asking for another section's student: got %v", err)
 	}
-	other := Actor{InstitutionID: s.institutionID, UserID: s.otherTeacher, Role: "teacher"}
+	other := Actor{InstitutionID: s.institutionID, UserID: s.otherTeacher, Role: "teacher", Permissions: role.DefaultPermissionsFor("teacher")}
 	if _, err := svc.GetStudentTestFeed(ctx, other, &a, nil, nil, ""); !errors.Is(err, ErrNotYourStudent) {
 		t.Errorf("teacher of nothing: got %v", err)
 	}
@@ -1410,14 +1413,14 @@ func TestInstitutionIsolation(t *testing.T) {
 	// Over HTTP, the institution comes from the token, never the request
 	h := NewHandler(svc)
 	r := chi.NewRouter()
-	r.Use(auth.AuthMiddleware(testSecret))
+	r.Use(auth.AuthMiddleware(testSecret, auth.WithPermissionsFor(func(c *auth.Claims) rbac.Set { return role.DefaultPermissionsFor(c.RoleSlug) })))
 	r.Get("/report-card", h.GetReportCard)
 	r.Get("/performance", h.GetPerformance)
 	r.Get("/test-feed", h.GetStudentTestFeed)
-	r.With(RequireRole("admin", "staff", "teacher")).Get("/assessments/{id}/roster", h.GetGradebookRoster)
-	r.With(RequireRole("admin", "staff", "teacher")).Post("/assessments/marks", h.SaveMarks)
-	r.With(RequireRole("admin", "staff", "teacher")).Patch("/assessments/{id}/status", h.UpdateAssessmentStatus)
-	r.With(RequireRole("admin", "staff", "teacher")).Delete("/assessments/{id}", h.DeleteAssessment)
+	r.With(httpx.RequireAnyPermission(rbac.AcademicsGrades, rbac.GradebookOversight)).Get("/assessments/{id}/roster", h.GetGradebookRoster)
+	r.With(httpx.RequireAnyPermission(rbac.AcademicsGrades, rbac.GradebookOversight)).Post("/assessments/marks", h.SaveMarks)
+	r.With(httpx.RequireAnyPermission(rbac.AcademicsGrades, rbac.GradebookOversight)).Patch("/assessments/{id}/status", h.UpdateAssessmentStatus)
+	r.With(httpx.RequireAnyPermission(rbac.AcademicsGrades, rbac.GradebookOversight)).Delete("/assessments/{id}", h.DeleteAssessment)
 
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, signedRequest(t, http.MethodGet, fmt.Sprintf("/assessments/%d/roster", exam.Assessment.ID), nil, north.institutionID, north.adminID, "admin"))
@@ -1504,5 +1507,57 @@ func TestInstitutionIsolation(t *testing.T) {
 	r.ServeHTTP(rec, signedRequest(t, http.MethodGet, "/performance", nil, north.institutionID, north.studentUserID, "student"))
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"overall_average":77.5`) || strings.Contains(rec.Body.String(), "class_average") {
 		t.Errorf("http student analytics: got %d %s", rec.Code, rec.Body)
+	}
+}
+
+// An account that both grades and has wards of its own (a teacher who is a
+// parent) reads its own children in OwnStudent scope, released results only
+// and whether or not it teaches them; in the default scope a named student is
+// a faculty look-up, held to who it teaches.
+func TestOwnStudentScopeForAGraderWithWards(t *testing.T) {
+	pool := openTestDB(t)
+	s := newSchool(t, pool)
+	svc := NewService(pool)
+	ctx := context.Background()
+
+	// The parent's account is given grading as well, and a second child in
+	// section B, which no fixture teacher (least of all the parent) teaches
+	if _, err := pool.Exec(ctx, `
+		INSERT INTO student_guardians (student_id, guardian_id)
+		SELECT $1, id FROM guardians WHERE user_id = $2`, s.studentB, s.parentUserID); err != nil {
+		t.Fatalf("link second child: %v", err)
+	}
+	both := Actor{
+		InstitutionID: s.institutionID, UserID: s.parentUserID, Role: "teaching_parent",
+		Permissions: rbac.Of(rbac.AcademicsGrades, rbac.GradebookSelf),
+	}
+
+	card, err := svc.GetReportCardScoped(ctx, both, OwnStudent, &s.studentB, nil)
+	if err != nil || card.StudentID != s.studentB || len(card.Wards) != 2 {
+		t.Fatalf("own child in OwnStudent scope: %v %+v", err, card)
+	}
+	if perf, err := svc.GetPerformanceAnalyticsScoped(ctx, both, OwnStudent, &s.studentB, nil); err != nil || perf.StudentID != s.studentB {
+		t.Errorf("own child's analytics: %v %+v", err, perf)
+	}
+	feed, err := svc.GetStudentTestFeedScoped(ctx, both, OwnStudent, &s.studentB, nil, nil, "")
+	if err != nil || feed.StudentID != s.studentB || feed.Access != AccessFull {
+		t.Fatalf("own child's feed: %v %+v", err, feed)
+	}
+	for _, item := range feed.Tests {
+		if item.MarksObtained != nil && !item.ResultsReleased {
+			t.Errorf("own child's feed shows unreleased marks for %q", item.Title)
+		}
+	}
+
+	// The default scope is a faculty look-up of a student they do not teach
+	if _, err := svc.GetStudentTestFeed(ctx, both, &s.studentB, nil, nil, ""); !errors.Is(err, ErrNotYourStudent) {
+		t.Errorf("faculty look-up of an untaught child: got %v, want ErrNotYourStudent", err)
+	}
+	// OwnStudent names only their own children, and takes gradebook.self
+	if _, err := svc.GetReportCardScoped(ctx, both, OwnStudent, &s.studentIDs[1], nil); !errors.Is(err, ErrInvalidReference) {
+		t.Errorf("another child in OwnStudent scope: got %v", err)
+	}
+	if _, err := svc.GetReportCardScoped(ctx, s.teacher(), OwnStudent, nil, nil); !errors.Is(err, ErrSelfNotGranted) {
+		t.Errorf("teacher in OwnStudent scope: got %v, want ErrSelfNotGranted", err)
 	}
 }

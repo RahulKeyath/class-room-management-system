@@ -10,14 +10,17 @@ import (
 
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/auth"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/httpx"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/rbac"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/role"
 )
 
 const testSecret = "test-secret"
 
 var testNow = time.Date(2026, time.November, 4, 0, 0, 0, 0, time.UTC)
 
-func TestRequireRole(t *testing.T) {
-	for role, want := range map[string]int{
+// Enrolment needs students.edit: administrators and registrars (staff) by default
+func TestEnrolmentNeedsStudentsEdit(t *testing.T) {
+	for slug, want := range map[string]int{
 		"admin":   http.StatusNoContent,
 		"staff":   http.StatusNoContent,
 		"teacher": http.StatusForbidden,
@@ -27,7 +30,7 @@ func TestRequireRole(t *testing.T) {
 		token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, auth.Claims{
 			UserID:           7,
 			InstitutionID:    3,
-			RoleSlug:         role,
+			RoleSlug:         slug,
 			RegisteredClaims: jwt.RegisteredClaims{ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour))},
 		}).SignedString([]byte(testSecret))
 		if err != nil {
@@ -38,10 +41,10 @@ func TestRequireRole(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/", nil)
 		req.Header.Set("Authorization", "Bearer "+token)
 		rec := httptest.NewRecorder()
-		auth.AuthMiddleware(testSecret)(RequireRole("admin", "staff")(next)).ServeHTTP(rec, req)
+		auth.AuthMiddleware(testSecret, auth.WithPermissionsFor(func(c *auth.Claims) rbac.Set { return role.DefaultPermissionsFor(c.RoleSlug) }))(httpx.RequirePermission(rbac.StudentsEdit)(next)).ServeHTTP(rec, req)
 
 		if rec.Code != want {
-			t.Errorf("role %s: got status %d, want %d", role, rec.Code, want)
+			t.Errorf("role %s: got status %d, want %d", slug, rec.Code, want)
 		}
 	}
 }
@@ -172,6 +175,16 @@ func TestValidPhone(t *testing.T) {
 	} {
 		if got := httpx.ValidPhone(phone); got != want {
 			t.Errorf("ValidPhone(%q) = %v, want %v", phone, got, want)
+		}
+	}
+}
+
+func TestStudentUserStatus(t *testing.T) {
+	for enrolment, want := range map[string]string{
+		"active": "active", "inactive": "inactive", "graduated": "inactive", "transferred": "inactive",
+	} {
+		if got := studentUserStatus(enrolment); got != want {
+			t.Errorf("studentUserStatus(%q) = %q, want %q", enrolment, got, want)
 		}
 	}
 }

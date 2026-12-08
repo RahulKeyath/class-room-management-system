@@ -1,15 +1,15 @@
 import { createFileRoute, retainSearchParams } from "@tanstack/react-router";
 
-import { RouteRoleGuard } from "@/components/route-role-guard";
+import { PermissionGuard } from "@/components/route-guard";
 import { useAuth } from "@/lib/auth-context";
-import { ROUTE_ACCESS } from "@/modules/dashboard/feature-catalog";
 import { validateStudentSearch } from "@/modules/gradebook/student-param";
 import { ResultsManager } from "@/modules/gradebook/components/results-manager";
 
 export const Route = createFileRoute("/results")({
-  // The student shown carries over between /results and /performance
+  // The student faculty looked up and the guardian's chosen ward each carry
+  // over, apart; ?scope=self (the account's own view) stays with this page
   validateSearch: validateStudentSearch,
-  search: { middlewares: [retainSearchParams(["student_id"])] },
+  search: { middlewares: [retainSearchParams(["ward_id", "student_id"])] },
   head: () => ({
     meta: [
       { title: "Results — Classroom Suite" },
@@ -26,9 +26,9 @@ export const Route = createFileRoute("/results")({
 function ResultsPage() {
   const { user } = useAuth();
   return (
-    <RouteRoleGuard allowed={ROUTE_ACCESS["/results"]} title="Results">
+    <PermissionGuard path="/results">
       {/* Keyed so a different tenant never inherits the previous selection or cached view */}
       <ResultsManager key={user.institution_id} />
-    </RouteRoleGuard>
+    </PermissionGuard>
   );
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/account"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/httpx"
 )
 
@@ -26,9 +27,6 @@ var (
 	bloodGroups        = []string{"", "A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"}
 	relationships      = []string{"father", "mother", "guardian", "grandparent", "sibling", "other"}
 )
-
-// RequireRole restricts a route to the given role slugs.
-var RequireRole = httpx.RequireRole
 
 // Handler exposes HTTP endpoints for the student domain.
 type Handler struct {
@@ -368,7 +366,7 @@ func writeServiceError(w http.ResponseWriter, r *http.Request, err error, fallba
 	case errors.Is(err, ErrInvalidReference):
 		httpx.WriteError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, ErrAdmissionTaken), errors.Is(err, ErrAlreadyEnrolled), errors.Is(err, ErrEmailInUse),
-		errors.Is(err, ErrSectionFull), errors.Is(err, ErrSectionClosed):
+		errors.Is(err, ErrSectionFull), errors.Is(err, ErrSectionClosed), errors.Is(err, account.ErrLastRoleAdmin):
 		httpx.WriteError(w, http.StatusConflict, err.Error())
 	default:
 		httpx.ServerError(w, r, err, fallback)

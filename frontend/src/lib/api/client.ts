@@ -38,6 +38,13 @@ export function clearAuthToken() {
  */
 export const UNAUTHORIZED_EVENT = "crm:unauthorized";
 
+/**
+ * Dispatched on `window` when a signed-in request comes back 403. The account
+ * may have lost a permission since its profile was loaded (an administrator
+ * edited its role), so the auth provider listens and reloads the profile.
+ */
+export const FORBIDDEN_EVENT = "crm:forbidden";
+
 // Helper for standard API calls
 export async function fetchAPI<T>(
   endpoint: string,
@@ -56,20 +63,7 @@ export async function fetchAPI<T>(
     });
 
     if (!response.ok) {
-      // A session that stops being valid signs the user out everywhere,
-      // rather than leaving the portal half signed in
-      if (
-        response.status === 401 &&
-        token &&
-        !endpoint.startsWith("/api/v1/auth/login")
-      ) {
-        clearAuthToken();
-        if (typeof window !== "undefined") {
-          window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
-        }
-      }
-      const errorBody = await response.text();
-      throw new Error(`API Error ${response.status}: ${errorBody}`);
+      await failed(response, endpoint, token);
     }
 
     if (response.status === 204) {
@@ -82,6 +76,65 @@ export async function fetchAPI<T>(
     console.error(`[API] Error calling ${url}:`, err);
     throw err;
   }
+}
+
+// Reports a failed signed-in call (401 signs out, 403 reloads the profile) and
+// throws "API Error <status>: <body>", which apiErrorMessage/Status read
+async function failed(
+  response: Response,
+  endpoint: string,
+  token: string | null,
+): Promise<never> {
+  // A session that stops being valid signs the user out everywhere,
+  // rather than leaving the portal half signed in
+  if (
+    response.status === 401 &&
+    token &&
+    !endpoint.startsWith("/api/v1/auth/login")
+  ) {
+    clearAuthToken();
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
+    }
+  }
+  if (response.status === 403 && token && typeof window !== "undefined") {
+    window.dispatchEvent(new Event(FORBIDDEN_EVENT));
+  }
+  const errorBody = await response.text();
+  throw new Error(`API Error ${response.status}: ${errorBody}`);
+}
+
+/** A file the API answered with, and its headers. */
+export interface DownloadedFile {
+  blob: Blob;
+  /** From Content-Disposition, else the fallback given */
+  filename: string;
+  headers: Headers;
+}
+
+/**
+ * Downloads a file from the API as the signed-in account: the token goes in
+ * the Authorization header, never the URL, and failures are handled as
+ * fetchAPI handles them.
+ */
+export async function fetchFile(
+  endpoint: string,
+  fallbackName: string,
+): Promise<DownloadedFile> {
+  const token = getAuthToken();
+  const response = await fetch(`${API_BASE_URL}${endpoint}`, {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  });
+  if (!response.ok) {
+    await failed(response, endpoint, token);
+  }
+  const disposition = response.headers.get("Content-Disposition") ?? "";
+  const name = disposition.match(/filename="?([^";]+)"?/i)?.[1];
+  return {
+    blob: await response.blob(),
+    filename: name || fallbackName,
+    headers: response.headers,
+  };
 }
 
 // Extracts the `error` field of a failed API call, falling back to the raw message
@@ -97,6 +150,13 @@ export function apiErrorMessage(err: unknown): string {
     }
   }
   return message;
+}
+
+// The HTTP status of a failed API call, or undefined when the server was never reached
+export function apiErrorStatus(err: unknown): number | undefined {
+  const match =
+    err instanceof Error && err.message.match(/^API Error (\d{3})\b/);
+  return match ? Number(match[1]) : undefined;
 }
 
 // Query string of the parameters that are set
