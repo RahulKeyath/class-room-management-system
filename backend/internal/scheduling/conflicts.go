@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/db"
-	"github.com/RahulKeyath/class-room-management-system/backend/internal/rbac"
 )
 
 // The exclusion constraints of migration 00027 and the SQLSTATE they raise.
@@ -108,17 +107,47 @@ func reachOf(b booking) reach {
 	return r
 }
 
-func conflictWith(kind, message string, id int64, eventType, title string, starts, ends pgtype.Timestamptz, venue string) ConflictItem {
+// ranInto is a booking another one runs into, as the actor may see it: one
+// of a domain the actor does not browse is redacted to its domain alone
+// (reservedTitle), its title kept out of the conflict and its message.
+type ranInto struct {
+	id               int64
+	eventType, title string
+	starts, ends     pgtype.Timestamptz
+	venue            string
+	redacted         bool
+}
+
+func ranIntoOf(reveal revealer, id int64, eventType, title string, starts, ends pgtype.Timestamptz, venue string) ranInto {
+	r := ranInto{id: id, eventType: eventType, title: title, starts: starts, ends: ends, venue: venue}
+	if !reveal(eventType) {
+		r.title, r.redacted = reservedTitle(eventType), true
+	}
+	return r
+}
+
+// what names the booking run into in a message: its title in quotes, or
+// what kind of booking it is when redacted ("a campus event").
+func (r ranInto) what() string {
+	if r.redacted {
+		return article(DomainOf(r.eventType).noun())
+	}
+	return fmt.Sprintf("%q", r.title)
+}
+
+func conflictWith(kind, message string, r ranInto) ConflictItem {
+	id := r.id
 	return ConflictItem{
 		Kind: kind, Blocking: kind == ConflictVenue || kind == ConflictSupervisor, Message: message,
-		EventID: &id, EventType: eventType, Title: title,
-		StartsAt: formatTime(starts), EndsAt: formatTime(ends), VenueName: venue,
+		EventID: &id, EventType: r.eventType, Title: r.title,
+		StartsAt: formatTime(r.starts), EndsAt: formatTime(r.ends), VenueName: r.venue, Redacted: r.redacted,
 	}
 }
 
-// blockingConflicts is the confirmed bookings a booking would double-book its
-// venue or supervisor with (excluding the booking itself, excludeID).
-func blockingConflicts(ctx context.Context, q *db.Queries, inst int32, b booking, excludeID int64) ([]ConflictItem, error) {
+// blockingConflicts is the confirmed bookings, of either domain, a booking
+// would double-book its venue or supervisor with (excluding the booking
+// itself, excludeID), redacted where reveal says so.
+func blockingConflicts(ctx context.Context, q *db.Queries, inst int32, b booking, excludeID int64, reveal revealer) ([]ConflictItem, error) {
 	out := []ConflictItem{}
 	venueRows, err := q.FindOverlappingVenueEvents(ctx, db.FindOverlappingVenueEventsParams{
 		InstitutionID: inst, VenueID: b.venueID, ExcludeID: excludeID,
@@ -127,10 +156,10 @@ func blockingConflicts(ctx context.Context, q *db.Queries, inst int32, b booking
 	if err != nil {
 		return nil, fmt.Errorf("failed to check venue bookings: %w", err)
 	}
-	for _, r := range venueRows {
+	for _, row := range venueRows {
+		r := ranIntoOf(reveal, row.ID, row.EventType, row.Title, row.StartsAt, row.EndsAt, row.VenueName)
 		out = append(out, conflictWith(ConflictVenue,
-			fmt.Sprintf("%s is already booked for %q", r.VenueName, r.Title),
-			r.ID, r.EventType, r.Title, r.StartsAt, r.EndsAt, r.VenueName))
+			fmt.Sprintf("%s is already booked for %s", r.venue, r.what()), r))
 	}
 	if b.supervisorID != nil {
 		rows, err := q.FindOverlappingSupervisorEvents(ctx, db.FindOverlappingSupervisorEventsParams{
@@ -140,14 +169,14 @@ func blockingConflicts(ctx context.Context, q *db.Queries, inst int32, b booking
 		if err != nil {
 			return nil, fmt.Errorf("failed to check supervisor duties: %w", err)
 		}
-		for _, r := range rows {
-			who := r.SupervisorName
+		for _, row := range rows {
+			who := row.SupervisorName
 			if who == "" {
 				who = "The supervisor"
 			}
+			r := ranIntoOf(reveal, row.ID, row.EventType, row.Title, row.StartsAt, row.EndsAt, row.VenueName)
 			out = append(out, conflictWith(ConflictSupervisor,
-				fmt.Sprintf("%s is already supervising %q in %s", who, r.Title, r.VenueName),
-				r.ID, r.EventType, r.Title, r.StartsAt, r.EndsAt, r.VenueName))
+				fmt.Sprintf("%s is already supervising %s in %s", who, r.what(), r.venue), r))
 		}
 	}
 	return out, nil
@@ -178,7 +207,7 @@ func (s *Service) afterRace(ctx context.Context, actor Actor, b booking, exclude
 	if !errors.As(err, &r) {
 		return err
 	}
-	conflicts, lookupErr := blockingConflicts(scoped(ctx, actor), s.q, actor.InstitutionID, b, excludeID)
+	conflicts, lookupErr := blockingConflicts(scoped(ctx, actor), s.q, actor.InstitutionID, b, excludeID, revealFor(actor))
 	if lookupErr != nil {
 		conflicts = nil
 	}
@@ -222,9 +251,10 @@ func formatClock(t pgtype.Time) string {
 var lastClock = pgtype.Time{Microseconds: 24*3600*1_000_000 - 1, Valid: true}
 
 // advisories is what a booking runs into without being refused: overlapping
-// bookings for the same learners, the timetable's classes in its local day
-// and times, and more people than its venue holds (headcount).
-func advisories(ctx context.Context, q *db.Queries, inst int32, b booking, venue db.Venue, excludeID int64) ([]ConflictItem, int64, error) {
+// bookings (of either domain, redacted where reveal says so) for the same
+// learners, the timetable's classes in its local day and times, and more
+// people than its venue holds (headcount).
+func advisories(ctx context.Context, q *db.Queries, inst int32, b booking, venue db.Venue, excludeID int64, reveal revealer) ([]ConflictItem, int64, error) {
 	out := []ConflictItem{}
 	r := reachOf(b)
 
@@ -238,9 +268,13 @@ func advisories(ctx context.Context, q *db.Queries, inst int32, b booking, venue
 			return nil, 0, fmt.Errorf("failed to check overlapping bookings: %w", err)
 		}
 		for _, e := range rows {
+			r := ranIntoOf(reveal, e.ID, e.EventType, e.Title, e.StartsAt, e.EndsAt, e.VenueName)
+			what := r.what()
+			if !r.redacted {
+				what = article(e.EventType) + " " + what
+			}
 			out = append(out, conflictWith(ConflictAudience,
-				fmt.Sprintf("The same learners already have %s %q at that time", article(e.EventType), e.Title),
-				e.ID, e.EventType, e.Title, e.StartsAt, e.EndsAt, e.VenueName))
+				fmt.Sprintf("The same learners already have %s at that time", what), r))
 		}
 	}
 
@@ -332,23 +366,22 @@ func timetableAdvisories(ctx context.Context, q *db.Queries, inst int32, b booki
 	return out, nil
 }
 
-func article(eventType string) string {
-	if eventType == TypeExam || eventType == TypeEvent {
-		return "an " + eventType
+// article is a noun with its indefinite article: "an exam", "a campus event".
+func article(noun string) string {
+	if noun != "" && strings.ContainsRune("aeiou", rune(noun[0])) {
+		return "an " + noun
 	}
-	return "a " + eventType
+	return "a " + noun
 }
 
-// CheckConflicts previews what a booking, as it would be written, runs into:
-// conflicts that would refuse it once confirmed, advisories, its expected
-// headcount and its venue's capacity. Nothing is written. Editing, the
-// booking itself (ExcludeEventID) is left out, and must be one the actor may
-// change.
-func (s *Service) CheckConflicts(ctx context.Context, actor Actor, req ConflictCheckRequest) (*ConflictReport, error) {
-	if !canBook(actor) {
-		return nil, forbidden("scheduling needs the %s permission", rbac.SchedulingBook)
-	}
-	b, err := normalizeSchedule(req.ScheduleInput)
+// CheckConflicts previews what a booking of the domain, as it would be
+// written, runs into: conflicts that would refuse it once confirmed (with
+// bookings of either domain, those of one the actor does not browse
+// redacted), advisories, its expected headcount and its venue's capacity.
+// Nothing is written. Editing, the booking itself (ExcludeEventID) is left
+// out, and must be one of the domain the actor may change.
+func (s *Service) CheckConflicts(ctx context.Context, actor Actor, d Domain, req ConflictCheckRequest) (*ConflictReport, error) {
+	b, err := prepare(actor, d, req.ScheduleInput)
 	if err != nil {
 		return nil, err
 	}
@@ -363,7 +396,14 @@ func (s *Service) CheckConflicts(ctx context.Context, actor Actor, req ConflictC
 		if err != nil {
 			return nil, fmt.Errorf("failed to load booking: %w", err)
 		}
-		if !mayChange(actor, row.CreatedByUserID) {
+		if !d.Allows(row.EventType) {
+			return nil, ErrNotFound
+		}
+		if !mayChange(actor, d, row.CreatedByUserID) {
+			if row.Status == StatusDraft {
+				// Another account's draft is not even visible (as lockOwned)
+				return nil, ErrNotFound
+			}
 			return nil, forbidden("you can only change bookings you made")
 		}
 		excludeID = row.ID
@@ -383,15 +423,16 @@ func (s *Service) CheckConflicts(ctx context.Context, actor Actor, req ConflictC
 	if err != nil {
 		return nil, fmt.Errorf("failed to load venue: %w", err)
 	}
-	if err := validateLinks(ctx, s.q, actor, &b, old); err != nil {
+	if err := validateLinks(ctx, s.q, actor, d, &b, old); err != nil {
 		return nil, err
 	}
 	// Who it is for is held to the actor's scope, so a preview reveals no
 	// headcount or bookings beyond it
-	if err := validateTargets(ctx, s.q, actor, b.targets, nil); err != nil {
+	if err := validateTargets(ctx, s.q, actor, d, b.targets, nil); err != nil {
 		return nil, err
 	}
-	blocking, err := blockingConflicts(ctx, s.q, actor.InstitutionID, b, excludeID)
+	reveal := revealFor(actor)
+	blocking, err := blockingConflicts(ctx, s.q, actor.InstitutionID, b, excludeID, reveal)
 	if err != nil {
 		return nil, err
 	}
@@ -401,7 +442,7 @@ func (s *Service) CheckConflicts(ctx context.Context, actor Actor, req ConflictC
 			Message: fmt.Sprintf("%s is inactive and cannot be newly booked", venue.Name),
 		}}, blocking...)
 	}
-	warn, headcount, err := advisories(ctx, s.q, actor.InstitutionID, b, venue, excludeID)
+	warn, headcount, err := advisories(ctx, s.q, actor.InstitutionID, b, venue, excludeID, reveal)
 	if err != nil {
 		return nil, err
 	}

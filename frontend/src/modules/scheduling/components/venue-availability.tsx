@@ -1,15 +1,16 @@
 import { useState } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { AlertCircle, CalendarPlus, MapPin, Users } from "lucide-react";
+import { AlertCircle, CalendarPlus, Lock, MapPin, Users } from "lucide-react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
-import { api, apiErrorMessage, type VenueBooking } from "@/lib/api";
+import { apiErrorMessage, type VenueBooking } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import { cn } from "@/lib/utils";
+import { useSchedulingDomain } from "../domain";
 import {
   EVENT_TYPE_LABELS,
   VENUE_TYPE_LABELS,
@@ -36,6 +37,9 @@ const BLOCK_CLASSES: Record<VenueBooking["event_type"], string> = {
   exam: "bg-violet-500/70",
   event: "bg-emerald-500/70",
 };
+// A slot the other module holds, its details withheld
+const RESERVED_BLOCK =
+  "bg-[repeating-linear-gradient(135deg,var(--color-muted-foreground)_0_4px,transparent_4px_8px)] opacity-40";
 
 /** Where in the school day an instant falls, as a percentage of its width. */
 function position(iso: string, dayStart: number): number {
@@ -46,8 +50,10 @@ function position(iso: string, dayStart: number): number {
 
 /**
  * Every active classroom, hall, lab and area with what is booked in it over
- * a day or a week, laid out on the school day. An account that books may
- * start a booking of any venue from here.
+ * a day or a week, laid out on the school day: exams and events alike, as
+ * rooms are shared, a booking of the module the account does not browse
+ * shown only as reserved. An account that books may start a booking of any
+ * venue from here.
  */
 export function VenueAvailability({
   canBook,
@@ -57,6 +63,7 @@ export function VenueAvailability({
   onBook: (preset: ComposerPreset) => void;
 }) {
   const { user } = useAuth();
+  const domain = useSchedulingDomain();
   const [day, setDay] = useState(localYmd(new Date()));
   const [span, setSpan] = useState<1 | 7>(1);
   const from = dayStartISO(day);
@@ -64,10 +71,11 @@ export function VenueAvailability({
   const availability = useQuery({
     queryKey: scheduleKeys.availability(
       user.institution_id,
+      domain.key,
       from ?? "",
       to ?? "",
     ),
-    queryFn: () => api.getVenueAvailability(from!, to!),
+    queryFn: () => domain.client.availability(from!, to!),
     enabled: Boolean(from && to),
     placeholderData: keepPreviousData,
     staleTime: 15_000,
@@ -193,7 +201,9 @@ export function VenueAvailability({
                           key={b.id}
                           className={cn(
                             "absolute inset-y-0 rounded-sm",
-                            BLOCK_CLASSES[b.event_type],
+                            b.redacted
+                              ? RESERVED_BLOCK
+                              : BLOCK_CLASSES[b.event_type],
                           )}
                           style={{
                             left: `${left}%`,
@@ -218,7 +228,11 @@ export function VenueAvailability({
                   aria-label={`Booked in ${venue.name}`}
                 >
                   {bookings.map((b) => (
-                    <li key={b.id} className="flex items-baseline gap-2">
+                    <li
+                      key={b.id}
+                      className="flex items-baseline gap-2"
+                      data-redacted={b.redacted || undefined}
+                    >
                       <time
                         dateTime={b.starts_at}
                         className="shrink-0 tabular-nums text-xs text-muted-foreground"
@@ -227,12 +241,19 @@ export function VenueAvailability({
                           ? `${formatClock(b.starts_at)}–${formatClock(b.ends_at)}`
                           : formatRange(b.starts_at, b.ends_at)}
                       </time>
-                      <span className="min-w-0 truncate">
-                        {b.title}
-                        <span className="ml-1 text-xs text-muted-foreground">
-                          · {EVENT_TYPE_LABELS[b.event_type]}
+                      {b.redacted ? (
+                        <span className="inline-flex min-w-0 items-center gap-1 truncate italic text-muted-foreground">
+                          <Lock className="h-3 w-3 shrink-0" aria-hidden />
+                          {b.title}
                         </span>
-                      </span>
+                      ) : (
+                        <span className="min-w-0 truncate">
+                          {b.title}
+                          <span className="ml-1 text-xs text-muted-foreground">
+                            · {EVENT_TYPE_LABELS[b.event_type]}
+                          </span>
+                        </span>
+                      )}
                     </li>
                   ))}
                 </ul>
@@ -245,9 +266,10 @@ export function VenueAvailability({
                     size="sm"
                     className="gap-1.5"
                     onClick={() => onBook({ venueId: venue.id, date: day })}
-                    aria-label={`Book ${venue.name}`}
+                    aria-label={`${domain.copy.bookVenue} ${venue.name}`}
                   >
-                    <CalendarPlus className="h-4 w-4" /> Book this venue
+                    <CalendarPlus className="h-4 w-4" />{" "}
+                    {domain.copy.bookThisVenue}
                   </Button>
                 </div>
               )}

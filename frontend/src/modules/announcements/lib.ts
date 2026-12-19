@@ -153,16 +153,60 @@ const LINKS: Partial<Record<FeaturePath, string>> = {
   "/attendance": "Open Attendance",
   "/timetable": "Open Timetable",
   "/syllabus": "Open Syllabus",
-  "/schedules": "Open Schedule",
+  "/schedules": "Open Events",
+  "/exams": "Open Exams",
+  "/homework": "Open Homework",
 };
 
+/** The search a deep link opens its page with: one item of it, by id. */
+export type DeepLinkSearch =
+  | { event: number }
+  | { assignment: number }
+  | { resource: number };
+
+// The links with a query, each exactly one positive id: an exam's alert
+// opens that exam, a homework alert its assignment, a resource's alert it
+const QUERY_LINKS: readonly {
+  pattern: RegExp;
+  to: FeaturePath;
+  key: "event" | "assignment" | "resource";
+}[] = [
+  { pattern: /^\/exams\?event=([1-9]\d{0,15})$/, to: "/exams", key: "event" },
+  {
+    pattern: /^\/homework\?assignment=([1-9]\d{0,15})$/,
+    to: "/homework",
+    key: "assignment",
+  },
+  {
+    pattern: /^\/homework\?resource=([1-9]\d{0,15})$/,
+    to: "/homework",
+    key: "resource",
+  },
+];
+
 /**
- * An item's deep link, only ever to a known page of the portal. Whether the
- * account may open that page is the caller's to check (canOpen).
+ * An item's deep link, only ever to a known page of the portal, or to one
+ * item of a page: an exam ("/exams?event=<id>"), an assignment
+ * ("/homework?assignment=<id>") or a resource ("/homework?resource=<id>"),
+ * exactly so (each page itself checks the account may see it). Whether the
+ * account may open the page is the caller's to check (canOpen).
  */
-export function deepLink(
-  item: Pick<NotificationItem, "link_path">,
-): { to: FeaturePath; label: string } | null {
+export function deepLink(item: Pick<NotificationItem, "link_path">): {
+  to: FeaturePath;
+  search?: DeepLinkSearch;
+  label: string;
+} | null {
+  for (const { pattern, to, key } of QUERY_LINKS) {
+    const m = pattern.exec(item.link_path);
+    if (!m) continue;
+    const id = Number(m[1]);
+    if (!Number.isSafeInteger(id)) return null;
+    return {
+      to,
+      search: { [key]: id } as DeepLinkSearch,
+      label: LINKS[to]!,
+    };
+  }
   if (!Object.hasOwn(LINKS, item.link_path)) return null;
   const to = item.link_path as FeaturePath;
   return { to, label: LINKS[to]! };

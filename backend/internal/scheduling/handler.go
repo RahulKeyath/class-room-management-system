@@ -13,15 +13,25 @@ import (
 // maxBodyBytes bounds a request body: a full description and its selectors.
 const maxBodyBytes = 64 << 10
 
-// Handler serves /api/v1/schedules. The router admits accounts by
-// permission; the service holds each to what its permissions reach.
+// Handler serves one domain's routes: /api/v1/schedules (campus events and
+// the venues) or /api/v1/exams (tests and exams). The router admits
+// accounts by permission; the service holds each to what its permissions
+// reach in the handler's domain.
 type Handler struct {
 	service *Service
+	domain  Domain
 }
 
-// NewHandler creates the scheduling HTTP handler.
+// NewHandler creates the scheduling HTTP handler, serving campus events
+// (/api/v1/schedules); ForDomain serves another domain with it.
 func NewHandler(service *Service) *Handler {
-	return &Handler{service: service}
+	return &Handler{service: service, domain: DomainEvents}
+}
+
+// ForDomain is the handler serving the domain's routes: the same parsing,
+// limits and error statuses, its reads and writes held to the domain.
+func (h *Handler) ForDomain(d Domain) *Handler {
+	return &Handler{service: h.service, domain: d}
 }
 
 // ConflictResponse is a 409 answering a double booking: what was run into.
@@ -109,7 +119,7 @@ func venueID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 
 // ── The account's own schedule ─────────────────────────────────────
 
-// MySchedule handles GET /schedules/my: a page of the account's own
+// MySchedule handles GET /{module}/my: a page of the account's own
 // schedule. Filters: from, to (RFC 3339 or YYYY-MM-DD), event_type, status,
 // ward_id (a guardian's ward), cursor, limit.
 func (h *Handler) MySchedule(w http.ResponseWriter, r *http.Request) {
@@ -130,7 +140,7 @@ func (h *Handler) MySchedule(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := r.URL.Query()
-	page, err := h.service.ListMy(r.Context(), actor, MyScheduleFilter{
+	page, err := h.service.ListMy(r.Context(), actor, h.domain, MyScheduleFilter{
 		EventType: query.Get("event_type"),
 		Status:    query.Get("status"),
 		WardID:    wardID,
@@ -148,14 +158,14 @@ func (h *Handler) MySchedule(w http.ResponseWriter, r *http.Request) {
 
 // ── Venues ─────────────────────────────────────────────────────────
 
-// ListVenues handles GET /schedules/venues?status=&venue_type=&q=.
+// ListVenues handles GET /{module}/venues?status=&venue_type=&q=.
 func (h *Handler) ListVenues(w http.ResponseWriter, r *http.Request) {
 	actor, ok := httpx.ActorFrom(w, r)
 	if !ok {
 		return
 	}
 	query := r.URL.Query()
-	venues, err := h.service.ListVenues(r.Context(), actor, VenueFilter{
+	venues, err := h.service.ListVenues(r.Context(), actor, h.domain, VenueFilter{
 		Status: query.Get("status"), VenueType: query.Get("venue_type"), Search: query.Get("q"),
 	})
 	if err != nil {
@@ -165,7 +175,7 @@ func (h *Handler) ListVenues(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"venues": venues})
 }
 
-// Availability handles GET /schedules/venues/availability?from=&to=: every
+// Availability handles GET /{module}/venues/availability?from=&to=: every
 // active venue with its confirmed bookings in a window of at most 31 days.
 func (h *Handler) Availability(w http.ResponseWriter, r *http.Request) {
 	actor, ok := httpx.ActorFrom(w, r)
@@ -180,7 +190,7 @@ func (h *Handler) Availability(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "from and to are required")
 		return
 	}
-	resp, err := h.service.Availability(r.Context(), actor, *from, *to)
+	resp, err := h.service.Availability(r.Context(), actor, h.domain, *from, *to)
 	if err != nil {
 		writeServiceError(w, r, err, "failed to load venue availability")
 		return
@@ -252,7 +262,7 @@ func (h *Handler) SetVenueStatus(w http.ResponseWriter, r *http.Request) {
 
 // ── The schedule board and bookings ────────────────────────────────
 
-// List handles GET /schedules: the board. Filters: event_type, status,
+// List handles GET /{module}: the domain's board. Filters: event_type, status,
 // venue_id, course_id, q, from, to (RFC 3339 or YYYY-MM-DD), cursor, limit.
 func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	actor, ok := httpx.ActorFrom(w, r)
@@ -276,7 +286,7 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := r.URL.Query()
-	page, err := h.service.List(r.Context(), actor, ScheduleFilter{
+	page, err := h.service.List(r.Context(), actor, h.domain, ScheduleFilter{
 		EventType: query.Get("event_type"),
 		Status:    query.Get("status"),
 		VenueID:   venue,
@@ -294,7 +304,7 @@ func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, page)
 }
 
-// Get handles GET /schedules/{id}.
+// Get handles GET /{module}/{id}.
 func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 	actor, ok := httpx.ActorFrom(w, r)
 	if !ok {
@@ -304,7 +314,7 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	item, err := h.service.Get(r.Context(), actor, id)
+	item, err := h.service.Get(r.Context(), actor, h.domain, id)
 	if err != nil {
 		writeServiceError(w, r, err, "failed to load booking")
 		return
@@ -312,7 +322,7 @@ func (h *Handler) Get(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, item)
 }
 
-// TargetOptions handles GET /schedules/target-options?q=&course_id=.
+// TargetOptions handles GET /{module}/target-options?q=&course_id=.
 func (h *Handler) TargetOptions(w http.ResponseWriter, r *http.Request) {
 	actor, ok := httpx.ActorFrom(w, r)
 	if !ok {
@@ -322,7 +332,7 @@ func (h *Handler) TargetOptions(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	resp, err := h.service.TargetOptions(r.Context(), actor, r.URL.Query().Get("q"), course)
+	resp, err := h.service.TargetOptions(r.Context(), actor, h.domain, r.URL.Query().Get("q"), course)
 	if err != nil {
 		writeServiceError(w, r, err, "failed to list scheduling options")
 		return
@@ -330,7 +340,7 @@ func (h *Handler) TargetOptions(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, resp)
 }
 
-// CheckConflicts handles POST /schedules/check-conflicts.
+// CheckConflicts handles POST /{module}/check-conflicts.
 func (h *Handler) CheckConflicts(w http.ResponseWriter, r *http.Request) {
 	actor, ok := httpx.ActorFrom(w, r)
 	if !ok {
@@ -340,7 +350,7 @@ func (h *Handler) CheckConflicts(w http.ResponseWriter, r *http.Request) {
 	if !httpx.DecodeBody(w, r, maxBodyBytes, &req) {
 		return
 	}
-	report, err := h.service.CheckConflicts(r.Context(), actor, req)
+	report, err := h.service.CheckConflicts(r.Context(), actor, h.domain, req)
 	if err != nil {
 		writeServiceError(w, r, err, "failed to check conflicts")
 		return
@@ -348,7 +358,7 @@ func (h *Handler) CheckConflicts(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, report)
 }
 
-// Create handles POST /schedules.
+// Create handles POST /{module}.
 func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	actor, ok := httpx.ActorFrom(w, r)
 	if !ok {
@@ -358,7 +368,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	if !httpx.DecodeBody(w, r, maxBodyBytes, &in) {
 		return
 	}
-	item, err := h.service.Create(r.Context(), actor, in)
+	item, err := h.service.Create(r.Context(), actor, h.domain, in)
 	if err != nil {
 		writeServiceError(w, r, err, "failed to create booking")
 		return
@@ -366,7 +376,7 @@ func (h *Handler) Create(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusCreated, item)
 }
 
-// Update handles PUT /schedules/{id}.
+// Update handles PUT /{module}/{id}.
 func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	actor, ok := httpx.ActorFrom(w, r)
 	if !ok {
@@ -380,7 +390,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	if !httpx.DecodeBody(w, r, maxBodyBytes, &in) {
 		return
 	}
-	item, err := h.service.Update(r.Context(), actor, id, in)
+	item, err := h.service.Update(r.Context(), actor, h.domain, id, in)
 	if err != nil {
 		writeServiceError(w, r, err, "failed to update booking")
 		return
@@ -388,7 +398,7 @@ func (h *Handler) Update(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, item)
 }
 
-// Cancel handles POST /schedules/{id}/cancel, with an optional
+// Cancel handles POST /{module}/{id}/cancel, with an optional
 // {"reason": "...", "notify_recipients": true}.
 func (h *Handler) Cancel(w http.ResponseWriter, r *http.Request) {
 	actor, ok := httpx.ActorFrom(w, r)
@@ -403,7 +413,7 @@ func (h *Handler) Cancel(w http.ResponseWriter, r *http.Request) {
 	if r.ContentLength != 0 && !httpx.DecodeBody(w, r, 4<<10, &in) {
 		return
 	}
-	item, err := h.service.Cancel(r.Context(), actor, id, in)
+	item, err := h.service.Cancel(r.Context(), actor, h.domain, id, in)
 	if err != nil {
 		writeServiceError(w, r, err, "failed to cancel booking")
 		return
@@ -411,7 +421,7 @@ func (h *Handler) Cancel(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, item)
 }
 
-// SetStatus handles PATCH /schedules/{id}/status.
+// SetStatus handles PATCH /{module}/{id}/status.
 func (h *Handler) SetStatus(w http.ResponseWriter, r *http.Request) {
 	actor, ok := httpx.ActorFrom(w, r)
 	if !ok {
@@ -425,10 +435,58 @@ func (h *Handler) SetStatus(w http.ResponseWriter, r *http.Request) {
 	if !httpx.DecodeBody(w, r, 4<<10, &in) {
 		return
 	}
-	item, err := h.service.SetStatus(r.Context(), actor, id, in)
+	item, err := h.service.SetStatus(r.Context(), actor, h.domain, id, in)
 	if err != nil {
 		writeServiceError(w, r, err, "failed to change booking status")
 		return
 	}
 	httpx.WriteJSON(w, http.StatusOK, item)
+}
+
+// Delete handles DELETE /{module}/{id}: the booking is removed for good
+// (204), and the alert raised for it retracted.
+func (h *Handler) Delete(w http.ResponseWriter, r *http.Request) {
+	actor, ok := httpx.ActorFrom(w, r)
+	if !ok {
+		return
+	}
+	id, ok := eventID(w, r)
+	if !ok {
+		return
+	}
+	if err := h.service.Delete(r.Context(), actor, h.domain, id); err != nil {
+		writeServiceError(w, r, err, "failed to delete booking")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// ExamSummary handles GET /exams/summary?offset=&ward_id=: the exams page's
+// figures, "today" being the viewer's day at its UTC offset in minutes (east
+// of UTC, -840 to 840; 0 when absent).
+func (h *Handler) ExamSummary(w http.ResponseWriter, r *http.Request) {
+	actor, ok := httpx.ActorFrom(w, r)
+	if !ok {
+		return
+	}
+	var offset int
+	if raw := r.URL.Query().Get("offset"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < -maxOffsetMinutes || n > maxOffsetMinutes {
+			httpx.WriteError(w, http.StatusBadRequest,
+				fmt.Sprintf("offset must be a whole number of minutes between %d and %d", -maxOffsetMinutes, maxOffsetMinutes))
+			return
+		}
+		offset = n
+	}
+	wardID, ok := httpx.QueryID(w, r, "ward_id")
+	if !ok {
+		return
+	}
+	summary, err := h.service.ExamSummary(r.Context(), actor, SummaryFilter{OffsetMinutes: int32(offset), WardID: wardID})
+	if err != nil {
+		writeServiceError(w, r, err, "failed to load the exam summary")
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, summary)
 }

@@ -1,5 +1,11 @@
 // Package scheduling books tests, exams and events into the institution's
-// classrooms, exam halls, labs and campus areas (migration 00027).
+// classrooms, exam halls, labs and campus areas (migrations 00027, 00028).
+//
+// Two modules share it (see Domain): examinations (tests and exams, under
+// exams.*, served at /api/v1/exams) and campus events (events and the
+// venues, under scheduling.*, at /api/v1/schedules). Each sees its own
+// bookings only, while one room is never held by an exam and an event at
+// once.
 //
 // A booking is stored once, with the selectors it is addressed by (grades,
 // sections, roles, students or accounts, as announcements); who it is for is
@@ -8,15 +14,16 @@
 // exclusion constraints decide between concurrent writers, and the service
 // answers a collision with the bookings it ran into (ConflictError).
 //
-// Who may do what is decided by permission, never by role:
+// Who may do what is decided by permission, never by role, in each domain
+// alike (exams.* for tests and exams, scheduling.* for events):
 //
-//   - scheduling.manage manages venues, books for any audience, assigns any
-//     supervisor and changes anyone's bookings;
-//   - scheduling.book alone books for the sections and students its account
-//     teaches, supervised by itself or no one, and changes only its own;
-//   - scheduling.view reads the schedule board and venue availability;
-//   - scheduling.self reads the account's own schedule (its classes', its
-//     wards', its duties).
+//   - manage books for any audience, assigns any supervisor and changes or
+//     deletes anyone's bookings (scheduling.manage also manages venues);
+//   - book alone books for the sections and students its account teaches,
+//     supervised by itself or no one, and changes or deletes only its own;
+//   - view reads the board and venue availability;
+//   - self reads the account's own schedule (its classes', its wards', its
+//     duties).
 package scheduling
 
 import (
@@ -244,6 +251,8 @@ type VenueFilter struct {
 }
 
 // VenueBooking is one confirmed booking of a venue, as availability shows it.
+// One of a domain the account does not browse is redacted: its title reads
+// ReservedExamination or ReservedCampusEvent.
 type VenueBooking struct {
 	ID        int64  `json:"id"`
 	EventType string `json:"event_type"`
@@ -251,6 +260,7 @@ type VenueBooking struct {
 	Status    string `json:"status"`
 	StartsAt  string `json:"starts_at"`
 	EndsAt    string `json:"ends_at"`
+	Redacted  bool   `json:"redacted,omitempty"`
 }
 
 // VenueAvailabilityItem is an active venue and its confirmed bookings in a window.
@@ -297,14 +307,14 @@ type ScheduleInput struct {
 	CourseID       *int32      `json:"course_id"`
 	AssessmentID   *int64      `json:"assessment_id"`
 	// SupervisorUserID assigns an invigilator or person in charge; without
-	// scheduling.manage, only the author themselves
+	// the domain's manage permission, only the author themselves
 	SupervisorUserID *int64 `json:"supervisor_user_id"`
 	// NotifyRecipients raises (or updates) the booking's alert when it is
 	// confirmed; absent is true. A draft never notifies.
 	NotifyRecipients *bool `json:"notify_recipients"`
 }
 
-// StatusInput is PATCH /schedules/{id}/status: scheduled (confirm a draft),
+// StatusInput is PATCH /{module}/{id}/status: scheduled (confirm a draft),
 // completed or cancelled.
 type StatusInput struct {
 	Status           string `json:"status"`
@@ -312,7 +322,7 @@ type StatusInput struct {
 	NotifyRecipients *bool  `json:"notify_recipients"`
 }
 
-// CancelInput is POST /schedules/{id}/cancel.
+// CancelInput is POST /{module}/{id}/cancel.
 type CancelInput struct {
 	Reason           string `json:"reason"`
 	NotifyRecipients *bool  `json:"notify_recipients"`
@@ -362,6 +372,9 @@ type ScheduledEventItem struct {
 	UpdatedAt          string `json:"updated_at"`
 	// CanEdit is whether the account may edit, complete or cancel it
 	CanEdit bool `json:"can_edit"`
+	// CanDelete is whether the account may delete it for good (never once
+	// completed)
+	CanDelete bool `json:"can_delete"`
 }
 
 // ScheduledEventPage is a page of bookings in time order.
@@ -416,7 +429,7 @@ type MyScheduleFilter struct {
 
 // ── Conflicts ───────────────────────────────────────────────────────
 
-// ConflictCheckRequest is POST /schedules/check-conflicts: a booking as it
+// ConflictCheckRequest is POST /{module}/check-conflicts: a booking as it
 // would be written (ExcludeEventID: the booking being edited).
 type ConflictCheckRequest struct {
 	ScheduleInput
@@ -436,6 +449,9 @@ type ConflictItem struct {
 	StartsAt  string `json:"starts_at,omitempty"`
 	EndsAt    string `json:"ends_at,omitempty"`
 	VenueName string `json:"venue_name,omitempty"`
+	// Redacted: the booking run into is of a domain the account does not
+	// browse, so its title only says it is reserved
+	Redacted bool `json:"redacted,omitempty"`
 	// The timetable class run into (timetable conflicts): its local times
 	SectionName string `json:"section_name,omitempty"`
 	CourseName  string `json:"course_name,omitempty"`
@@ -453,22 +469,58 @@ type ConflictReport struct {
 	VenueCapacity     int32          `json:"venue_capacity"`
 }
 
+// ── The exam summary ────────────────────────────────────────────────
+
+// Exam summary scopes.
+const (
+	// SummaryBoard is the examination board's figures (the institution's, or
+	// a booker's own bookings)
+	SummaryBoard = "board"
+	// SummarySelf is the account's own exams (its classes', its wards')
+	SummarySelf = "self"
+)
+
+// ExamSummary is GET /exams/summary: the figures heading the exams page.
+// "Today" is the viewer's day, at the UTC offset it asks with.
+type ExamSummary struct {
+	// RoleScope is board or self
+	RoleScope     string `json:"role_scope"`
+	UpcomingCount int64  `json:"upcoming_count"`
+	TodayCount    int64  `json:"today_count"`
+	ThisWeekCount int64  `json:"this_week_count"`
+	// DraftCount is the board's drafts (the account's own unless managing);
+	// always 0 in self scope
+	DraftCount     int64 `json:"draft_count"`
+	CompletedCount int64 `json:"completed_count"`
+	// HallsBookedToday is the venues the board's sessions hold today; 0 in
+	// self scope
+	HallsBookedToday int64 `json:"halls_booked_today"`
+	// NextExam is the account's own next confirmed test or exam (under way,
+	// or the next to start), for an account with a schedule of its own
+	NextExam *ScheduledEventItem `json:"next_exam,omitempty"`
+}
+
 // ── The composer's pickers ──────────────────────────────────────────
 
 // TargetOption is something a booking may be addressed to, linked to or
-// supervised by.
+// supervised by. An assessment also names its course, grade and section (if
+// it is one section's), so picking it can fill them in.
 type TargetOption struct {
-	Type   string `json:"type"`
-	ID     int64  `json:"id"`
-	Label  string `json:"label"`
-	Detail string `json:"detail"`
+	Type      string `json:"type"`
+	ID        int64  `json:"id"`
+	Label     string `json:"label"`
+	Detail    string `json:"detail"`
+	CourseID  *int32 `json:"course_id,omitempty"`
+	GradeID   *int32 `json:"grade_id,omitempty"`
+	SectionID *int64 `json:"section_id,omitempty"`
 }
 
 // TargetCatalogResponse is what the composer offers. Scope "institution"
-// (scheduling.manage) is everything; "teaching" is the sections and students
+// (the domain's manage permission) is everything; "teaching" is the sections and students
 // the account teaches, supervised by itself. Students, users and supervisors
 // are the matches of a search, empty without one; assessments are a
-// course's, with course_id.
+// course's, with course_id, and for exams without one those of every active
+// course.
 type TargetCatalogResponse struct {
 	Scope       string         `json:"scope"`
 	Grades      []TargetOption `json:"grades"`

@@ -3,10 +3,10 @@
 -- ============================================================
 --
 -- Who a booking is for is worked out when an account reads, never stored
--- per person (as announcements). The two reads that need it (an account's
--- own schedule, and whether it may see one booking) share these blocks,
--- copied verbatim between their markers; scheduling_test.go fails if the
--- copies drift apart.
+-- per person (as announcements). The three reads that need it (an account's
+-- own schedule, whether it may see one booking, and its exam figures) share
+-- these blocks, copied verbatim between their markers; scheduling_test.go
+-- fails if the copies drift apart.
 --
 --   schedule_actor_scope: the signed-in account, resolved once: its role,
 --     its own active student record (the grades and sections it is placed or
@@ -310,18 +310,24 @@ SELECT a.id, a.title, a.course_id, a.section_id, a.grade_id, a.academic_term_id,
 FROM assessments a
 WHERE a.id = sqlc.arg(id)::BIGINT AND a.institution_id = sqlc.arg(institution_id)::INT;
 
--- A course's assessments a booking may be linked to, newest first: of the
--- current, active or upcoming terms; with a teacher, those they set or whose
--- section they teach (as FilterTeacherSectionIDs)
+-- The assessments a booking may be linked to, newest first: a course's, or
+-- without one those of every active course; of the current, active or
+-- upcoming terms; with a teacher, those they set or whose section they teach
+-- (as FilterTeacherSectionIDs). Each carries its course, grade and section,
+-- so picking one can fill them in.
 -- name: ListLinkableAssessments :many
 SELECT a.id, a.title, a.assessment_type, a.assessment_date, a.status,
-       COALESCE(c.name, g.name)::TEXT AS scope_name
+       COALESCE(c.name, g.name)::TEXT AS scope_name,
+       a.course_id, co.name::TEXT AS course_name, a.grade_id, a.section_id
 FROM assessments a
 JOIN academic_terms t ON t.id = a.academic_term_id
 JOIN grades g ON g.id = a.grade_id
+JOIN courses co ON co.id = a.course_id
 LEFT JOIN classes c ON c.id = a.section_id
 WHERE a.institution_id = sqlc.arg(institution_id)::INT
-  AND a.course_id = sqlc.arg(course_id)::INT
+  AND (sqlc.narg(course_id)::INT IS NULL OR a.course_id = sqlc.narg(course_id)::INT)
+  -- Across courses, only the active ones (those the composer offers)
+  AND (sqlc.narg(course_id)::INT IS NOT NULL OR co.status = 'active')
   AND (t.is_current OR t.status IN ('active', 'upcoming'))
   AND (sqlc.narg(teacher_user_id)::BIGINT IS NULL
        OR a.created_by_user_id = sqlc.narg(teacher_user_id)::BIGINT
@@ -437,6 +443,11 @@ WHERE id = sqlc.arg(id)::BIGINT AND institution_id = sqlc.arg(institution_id)::I
   AND status IN ('draft', 'scheduled')
 RETURNING id;
 
+-- Removes a booking for good (its selectors cascade)
+-- name: DeleteScheduledEvent :execrows
+DELETE FROM scheduled_events
+WHERE id = sqlc.arg(id)::BIGINT AND institution_id = sqlc.arg(institution_id)::INT;
+
 -- name: DeleteScheduledEventTargets :exec
 DELETE FROM scheduled_event_targets
 WHERE event_id = sqlc.arg(event_id)::BIGINT AND institution_id = sqlc.arg(institution_id)::INT;
@@ -481,9 +492,11 @@ WHERE t.institution_id = sqlc.arg(institution_id)::INT
   AND t.event_id = ANY (sqlc.arg(event_ids)::BIGINT[])
 ORDER BY t.event_id, t.target_type, label, t.target_id;
 
--- The schedule board: an institution's bookings overlapping a window, in time
--- order, cut on (starts_at, id). Drafts are their author's, unless all_drafts
--- (scheduling.manage); created_by holds an account to its own bookings.
+-- The schedule board: an institution's bookings of some types (a module's:
+-- tests and exams, or events) overlapping a window, in time order, cut on
+-- (starts_at, id). Drafts are their author's, unless all_drafts (the
+-- module's manage permission); created_by holds an account to its own
+-- bookings.
 -- name: ListScheduledEventsCursor :many
 SELECT
     -- shared:schedule_event_columns:begin
@@ -507,6 +520,7 @@ WHERE e.institution_id = sqlc.arg(institution_id)::INT
   AND e.starts_at > COALESCE(sqlc.narg(from_at)::TIMESTAMPTZ, '-infinity') - INTERVAL '14 days'
   AND e.starts_at < COALESCE(sqlc.narg(to_at)::TIMESTAMPTZ, 'infinity')
   AND e.ends_at > COALESCE(sqlc.narg(from_at)::TIMESTAMPTZ, '-infinity')
+  AND e.event_type = ANY (sqlc.arg(event_types)::TEXT[])
   AND (sqlc.arg(event_type)::TEXT = '' OR e.event_type = sqlc.arg(event_type)::TEXT)
   AND (sqlc.arg(status)::TEXT = '' OR e.status = sqlc.arg(status)::TEXT)
   AND (sqlc.narg(venue_id)::BIGINT IS NULL OR e.venue_id = sqlc.narg(venue_id)::BIGINT)
@@ -521,9 +535,10 @@ WHERE e.institution_id = sqlc.arg(institution_id)::INT
 ORDER BY e.starts_at, e.id
 LIMIT sqlc.arg(page_limit)::INT;
 
--- An account's own schedule: what concerns it (see the blocks above), in
--- time order, cut on (starts_at, id), within a window. Never a draft;
--- cancelled and completed bookings stay, marked as such.
+-- An account's own schedule of some types (a module's), what concerns it
+-- (see the blocks above), in time order, cut on (starts_at, id), within a
+-- window. Never a draft; cancelled and completed bookings stay, marked as
+-- such.
 -- name: ListMyScheduledEventsCursor :many
 WITH
 -- shared:schedule_actor_scope:begin
@@ -664,6 +679,7 @@ LEFT JOIN users cu ON cu.id = e.created_by_user_id
 WHERE e.institution_id = sqlc.arg(institution_id)::INT
   AND e.ends_at > COALESCE(sqlc.narg(from_at)::TIMESTAMPTZ, '-infinity')
   AND e.starts_at < COALESCE(sqlc.narg(to_at)::TIMESTAMPTZ, 'infinity')
+  AND e.event_type = ANY (sqlc.arg(event_types)::TEXT[])
   AND (sqlc.arg(event_type)::TEXT = '' OR e.event_type = sqlc.arg(event_type)::TEXT)
   AND (sqlc.arg(status)::TEXT = '' OR e.status = sqlc.arg(status)::TEXT)
   -- shared:schedule_eligibility:begin
@@ -833,6 +849,223 @@ JOIN scheduled_events e ON e.id = cand.id
 CROSS JOIN actor_scope sc
 WHERE e.institution_id = sqlc.arg(institution_id)::INT
   AND e.id = sqlc.arg(event_id)::BIGINT
+  -- shared:schedule_eligibility:begin
+  AND e.status <> 'draft'
+  AND (
+      e.supervisor_user_id = sc.user_id
+      OR e.created_by_user_id = sc.user_id
+      OR (e.audience_type = 'school' AND (
+          e.recipient_group = 'all'
+          OR (e.recipient_group IN ('students_and_parents', 'students') AND sc.is_active_student)
+          OR (e.recipient_group IN ('students_and_parents', 'parents') AND cardinality(sc.ward_ids) > 0)
+      ))
+      OR (e.audience_type = 'roles' AND EXISTS (
+          SELECT 1 FROM scheduled_event_targets t
+          WHERE t.institution_id = e.institution_id AND t.target_type = 'role'
+            AND t.target_id = sc.role_id AND t.event_id = e.id
+      ))
+      OR (e.audience_type = 'grades' AND EXISTS (
+          SELECT 1 FROM scheduled_event_targets t
+          WHERE t.institution_id = e.institution_id AND t.target_type = 'grade' AND t.event_id = e.id
+            AND ((e.recipient_group IN ('students_and_parents', 'students') AND t.target_id = ANY (sc.student_grade_ids))
+                 OR (e.recipient_group IN ('students_and_parents', 'parents') AND t.target_id = ANY (sc.ward_grade_ids)))
+      ))
+      OR (e.audience_type = 'sections' AND EXISTS (
+          SELECT 1 FROM scheduled_event_targets t
+          WHERE t.institution_id = e.institution_id AND t.target_type = 'section' AND t.event_id = e.id
+            AND ((e.recipient_group IN ('students_and_parents', 'students') AND t.target_id = ANY (sc.student_section_ids))
+                 OR (e.recipient_group IN ('students_and_parents', 'parents') AND t.target_id = ANY (sc.ward_section_ids)))
+      ))
+      OR (e.audience_type = 'individuals' AND EXISTS (
+          SELECT 1 FROM scheduled_event_targets t
+          WHERE t.institution_id = e.institution_id AND t.event_id = e.id
+            AND ((t.target_type = 'user' AND t.target_id = sc.user_id)
+                 OR (t.target_type = 'student'
+                     AND ((e.recipient_group IN ('all', 'students_and_parents', 'students') AND t.target_id = sc.student_id)
+                          OR (e.recipient_group IN ('all', 'students_and_parents', 'parents') AND t.target_id = ANY (sc.ward_ids)))))
+      ))
+  )
+  -- shared:schedule_eligibility:end
+;
+
+-- ── Exam summaries ──────────────────────────────────────────────
+
+-- The examination board's figures, in one round trip, each read from a
+-- bounded range of idx_scheduled_events_inst_type_status_start (index only,
+-- its other columns included), however long the history:
+--   - live: confirmed and held bookings starting after day_start - 14 days
+--     (a booking lasts at most 14 days), which is every one still to end,
+--     those overlapping the viewer's day [day_start, day_end) and the venues
+--     they hold, and those in the coming week (to week_end);
+--   - drafts (the actor's own unless all_drafts) and completed ones, counted
+--     over the status's range.
+-- created_by holds an account to its own bookings.
+-- name: GetExamBoardSummary :one
+WITH live AS MATERIALIZED (
+    SELECT e.status, e.starts_at, e.ends_at, e.venue_id
+    FROM scheduled_events e
+    WHERE e.institution_id = sqlc.arg(institution_id)::INT
+      AND e.event_type = ANY (sqlc.arg(event_types)::TEXT[])
+      AND e.status IN ('scheduled', 'completed')
+      AND e.starts_at > sqlc.arg(day_start)::TIMESTAMPTZ - INTERVAL '14 days'
+      AND (sqlc.narg(created_by_user_id)::BIGINT IS NULL OR e.created_by_user_id = sqlc.narg(created_by_user_id)::BIGINT)
+)
+SELECT
+    (SELECT COUNT(*) FROM live l
+     WHERE l.status = 'scheduled' AND l.ends_at > sqlc.arg(now_at)::TIMESTAMPTZ)::BIGINT AS upcoming_count,
+    (SELECT COUNT(*) FROM live l
+     WHERE l.starts_at < sqlc.arg(day_end)::TIMESTAMPTZ AND l.ends_at > sqlc.arg(day_start)::TIMESTAMPTZ)::BIGINT AS today_count,
+    (SELECT COUNT(*) FROM live l
+     WHERE l.status = 'scheduled' AND l.ends_at > sqlc.arg(now_at)::TIMESTAMPTZ
+       AND l.starts_at < sqlc.arg(week_end)::TIMESTAMPTZ)::BIGINT AS this_week_count,
+    (SELECT COUNT(*) FROM scheduled_events e
+     WHERE e.institution_id = sqlc.arg(institution_id)::INT
+       AND e.event_type = ANY (sqlc.arg(event_types)::TEXT[])
+       AND e.status = 'draft'
+       AND (sqlc.arg(all_drafts)::BOOLEAN OR e.created_by_user_id = sqlc.arg(actor_user_id)::BIGINT)
+       AND (sqlc.narg(created_by_user_id)::BIGINT IS NULL OR e.created_by_user_id = sqlc.narg(created_by_user_id)::BIGINT))::BIGINT AS draft_count,
+    (SELECT COUNT(*) FROM scheduled_events e
+     WHERE e.institution_id = sqlc.arg(institution_id)::INT
+       AND e.event_type = ANY (sqlc.arg(event_types)::TEXT[])
+       AND e.status = 'completed'
+       AND (sqlc.narg(created_by_user_id)::BIGINT IS NULL OR e.created_by_user_id = sqlc.narg(created_by_user_id)::BIGINT))::BIGINT AS completed_count,
+    (SELECT COUNT(DISTINCT l.venue_id) FROM live l
+     WHERE l.starts_at < sqlc.arg(day_end)::TIMESTAMPTZ AND l.ends_at > sqlc.arg(day_start)::TIMESTAMPTZ)::BIGINT AS halls_booked_today;
+
+-- An account's own exam figures (what ListMyScheduledEventsCursor lists, at
+-- any time, of some types): confirmed ones still to end, those overlapping
+-- its day [day_start, day_end), those in the coming week (to week_end), and
+-- completed ones.
+-- name: GetMyExamSummary :one
+WITH
+-- shared:schedule_actor_scope:begin
+actor_scope AS MATERIALIZED (
+    SELECT
+        u.id AS user_id,
+        COALESCE(u.role_id, 0)::BIGINT AS role_id,
+        st.id AS student_id,
+        (st.id IS NOT NULL) AS is_active_student,
+        -- Its own grades and sections: where it is placed, and every active
+        -- class it is enrolled in
+        (CASE WHEN st.id IS NULL THEN '{}'
+              ELSE array_remove(array_append(se.grade_ids, st.grade_id), NULL) END)::BIGINT[] AS student_grade_ids,
+        (CASE WHEN st.id IS NULL THEN '{}'
+              ELSE array_remove(array_append(se.section_ids, st.section_id), NULL) END)::BIGINT[] AS student_section_ids,
+        w.ward_ids,
+        w.ward_grade_ids,
+        w.ward_section_ids
+    FROM users u
+    LEFT JOIN LATERAL (
+        SELECT s.id, COALESCE(s.grade_id, c.grade_id)::BIGINT AS grade_id, s.section_id
+        FROM students s
+        LEFT JOIN classes c ON c.id = s.section_id
+        WHERE s.user_id = u.id AND s.institution_id = u.institution_id AND s.enrollment_status = 'active'
+        LIMIT 1
+    ) st ON TRUE
+    CROSS JOIN LATERAL (
+        SELECT
+            COALESCE(array_agg(ec.grade_id::BIGINT), '{}')::BIGINT[] AS grade_ids,
+            COALESCE(array_agg(ec.id), '{}')::BIGINT[] AS section_ids
+        FROM class_enrolments ce
+        JOIN classes ec ON ec.id = ce.class_id AND ec.institution_id = u.institution_id AND ec.status = 'active'
+        WHERE ce.student_id = u.id
+    ) se
+    -- Its active wards (or the one ward asked for), and theirs the same way
+    CROSS JOIN LATERAL (
+        SELECT
+            COALESCE(array_agg(DISTINCT ws.id), '{}')::BIGINT[] AS ward_ids,
+            COALESCE(
+                array_agg(DISTINCT COALESCE(ws.grade_id, wc.grade_id)::BIGINT)
+                    FILTER (WHERE COALESCE(ws.grade_id, wc.grade_id) IS NOT NULL)
+                || array_agg(DISTINCT ec.grade_id::BIGINT) FILTER (WHERE ec.id IS NOT NULL),
+                '{}')::BIGINT[] AS ward_grade_ids,
+            COALESCE(
+                array_agg(DISTINCT ws.section_id) FILTER (WHERE ws.section_id IS NOT NULL)
+                || array_agg(DISTINCT ec.id) FILTER (WHERE ec.id IS NOT NULL),
+                '{}')::BIGINT[] AS ward_section_ids
+        FROM guardians g
+        JOIN student_guardians sg ON sg.guardian_id = g.id
+        JOIN students ws ON ws.id = sg.student_id AND ws.institution_id = u.institution_id AND ws.enrollment_status = 'active'
+        LEFT JOIN classes wc ON wc.id = ws.section_id
+        LEFT JOIN class_enrolments ce ON ce.student_id = ws.user_id
+        LEFT JOIN classes ec ON ec.id = ce.class_id AND ec.institution_id = u.institution_id AND ec.status = 'active'
+        WHERE g.user_id = u.id AND g.institution_id = u.institution_id
+          AND (sqlc.narg(ward_id)::BIGINT IS NULL OR ws.id = sqlc.narg(ward_id)::BIGINT)
+    ) w
+    WHERE u.id = sqlc.arg(user_id)::BIGINT
+      AND u.institution_id = sqlc.arg(institution_id)::INT
+      AND u.status = 'active'
+)
+-- shared:schedule_actor_scope:end
+,
+-- shared:schedule_candidates:begin
+candidates AS (
+    -- School-wide bookings in the window: a range of idx_scheduled_events_inst_school
+    SELECT e.id
+    FROM scheduled_events e
+    WHERE e.institution_id = sqlc.arg(institution_id)::INT
+      AND e.audience_type = 'school' AND e.status <> 'draft'
+      AND e.starts_at > COALESCE(sqlc.narg(from_at)::TIMESTAMPTZ, '-infinity') - INTERVAL '14 days'
+      AND e.starts_at < COALESCE(sqlc.narg(to_at)::TIMESTAMPTZ, 'infinity')
+      AND EXISTS (SELECT 1 FROM actor_scope)
+    UNION
+    -- Its duties (idx_scheduled_events_inst_supervisor)
+    SELECT e.id
+    FROM scheduled_events e
+    WHERE e.institution_id = sqlc.arg(institution_id)::INT
+      AND e.supervisor_user_id = (SELECT sc.user_id FROM actor_scope sc)
+      AND e.starts_at > COALESCE(sqlc.narg(from_at)::TIMESTAMPTZ, '-infinity') - INTERVAL '14 days'
+      AND e.starts_at < COALESCE(sqlc.narg(to_at)::TIMESTAMPTZ, 'infinity')
+    UNION
+    -- What it booked itself (idx_scheduled_events_inst_creator)
+    SELECT e.id
+    FROM scheduled_events e
+    WHERE e.institution_id = sqlc.arg(institution_id)::INT
+      AND e.created_by_user_id = (SELECT sc.user_id FROM actor_scope sc)
+      AND e.starts_at > COALESCE(sqlc.narg(from_at)::TIMESTAMPTZ, '-infinity') - INTERVAL '14 days'
+      AND e.starts_at < COALESCE(sqlc.narg(to_at)::TIMESTAMPTZ, 'infinity')
+    UNION
+    -- One arm per selector type, each an index range of
+    -- idx_scheduled_event_targets_lookup: the actor's ids are scalar
+    -- subqueries (evaluated once, before the scan), never join columns. No
+    -- array holds a NULL.
+    SELECT sel.event_id
+    FROM (
+        SELECT t.event_id FROM scheduled_event_targets t
+        WHERE t.institution_id = sqlc.arg(institution_id)::INT AND t.target_type = 'role'
+          AND t.target_id = (SELECT sc.role_id FROM actor_scope sc)
+        UNION ALL
+        SELECT t.event_id FROM scheduled_event_targets t
+        WHERE t.institution_id = sqlc.arg(institution_id)::INT AND t.target_type = 'user'
+          AND t.target_id = (SELECT sc.user_id FROM actor_scope sc)
+        UNION ALL
+        SELECT t.event_id FROM scheduled_event_targets t
+        WHERE t.institution_id = sqlc.arg(institution_id)::INT AND t.target_type = 'grade'
+          AND t.target_id = ANY ((SELECT sc.student_grade_ids || sc.ward_grade_ids FROM actor_scope sc)::BIGINT[])
+        UNION ALL
+        SELECT t.event_id FROM scheduled_event_targets t
+        WHERE t.institution_id = sqlc.arg(institution_id)::INT AND t.target_type = 'section'
+          AND t.target_id = ANY ((SELECT sc.student_section_ids || sc.ward_section_ids FROM actor_scope sc)::BIGINT[])
+        UNION ALL
+        SELECT t.event_id FROM scheduled_event_targets t
+        WHERE t.institution_id = sqlc.arg(institution_id)::INT AND t.target_type = 'student'
+          AND t.target_id = ANY ((SELECT array_remove(array_append(sc.ward_ids, sc.student_id), NULL) FROM actor_scope sc)::BIGINT[])
+    ) sel
+)
+-- shared:schedule_candidates:end
+SELECT
+    COUNT(*) FILTER (WHERE e.status = 'scheduled' AND e.ends_at > sqlc.arg(now_at)::TIMESTAMPTZ)::BIGINT AS upcoming_count,
+    COUNT(*) FILTER (WHERE e.status IN ('scheduled', 'completed')
+                       AND e.starts_at < sqlc.arg(day_end)::TIMESTAMPTZ
+                       AND e.ends_at > sqlc.arg(day_start)::TIMESTAMPTZ)::BIGINT AS today_count,
+    COUNT(*) FILTER (WHERE e.status = 'scheduled' AND e.ends_at > sqlc.arg(now_at)::TIMESTAMPTZ
+                       AND e.starts_at < sqlc.arg(week_end)::TIMESTAMPTZ)::BIGINT AS this_week_count,
+    COUNT(*) FILTER (WHERE e.status = 'completed')::BIGINT AS completed_count
+FROM candidates cand
+JOIN scheduled_events e ON e.id = cand.id
+CROSS JOIN actor_scope sc
+WHERE e.institution_id = sqlc.arg(institution_id)::INT
+  AND e.event_type = ANY (sqlc.arg(event_types)::TEXT[])
   -- shared:schedule_eligibility:begin
   AND e.status <> 'draft'
   AND (

@@ -2,12 +2,14 @@ package announcements
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/db"
@@ -248,6 +250,20 @@ func scheduleNoun(eventType string) string {
 	return "Event"
 }
 
+// scheduleLink is where a booking's alert leads, and what its body tells the
+// reader to open: a test or exam opens itself on the exams page
+// (/exams?event=<id>, the one link with a query the portal accepts), events
+// the events page.
+func scheduleLink(eventType string, eventID int64) (path, page string) {
+	if eventType == "test" || eventType == "exam" {
+		if eventID > 0 {
+			return fmt.Sprintf("/exams?event=%d", eventID), "Exams"
+		}
+		return "/exams", "Exams"
+	}
+	return "/schedules", "Events"
+}
+
 // scheduleWhere is "Main Exam Hall (Academic Block, Ground floor)".
 func scheduleWhere(ev ScheduleEventNotice) string {
 	var parts []string
@@ -303,6 +319,7 @@ func raiseScheduleAlert(ctx context.Context, q *db.Queries, ev ScheduleEventNoti
 	if ev.EventType == "event" {
 		category = CategoryEvent
 	}
+	link, _ := scheduleLink(ev.EventType, ev.EventID)
 	row, err := q.UpsertDedupedAnnouncement(ctx, db.UpsertDedupedAnnouncementParams{
 		InstitutionID:  ev.InstitutionID,
 		AuthorUserID:   optionalUser(ev.By),
@@ -313,7 +330,7 @@ func raiseScheduleAlert(ctx context.Context, q *db.Queries, ev ScheduleEventNoti
 		Body:           clip(body, MaxBodyLen),
 		AudienceType:   ev.AudienceType,
 		RecipientGroup: ev.RecipientGroup,
-		LinkPath:       "/schedules",
+		LinkPath:       link,
 		DedupeKey:      scheduleKey(ev.EventID),
 	})
 	if err != nil {
@@ -348,8 +365,9 @@ func (s *Service) NotifyScheduleEvent(ctx context.Context, q *db.Queries, ev Sch
 	if ev.ScheduleChanged {
 		verb, lead = "rescheduled", "has been rescheduled. It is now"
 	}
-	body := fmt.Sprintf("%s %s in %s on %s.%s Open Schedules for the details.",
-		ev.Title, lead, scheduleWhere(ev), scheduleWhen(ev), scheduleDetails(ev))
+	_, page := scheduleLink(ev.EventType, ev.EventID)
+	body := fmt.Sprintf("%s %s in %s on %s.%s Open %s for the details.",
+		ev.Title, lead, scheduleWhere(ev), scheduleWhen(ev), scheduleDetails(ev), page)
 	return raiseScheduleAlert(ctx, q, ev, priority, fmt.Sprintf("%s %s: %s", noun, verb, ev.Title), body, ev.ScheduleChanged)
 }
 
@@ -362,4 +380,295 @@ func (s *Service) NotifyScheduleCancelled(ctx context.Context, q *db.Queries, ev
 		body += " Reason: " + ev.Reason + "."
 	}
 	return raiseScheduleAlert(ctx, q, ev, PriorityImportant, "Cancelled: "+ev.Title, body, true)
+}
+
+// WithdrawScheduleEvent retracts a booking's alert as the booking is deleted
+// for good, archiving it whatever it last said (scheduled, rescheduled or
+// cancelled), so no recipient opens a notice of a booking that is gone.
+func (s *Service) WithdrawScheduleEvent(ctx context.Context, q *db.Queries, institutionID int32, eventID int64) error {
+	if err := q.ArchiveDedupedAnnouncements(ctx, db.ArchiveDedupedAnnouncementsParams{
+		InstitutionID: institutionID, DedupeKeys: []string{scheduleKey(eventID)},
+	}); err != nil {
+		return fmt.Errorf("failed to retract the schedule alert: %w", err)
+	}
+	return nil
+}
+
+// ── Homework and learning resources ─────────────────────────────────
+
+// HomeworkAssignmentNotice is a published assignment (package homework) its
+// learners and their guardians are to be told of. Its audience and targets
+// are the assignment's own: grades, sections or students.
+type HomeworkAssignmentNotice struct {
+	InstitutionID  int32
+	AssignmentID   int64
+	AssignmentType string
+	Title          string
+	CourseName     string
+	DueAt          time.Time
+	// UTCOffsetMinutes is the author's offset, which the due time is worded in
+	UTCOffsetMinutes int32
+	AudienceType     string
+	Targets          []TargetRef
+	// DueChanged: its due time moved since its learners were told, which
+	// makes it unread news again (unless SyncOnly)
+	DueChanged bool
+	// SyncOnly: bring an alert already raised in line with the assignment
+	// (reviving it if archived) without telling anyone anew; with none
+	// raised yet, raise nothing
+	SyncOnly bool
+	// By is the account that published or changed it
+	By int64
+}
+
+// HomeworkFeedbackNotice is a learner's work graded, or returned for
+// another attempt: news for the learner and their guardians alone.
+type HomeworkFeedbackNotice struct {
+	InstitutionID   int32
+	AssignmentID    int64
+	SubmissionID    int64
+	StudentID       int64
+	AssignmentTitle string
+	CourseName      string
+	// Returned: sent back for resubmission rather than graded
+	Returned bool
+	// Marks and MaxMarks, when the assignment is marked
+	Marks    *float64
+	MaxMarks *float64
+	By       int64
+}
+
+// LearningResourceNotice is a published learning resource its audience is
+// to be told of (a school-wide one has no targets).
+type LearningResourceNotice struct {
+	InstitutionID int32
+	ResourceID    int64
+	ResourceType  string
+	Title         string
+	CourseName    string
+	AudienceType  string
+	Targets       []TargetRef
+	// SyncOnly: update an alert already raised, never raise a new one
+	SyncOnly bool
+	By       int64
+}
+
+func homeworkAssignmentKey(id int64) string { return fmt.Sprintf("homework_assignment:%d", id) }
+
+func homeworkFeedbackKey(submissionID int64) string {
+	return fmt.Sprintf("homework_feedback:%d", submissionID)
+}
+
+func learningResourceKey(id int64) string { return fmt.Sprintf("learning_resource:%d", id) }
+
+// HomeworkAssignmentLink is where an assignment's alerts lead: the homework
+// page, opened on the assignment (a query form the portal's deep links
+// accept), or the page alone for an id that names none.
+func HomeworkAssignmentLink(id int64) string {
+	if id <= 0 {
+		return "/homework"
+	}
+	return fmt.Sprintf("/homework?assignment=%d", id)
+}
+
+// LearningResourceLink is where a resource's alert leads.
+func LearningResourceLink(id int64) string {
+	if id <= 0 {
+		return "/homework"
+	}
+	return fmt.Sprintf("/homework?resource=%d", id)
+}
+
+var homeworkNouns = map[string]string{"homework": "Homework", "assignment": "Assignment", "project": "Project", "worksheet": "Worksheet"}
+
+func homeworkNoun(assignmentType string) string {
+	if n, ok := homeworkNouns[assignmentType]; ok {
+		return n
+	}
+	return "Homework"
+}
+
+// homeworkDue is "Friday, 11 December 2026, 17:00 (UTC+05:30)".
+func homeworkDue(at time.Time, offsetMinutes int32) string {
+	label := "UTC"
+	if m := offsetMinutes; m != 0 {
+		sign := '+'
+		if m < 0 {
+			sign, m = '-', -m
+		}
+		label = fmt.Sprintf("UTC%c%02d:%02d", sign, m/60, m%60)
+	}
+	local := at.In(time.FixedZone(label, int(offsetMinutes)*60))
+	return fmt.Sprintf("%s (%s)", local.Format("Monday, 2 January 2006, 15:04"), label)
+}
+
+// formatMarks is 7.5 as "7.5" and 8 as "8".
+func formatMarks(v float64) string {
+	return strings.TrimSuffix(strings.TrimRight(fmt.Sprintf("%.2f", v), "0"), ".")
+}
+
+// upsertOrSyncDeduped raises a deduped alert (p), or with syncOnly only
+// brings one already raised in line with p: ok is false when there is none,
+// and nothing was written. priorStatus is the alert's status before ("" for
+// one just inserted).
+func upsertOrSyncDeduped(ctx context.Context, q *db.Queries, p db.UpsertDedupedAnnouncementParams, syncOnly bool) (id int64, priorStatus string, ok bool, err error) {
+	if !syncOnly {
+		row, err := q.UpsertDedupedAnnouncement(ctx, p)
+		return row.ID, row.PriorStatus, err == nil, err
+	}
+	row, err := q.SyncExistingDedupedAnnouncement(ctx, db.SyncExistingDedupedAnnouncementParams{
+		AuthorUserID: p.AuthorUserID, Kind: p.Kind, Category: p.Category, Priority: p.Priority,
+		Title: p.Title, Body: p.Body, AudienceType: p.AudienceType, RecipientGroup: p.RecipientGroup,
+		LinkPath: p.LinkPath, InstitutionID: p.InstitutionID, DedupeKey: p.DedupeKey,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, "", false, nil
+	}
+	return row.ID, row.PriorStatus, err == nil, err
+}
+
+// raiseHomeworkAlert publishes one deduped alert of the homework page to an
+// audience. news makes it unread again for whoever read it before, even
+// under "mark all as read". syncOnly updates the alert only if it was raised
+// before (an archived one is revived, its old receipts forgotten), never
+// raising a new one and never making a live one news again.
+func raiseHomeworkAlert(ctx context.Context, q *db.Queries, inst int32, by int64, key, link, priority, title, body,
+	audience string, targets []TargetRef, syncOnly, news bool) error {
+	id, prior, ok, err := upsertOrSyncDeduped(ctx, q, db.UpsertDedupedAnnouncementParams{
+		InstitutionID:  inst,
+		AuthorUserID:   optionalUser(by),
+		Kind:           KindSystem,
+		Category:       CategoryAcademic,
+		Priority:       priority,
+		Title:          clip(title, MaxTitleLen),
+		Body:           clip(body, MaxBodyLen),
+		AudienceType:   audience,
+		RecipientGroup: RecipientsStudentsAndParents,
+		LinkPath:       link,
+		DedupeKey:      key,
+	}, syncOnly)
+	if err != nil {
+		return fmt.Errorf("failed to raise the homework alert: %w", err)
+	}
+	if !ok {
+		// never raised (published without telling anyone): stays silent
+		return nil
+	}
+	if err := replaceTargets(ctx, q, inst, id, targets); err != nil {
+		return err
+	}
+	if news && !syncOnly && prior != "" {
+		if err := q.ClearNotificationReceipts(ctx, db.ClearNotificationReceiptsParams{InstitutionID: inst, AnnouncementIds: []int64{id}}); err != nil {
+			return fmt.Errorf("failed to reset alert receipts: %w", err)
+		}
+		if err := q.RepublishAnnouncement(ctx, db.RepublishAnnouncementParams{InstitutionID: inst, ID: id}); err != nil {
+			return fmt.Errorf("failed to republish the homework alert: %w", err)
+		}
+		return nil
+	}
+	return clearIfRevived(ctx, q, inst, []int64{id}, []string{prior})
+}
+
+// NotifyHomeworkAssignment tells an assignment's learners and their
+// guardians what is set and when it is due: "Homework set: …", or "Due date
+// changed: …" (unread news again) when its due time moved. With SyncOnly the
+// alert already raised takes the new wording and audience quietly.
+func (s *Service) NotifyHomeworkAssignment(ctx context.Context, q *db.Queries, ev HomeworkAssignmentNotice) error {
+	noun := homeworkNoun(ev.AssignmentType)
+	title := fmt.Sprintf("%s set: %s", noun, ev.Title)
+	lead := "has been set"
+	if ev.DueChanged {
+		title = "Due date changed: " + ev.Title
+		lead = "has a new due date. It is now"
+	}
+	course := ""
+	if ev.CourseName != "" {
+		course = " (" + ev.CourseName + ")"
+	}
+	body := fmt.Sprintf("%s %s%s %s due %s. Open Homework for the instructions and to hand it in.",
+		noun, ev.Title, course, lead, homeworkDue(ev.DueAt, ev.UTCOffsetMinutes))
+	if ev.DueChanged {
+		body = fmt.Sprintf("%s %s%s %s due %s. Open Homework for the details.",
+			noun, ev.Title, course, lead, homeworkDue(ev.DueAt, ev.UTCOffsetMinutes))
+	}
+	return raiseHomeworkAlert(ctx, q, ev.InstitutionID, ev.By, homeworkAssignmentKey(ev.AssignmentID),
+		HomeworkAssignmentLink(ev.AssignmentID), PriorityNormal, title, body, ev.AudienceType, ev.Targets,
+		ev.SyncOnly, ev.DueChanged && !ev.SyncOnly)
+}
+
+// WithdrawHomeworkAssignment retracts an assignment's alert, as it is
+// archived or deleted, and the feedback alerts of its submissions with it
+// when they are given.
+func (s *Service) WithdrawHomeworkAssignment(ctx context.Context, q *db.Queries, institutionID int32, assignmentID int64, submissionIDs ...int64) error {
+	keys := []string{homeworkAssignmentKey(assignmentID)}
+	for _, id := range submissionIDs {
+		keys = append(keys, homeworkFeedbackKey(id))
+	}
+	if err := q.ArchiveDedupedAnnouncements(ctx, db.ArchiveDedupedAnnouncementsParams{
+		InstitutionID: institutionID, DedupeKeys: keys,
+	}); err != nil {
+		return fmt.Errorf("failed to retract the homework alert: %w", err)
+	}
+	return nil
+}
+
+// NotifyHomeworkFeedback tells a learner and their guardians that the work
+// was graded ("Homework graded: …", with the marks) or returned for another
+// attempt; either is unread news again each time it happens.
+func (s *Service) NotifyHomeworkFeedback(ctx context.Context, q *db.Queries, ev HomeworkFeedbackNotice) error {
+	title := "Homework graded: " + ev.AssignmentTitle
+	body := fmt.Sprintf("%s has been graded.", ev.AssignmentTitle)
+	priority := PriorityNormal
+	if ev.Returned {
+		title = "Returned for resubmission: " + ev.AssignmentTitle
+		body = fmt.Sprintf("%s has been returned for another attempt.", ev.AssignmentTitle)
+		priority = PriorityImportant
+	}
+	if ev.CourseName != "" {
+		body = strings.TrimSuffix(body, ".") + " (" + ev.CourseName + ")."
+	}
+	if !ev.Returned && ev.Marks != nil {
+		if ev.MaxMarks != nil {
+			body += fmt.Sprintf(" Marks: %s / %s.", formatMarks(*ev.Marks), formatMarks(*ev.MaxMarks))
+		} else {
+			body += fmt.Sprintf(" Marks: %s.", formatMarks(*ev.Marks))
+		}
+	}
+	body += " Open Homework to read the teacher's feedback."
+	return raiseHomeworkAlert(ctx, q, ev.InstitutionID, ev.By, homeworkFeedbackKey(ev.SubmissionID),
+		HomeworkAssignmentLink(ev.AssignmentID), priority, title, body, AudienceIndividuals,
+		[]TargetRef{{Type: TargetStudent, ID: ev.StudentID}}, false, true)
+}
+
+var resourceNouns = map[string]string{
+	"notes": "Notes", "slides": "Slides", "worksheet": "Worksheet", "reading": "Reading",
+	"video_link": "Video", "reference_link": "Reference link", "past_paper": "Past paper", "other": "Resource",
+}
+
+// NotifyLearningResource tells a resource's audience it has been shared, or
+// with SyncOnly brings the alert already raised in line with it quietly.
+func (s *Service) NotifyLearningResource(ctx context.Context, q *db.Queries, ev LearningResourceNotice) error {
+	noun, ok := resourceNouns[ev.ResourceType]
+	if !ok {
+		noun = "Resource"
+	}
+	body := fmt.Sprintf("%s has been shared with you", ev.Title)
+	if ev.CourseName != "" {
+		body += " for " + ev.CourseName
+	}
+	body += ". Open Homework & Resources to view it."
+	return raiseHomeworkAlert(ctx, q, ev.InstitutionID, ev.By, learningResourceKey(ev.ResourceID),
+		LearningResourceLink(ev.ResourceID), PriorityNormal, fmt.Sprintf("New %s: %s", strings.ToLower(noun), ev.Title), body,
+		ev.AudienceType, ev.Targets, ev.SyncOnly, false)
+}
+
+// WithdrawLearningResource retracts a resource's alert, as it is archived or
+// deleted.
+func (s *Service) WithdrawLearningResource(ctx context.Context, q *db.Queries, institutionID int32, resourceID int64) error {
+	if err := q.ArchiveDedupedAnnouncements(ctx, db.ArchiveDedupedAnnouncementsParams{
+		InstitutionID: institutionID, DedupeKeys: []string{learningResourceKey(resourceID)},
+	}); err != nil {
+		return fmt.Errorf("failed to retract the resource alert: %w", err)
+	}
+	return nil
 }

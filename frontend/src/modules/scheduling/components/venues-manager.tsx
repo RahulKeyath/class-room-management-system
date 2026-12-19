@@ -57,7 +57,7 @@ export function VenuesManager() {
   const client = useQueryClient();
   const [editing, setEditing] = useState<Venue | "new" | null>(null);
   const venues = useQuery({
-    queryKey: scheduleKeys.venues(user.institution_id, "all"),
+    queryKey: scheduleKeys.venues(user.institution_id, "events", "all"),
     queryFn: () => api.getVenues({ status: "all" }),
   });
   const toggle = useMutation({

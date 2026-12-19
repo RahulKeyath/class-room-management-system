@@ -14,6 +14,7 @@ import { syllabusApi } from "./api/syllabus";
 import { auditApi } from "./api/audit";
 import { announcementsApi } from "./api/announcements";
 import { schedulingApi } from "./api/scheduling";
+import { homeworkApi } from "./api/homework";
 
 export {
   API_BASE_URL,
@@ -39,6 +40,7 @@ export * from "./api/syllabus";
 export * from "./api/audit";
 export * from "./api/announcements";
 export * from "./api/scheduling";
+export * from "./api/homework";
 
 export const api = {
   ...authApi,
@@ -55,4 +57,5 @@ export const api = {
   ...auditApi,
   ...announcementsApi,
   ...schedulingApi,
+  ...homeworkApi,
 };

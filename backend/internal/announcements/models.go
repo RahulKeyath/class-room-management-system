@@ -246,7 +246,8 @@ type NotificationItem struct {
 	Pinned         bool    `json:"pinned"`
 	PublishAt      string  `json:"publish_at"`
 	ExpiresAt      *string `json:"expires_at"`
-	// LinkPath is a page of the portal the item is about ("/results")
+	// LinkPath is a page of the portal the item is about ("/results"), or
+	// the one exam it is about ("/exams?event=42")
 	LinkPath   string  `json:"link_path"`
 	AuthorName string  `json:"author_name"`
 	IsRead     bool    `json:"is_read"`

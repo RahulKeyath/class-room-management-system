@@ -144,6 +144,15 @@ func TestAllAuthenticatedRoutesDeclarePermissionPolicy(t *testing.T) {
 		"POST /api/v1/staff/{id}/courses",
 		"PATCH /api/v1/schedules/venues/{id}/status",
 		"POST /api/v1/schedules/{id}/cancel",
+		"DELETE /api/v1/schedules/{id}",
+		"GET /api/v1/exams/summary",
+		"DELETE /api/v1/exams/{id}",
+		"POST /api/v1/homework/files",
+		"GET /api/v1/homework/files/{id}/download",
+		"PUT /api/v1/homework/{id}/submission",
+		"POST /api/v1/homework/{id}/submissions/{submission_id}/grade",
+		"PATCH /api/v1/homework/resources/{id}/status",
+		"GET /api/v1/homework/resources/my",
 	} {
 		if !seen[key] {
 			t.Errorf("the walk missed %s", key)
@@ -289,7 +298,84 @@ func TestDefaultRoleGrants(t *testing.T) {
 			t.Errorf("%s is a system privilege", p)
 		}
 	}
+	// Examinations: learners and guardians see their own exams and nothing
+	// else of the module; teachers book for what they teach; administrators,
+	// staff and exam coordinators manage every exam
+	for _, slug := range []string{"admin", "teacher", "student", "parent"} {
+		if !role.DefaultPermissionsFor(slug).Has(rbac.ExamsSelf) {
+			t.Errorf("%s has no exam schedule of their own", slug)
+		}
+	}
+	for _, slug := range []string{"admin", "staff", "exam_coordinator"} {
+		if grants := role.DefaultPermissionsFor(slug); !grants.HasAll(rbac.ExamsView, rbac.ExamsManage) {
+			t.Errorf("%s does not manage examinations: %v", slug, grants.Slice())
+		}
+	}
+	if !teacher.HasAll(rbac.ExamsView, rbac.ExamsBook) || teacher.Has(rbac.ExamsManage) {
+		t.Errorf("teacher should view and book exams for what they teach, and not manage: %v", teacher.Slice())
+	}
+	for _, slug := range []string{"student", "parent"} {
+		if grants := role.DefaultPermissionsFor(slug); grants.HasAny(rbac.ExamsView, rbac.ExamsBook, rbac.ExamsManage) {
+			t.Errorf("%s may browse or book exams: %v", slug, grants.Slice())
+		}
+	}
+	for _, p := range []rbac.Permission{rbac.ExamsSelf, rbac.ExamsView, rbac.ExamsBook, rbac.ExamsManage} {
+		if slices.Contains(rbac.SystemPrivileges(), p) {
+			t.Errorf("%s is a system privilege", p)
+		}
+	}
+	// Homework: learners read and hand in their own; guardians read their
+	// wards' and never hand anything in; teachers set and grade work for
+	// what they teach; administrators and staff manage all of it; exam
+	// coordinators read the board
+	for _, slug := range []string{"admin", "teacher", "student", "parent"} {
+		if !role.DefaultPermissionsFor(slug).Has(rbac.HomeworkSelf) {
+			t.Errorf("%s has no homework of their own", slug)
+		}
+	}
+	if student := role.DefaultPermissionsFor("student"); !student.Has(rbac.HomeworkSubmit) ||
+		student.HasAny(rbac.HomeworkView, rbac.HomeworkTeach, rbac.HomeworkManage) {
+		t.Errorf("student should hand in their own homework and nothing more: %v", student.Slice())
+	}
+	if parent := role.DefaultPermissionsFor("parent"); parent.HasAny(rbac.HomeworkSubmit, rbac.HomeworkView, rbac.HomeworkTeach, rbac.HomeworkManage) {
+		t.Errorf("parent may hand in, browse or set homework: %v", parent.Slice())
+	}
+	if !teacher.HasAll(rbac.HomeworkView, rbac.HomeworkTeach) || teacher.HasAny(rbac.HomeworkManage, rbac.HomeworkSubmit) {
+		t.Errorf("teacher should set homework for what they teach, and not manage or submit: %v", teacher.Slice())
+	}
+	for _, slug := range []string{"admin", "staff"} {
+		if grants := role.DefaultPermissionsFor(slug); !grants.HasAll(rbac.HomeworkView, rbac.HomeworkManage) {
+			t.Errorf("%s does not manage homework: %v", slug, grants.Slice())
+		}
+	}
+	if coordinator := role.DefaultPermissionsFor("exam_coordinator"); !coordinator.Has(rbac.HomeworkView) ||
+		coordinator.HasAny(rbac.HomeworkTeach, rbac.HomeworkManage, rbac.HomeworkSubmit) {
+		t.Errorf("exam coordinator should only read the homework board: %v", coordinator.Slice())
+	}
+	for _, p := range []rbac.Permission{rbac.HomeworkSelf, rbac.HomeworkSubmit, rbac.HomeworkView, rbac.HomeworkTeach, rbac.HomeworkManage} {
+		if slices.Contains(rbac.SystemPrivileges(), p) {
+			t.Errorf("%s is a system privilege", p)
+		}
+	}
 	if role.DefaultPermissionsFor("no_such_role") != nil {
 		t.Error("an unknown slug has default grants")
+	}
+}
+
+// Only uploads and downloads get the file-transfer deadline and skip compression
+func TestFileTransferRoutes(t *testing.T) {
+	for path, want := range map[string]bool{
+		"/api/v1/homework/files":              true,
+		"/api/v1/homework/files/12/download":  true,
+		"/api/v1/homework/files/12":           false,
+		"/api/v1/homework/12":                 false,
+		"/api/v1/homework/files/12/download/": false,
+		"/api/v1/homeworkfiles":               false,
+		"/api/v1/audit-logs/export":           false,
+	} {
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		if got := fileTransfer(r); got != want {
+			t.Errorf("fileTransfer(%s) = %v, want %v", path, got, want)
+		}
 	}
 }

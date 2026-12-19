@@ -15,6 +15,10 @@ backend/*.prof
 backend/cmd/server/server
 backend/backend
 
+# Uploaded files (STORAGE_DIR, ./data/storage from backend/ by default):
+# people's homework and resources, never committed
+backend/data/
+
 # Production builds
 build/
 dist/

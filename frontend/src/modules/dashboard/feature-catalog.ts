@@ -2,20 +2,24 @@ import {
   Award,
   BarChart3,
   BookOpen,
+  BookOpenCheck,
   CalendarCheck,
   CalendarClock,
   CalendarDays,
   CalendarPlus,
   CalendarRange,
   ClipboardCheck,
+  FileCheck2,
   FileClock,
   FileText,
   GraduationCap,
   KeyRound,
   Layers,
+  Library,
   ListChecks,
   MapPin,
   Megaphone,
+  NotebookPen,
   School,
   Send,
   ShieldCheck,
@@ -47,7 +51,9 @@ export type FeaturePath =
   | "/academics"
   | "/timetable"
   | "/schedules"
+  | "/exams"
   | "/announcements"
+  | "/homework"
   | "/results"
   | "/performance"
   | "/syllabus";
@@ -131,15 +137,27 @@ export const FEATURE_REGISTRY: Record<FeaturePath, RouteDefinition> = {
   },
   "/schedules": {
     path: "/schedules",
-    title: "Exams & Events",
+    title: "Campus Events & Venues",
     access: CAPABILITIES.viewMySchedule,
-    nav: { label: "Schedules", icon: CalendarRange, group: "Classroom" },
+    nav: { label: "Events", icon: CalendarRange, group: "Classroom" },
   },
   "/announcements": {
     path: "/announcements",
     title: "Announcements",
     access: CAPABILITIES.viewNotifications,
     nav: { label: "Announcements", icon: Megaphone, group: "Classroom" },
+  },
+  "/homework": {
+    path: "/homework",
+    title: "Homework & Resources",
+    access: CAPABILITIES.viewMyHomework,
+    nav: { label: "Homework", icon: BookOpenCheck, group: "Classroom" },
+  },
+  "/exams": {
+    path: "/exams",
+    title: "Examinations & Tests",
+    access: CAPABILITIES.viewMyExams,
+    nav: { label: "Exams", icon: FileCheck2, group: "Academics" },
   },
   "/results": {
     path: "/results",
@@ -380,30 +398,118 @@ const MODULES: FeatureDefinition[] = [
     keywords: ["timetable", "schedule", "periods", "classes", "rooms"],
   },
   {
+    id: "module-exams",
+    kind: "module",
+    to: "/exams",
+    access: routeAccess("/exams"),
+    title: {
+      cases: [
+        ["manageExams", "Examination Management"],
+        ["bookExams", "Tests & Exams"],
+        ["browseExams", "Examination Board"],
+      ],
+      default: "My Exams",
+    },
+    description: {
+      cases: [
+        [
+          "manageExams",
+          "Date sheets, exam halls and invigilators, scheduled clash-free",
+        ],
+        ["bookExams", "Schedule tests for your classes in a free classroom"],
+        ["browseExams", "The school's exam board and free halls"],
+      ],
+      default: "Your tests and exams, with exactly where and when",
+    },
+    category: {
+      cases: [
+        ["manageExams", "Operations"],
+        ["browseExams", "Academics"],
+      ],
+      default: "Portal",
+    },
+    icon: FileCheck2,
+    tone: "violet",
+    keywords: [
+      "exam",
+      "examination",
+      "test",
+      "date sheet",
+      "paper",
+      "hall",
+      "invigilator",
+      "invigilation",
+      "seating",
+    ],
+  },
+  {
+    id: "module-homework",
+    kind: "module",
+    to: "/homework",
+    access: routeAccess("/homework"),
+    title: {
+      cases: [
+        ["teachHomework", "Homework & Resources"],
+        ["browseHomework", "Homework Board"],
+      ],
+      default: "My Homework",
+    },
+    description: {
+      cases: [
+        [
+          "manageHomework",
+          "Assignments, submissions and learning resources for every class",
+        ],
+        [
+          "teachHomework",
+          "Set homework, grade submissions and share notes with your classes",
+        ],
+        ["browseHomework", "Every class's assignments and resource library"],
+      ],
+      default: "What is due, your submissions, feedback and class resources",
+    },
+    category: {
+      cases: [["browseHomework", "Academics"]],
+      default: "Portal",
+    },
+    icon: BookOpenCheck,
+    tone: "sky",
+    keywords: [
+      "homework",
+      "assignment",
+      "submission",
+      "submit",
+      "hand in",
+      "worksheet",
+      "project",
+      "due date",
+      "resources",
+      "notes",
+      "study material",
+    ],
+  },
+  {
     id: "module-schedules",
     kind: "module",
     to: "/schedules",
     access: routeAccess("/schedules"),
     title: {
       cases: [
-        ["manageScheduling", "Exams, Events & Venues"],
-        ["bookSchedules", "Tests & Exams"],
+        ["manageScheduling", "Campus Events & Venues"],
+        ["bookSchedules", "Campus Events"],
       ],
-      default: "My Exams & Events",
+      default: "My Campus Events",
     },
     description: {
       cases: [
         [
           "manageScheduling",
-          "Book exam halls and campus areas, assign invigilators",
+          "Book halls and campus areas for events, and run the venues",
         ],
-        [
-          "bookSchedules",
-          "Schedule tests for your classes in a free classroom",
-        ],
-        ["browseSchedules", "The school's exam calendar and free rooms"],
+        ["bookSchedules", "Book events for your classes in a free room"],
+        ["browseSchedules", "The school's event calendar and free rooms"],
       ],
-      default: "Upcoming tests, exams and events, with where and when",
+      default: "Upcoming campus events, with where and when",
     },
     category: {
       cases: [
@@ -415,15 +521,14 @@ const MODULES: FeatureDefinition[] = [
     icon: CalendarRange,
     tone: "teal",
     keywords: [
-      "schedule",
-      "exam",
-      "test",
       "event",
-      "date sheet",
+      "events",
+      "schedule",
+      "assembly",
       "venue",
       "room",
       "hall",
-      "invigilator",
+      "booking",
       "calendar",
     ],
   },
@@ -779,17 +884,129 @@ const WORKFLOWS: FeatureDefinition[] = [
   {
     id: "workflow-book-exam",
     kind: "workflow",
+    to: "/exams",
+    access: CAPABILITIES.bookExams,
+    title: "Schedule a Test or Exam",
+    description: {
+      cases: [
+        ["manageExams", "Reserve a hall for any class, with an invigilator"],
+      ],
+      default: "Schedule a test for your classes in a free classroom",
+    },
+    category: {
+      cases: [["manageExams", "Operations"]],
+      default: "Academics",
+    },
+    icon: CalendarPlus,
+    tone: "violet",
+    keywords: [
+      "book",
+      "schedule exam",
+      "schedule test",
+      "reserve hall",
+      "date sheet",
+      "clash",
+    ],
+  },
+  {
+    id: "workflow-view-exams",
+    kind: "workflow",
+    to: "/exams",
+    access: CAPABILITIES.viewMyExams,
+    title: "Exam Date Sheet",
+    description: {
+      cases: [["browseExams", "Every test and exam, day by day"]],
+      default: "Your upcoming tests and exams, day by day",
+    },
+    category: {
+      cases: [["browseExams", "Academics"]],
+      default: "Portal",
+    },
+    icon: FileCheck2,
+    tone: "violet",
+    keywords: ["date sheet", "exam timetable", "upcoming exams", "next exam"],
+  },
+  {
+    id: "workflow-view-homework",
+    kind: "workflow",
+    to: "/homework",
+    access: CAPABILITIES.viewMyHomework,
+    title: {
+      cases: [["browseHomework", "Homework Due This Week"]],
+      default: "Homework & Due Dates",
+    },
+    description: {
+      cases: [["browseHomework", "Every class's assignments by due date"]],
+      default: "What is due, what is overdue, and feedback on your work",
+    },
+    category: {
+      cases: [["browseHomework", "Academics"]],
+      default: "Portal",
+    },
+    icon: BookOpenCheck,
+    tone: "sky",
+    keywords: ["due", "overdue", "pending homework", "feedback", "marks"],
+  },
+  {
+    id: "workflow-create-homework",
+    kind: "workflow",
+    to: "/homework",
+    access: CAPABILITIES.teachHomework,
+    title: "Set Homework",
+    description: {
+      cases: [
+        [
+          "manageHomework",
+          "Set an assignment for any grade, section or student",
+        ],
+      ],
+      default: "Set an assignment for your classes, with files and a due date",
+    },
+    category: "Academics",
+    icon: NotebookPen,
+    tone: "sky",
+    keywords: [
+      "create assignment",
+      "set homework",
+      "worksheet",
+      "project",
+      "grade submissions",
+    ],
+  },
+  {
+    id: "workflow-share-resource",
+    kind: "workflow",
+    to: "/homework",
+    access: CAPABILITIES.teachHomework,
+    title: "Share a Learning Resource",
+    description: {
+      cases: [
+        [
+          "manageHomework",
+          "Notes, slides and links for the whole school or any class",
+        ],
+      ],
+      default: "Notes, slides, worksheets and links for your classes",
+    },
+    category: "Academics",
+    icon: Library,
+    tone: "sky",
+    keywords: ["upload notes", "slides", "study material", "reading", "link"],
+  },
+  {
+    id: "workflow-book-event",
+    kind: "workflow",
     to: "/schedules",
     access: CAPABILITIES.bookSchedules,
-    title: "Book an Exam or Event",
+    title: "Book a Campus Event",
     description: {
       cases: [
         [
           "manageScheduling",
-          "Reserve a hall or area for any class, with an invigilator",
+          "Reserve a hall or area for any audience, with a person in charge",
         ],
       ],
-      default: "Schedule a test for your classes in a free classroom",
+      default: "Book an event for your classes in a free room",
     },
     category: {
       cases: [["manageScheduling", "Operations"]],
@@ -797,14 +1014,7 @@ const WORKFLOWS: FeatureDefinition[] = [
     },
     icon: CalendarPlus,
     tone: "teal",
-    keywords: [
-      "book",
-      "schedule exam",
-      "schedule test",
-      "reserve room",
-      "date sheet",
-      "clash",
-    ],
+    keywords: ["book", "event", "assembly", "reserve room", "clash"],
   },
   {
     id: "workflow-manage-venues",

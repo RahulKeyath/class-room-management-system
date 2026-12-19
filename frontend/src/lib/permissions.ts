@@ -39,6 +39,15 @@ export const PERMISSIONS = {
   SchedulingView: "scheduling.view",
   SchedulingBook: "scheduling.book",
   SchedulingManage: "scheduling.manage",
+  ExamsSelf: "exams.self",
+  ExamsView: "exams.view",
+  ExamsBook: "exams.book",
+  ExamsManage: "exams.manage",
+  HomeworkSelf: "homework.self",
+  HomeworkSubmit: "homework.submit",
+  HomeworkView: "homework.view",
+  HomeworkTeach: "homework.teach",
+  HomeworkManage: "homework.manage",
   SystemRoles: "system.roles",
   SystemUsers: "system.users",
   SystemAudit: "system.audit",
@@ -165,8 +174,8 @@ export const CAPABILITIES = {
   /** Any audience, pinning, and anyone's broadcasts */
   manageAnnouncements: { any: [P.AnnouncementsManage] },
 
-  // Scheduling
-  /** The account's own tests, exams and events: its classes', wards', duties */
+  // Campus events and venues (/schedules)
+  /** The account's own campus events: its classes', wards', duties */
   viewMySchedule: {
     any: [
       P.SchedulingSelf,
@@ -175,14 +184,48 @@ export const CAPABILITIES = {
       P.SchedulingManage,
     ],
   },
-  /** The schedule board and venue availability */
+  /** The event calendar and venue availability */
   browseSchedules: {
     any: [P.SchedulingView, P.SchedulingBook, P.SchedulingManage],
   },
-  /** Booking: taught sections and students, unless managing */
+  /** Booking events: taught sections and students, unless managing */
   bookSchedules: { any: [P.SchedulingBook, P.SchedulingManage] },
-  /** Venues, any audience and supervisor, and anyone's bookings */
+  /** Venues, events for any audience, and anyone's event bookings */
   manageScheduling: { any: [P.SchedulingManage] },
+
+  // Examinations (/exams)
+  /** The account's own tests and exams: its classes', wards', invigilation */
+  viewMyExams: {
+    any: [P.ExamsSelf, P.ExamsView, P.ExamsBook, P.ExamsManage],
+  },
+  /** The examination board and hall availability */
+  browseExams: { any: [P.ExamsView, P.ExamsBook, P.ExamsManage] },
+  /** Scheduling tests and exams: taught sections and students, unless managing */
+  bookExams: { any: [P.ExamsBook, P.ExamsManage] },
+  /** Any audience and invigilator, and anyone's exams */
+  manageExams: { any: [P.ExamsManage] },
+
+  // Homework and learning resources (/homework)
+  /** The page at all: own (or wards') homework, or the board */
+  viewMyHomework: {
+    any: [
+      P.HomeworkSelf,
+      P.HomeworkSubmit,
+      P.HomeworkView,
+      P.HomeworkTeach,
+      P.HomeworkManage,
+    ],
+  },
+  /** Handing in the account's own work, as an enrolled learner */
+  submitHomework: { any: [P.HomeworkSubmit] },
+  /** The homework board and resource library (a teacher's own, without view) */
+  browseHomework: {
+    any: [P.HomeworkView, P.HomeworkTeach, P.HomeworkManage],
+  },
+  /** Setting homework, sharing resources and grading: taught sections and students, unless managing */
+  teachHomework: { any: [P.HomeworkTeach, P.HomeworkManage] },
+  /** Any audience, and anyone's homework and resources */
+  manageHomework: { any: [P.HomeworkManage] },
 
   // System
   manageRoles: { any: [P.SystemRoles] },

@@ -12,7 +12,6 @@ import (
 
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/audit"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/db"
-	"github.com/RahulKeyath/class-room-management-system/backend/internal/rbac"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/tenant"
 )
 
@@ -45,10 +44,11 @@ func lockVenue(ctx context.Context, q *db.Queries, inst int32, id int64, newlyBo
 	return v, nil
 }
 
-// lockEvent loads a booking the actor is about to change, locked until the
-// change commits: not found unless it is the institution's, refused unless
-// the actor may change it, and refused once cancelled or completed.
-func lockEvent(ctx context.Context, q *db.Queries, actor Actor, id int64) (db.ScheduledEvent, error) {
+// lockOwned loads a booking of the domain the actor is about to change or
+// delete, locked until the change commits: not found unless it is the
+// institution's and of the domain's types, and refused unless the actor may
+// change it.
+func lockOwned(ctx context.Context, q *db.Queries, actor Actor, d Domain, id int64) (db.ScheduledEvent, error) {
 	old, err := q.GetScheduledEventForUpdate(ctx, db.GetScheduledEventForUpdateParams{ID: id, InstitutionID: actor.InstitutionID})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return old, ErrNotFound
@@ -56,17 +56,57 @@ func lockEvent(ctx context.Context, q *db.Queries, actor Actor, id int64) (db.Sc
 	if err != nil {
 		return old, fmt.Errorf("failed to load booking: %w", err)
 	}
-	if !mayChange(actor, old.CreatedByUserID) {
+	if !d.Allows(old.EventType) {
+		// The other module's bookings are not reachable from this one
+		return old, ErrNotFound
+	}
+	if !mayChange(actor, d, old.CreatedByUserID) {
 		if old.Status == StatusDraft {
 			// Another account's draft is not even visible
 			return old, ErrNotFound
 		}
 		return old, forbidden("you can only change bookings you made")
 	}
+	return old, nil
+}
+
+// lockEvent is lockOwned, refused once the booking is cancelled or completed.
+func lockEvent(ctx context.Context, q *db.Queries, actor Actor, d Domain, id int64) (db.ScheduledEvent, error) {
+	old, err := lockOwned(ctx, q, actor, d, id)
+	if err != nil {
+		return old, err
+	}
 	if !isOpen(old.Status) {
 		return old, fmt.Errorf("%w: a %s booking can no longer change", ErrInvalidState, old.Status)
 	}
 	return old, nil
+}
+
+// prepare checks a booking as written to the domain: the actor books its
+// types, and the booking is of one of them.
+func prepare(actor Actor, d Domain, in ScheduleInput) (booking, error) {
+	if err := checkDomain(d); err != nil {
+		return booking{}, err
+	}
+	if !canBook(actor, d) {
+		return booking{}, forbidden("scheduling a %s needs the %s permission", d.noun(), d.grants().book)
+	}
+	b, err := normalizeSchedule(in)
+	if err != nil {
+		return b, err
+	}
+	return b, checkType(d, b.eventType)
+}
+
+// mayWrite refuses an actor who books nothing in the domain.
+func mayWrite(actor Actor, d Domain) error {
+	if err := checkDomain(d); err != nil {
+		return err
+	}
+	if !canBook(actor, d) {
+		return forbidden("scheduling a %s needs the %s permission", d.noun(), d.grants().book)
+	}
+	return nil
 }
 
 // noticeOf is a booking's notice for its recipients, from the booking as it
@@ -108,16 +148,14 @@ func (s *Service) published(ctx context.Context, q *db.Queries, n ScheduleNotice
 	return s.onPublished(ctx, q, n)
 }
 
-// Create books a test, exam or event: confirmed (scheduled, the default),
-// which holds its venue and supervisor, or a draft, which holds nothing.
-// A confirmed booking that would double-book either is refused with a
-// *ConflictError, whether the clash is found before writing or by
-// PostgreSQL's exclusion constraints against a concurrent booking.
-func (s *Service) Create(ctx context.Context, actor Actor, in ScheduleInput) (*ScheduledEventItem, error) {
-	if !canBook(actor) {
-		return nil, forbidden("scheduling needs the %s permission", rbac.SchedulingBook)
-	}
-	b, err := normalizeSchedule(in)
+// Create books a test, exam or event of the domain: confirmed (scheduled,
+// the default), which holds its venue and supervisor, or a draft, which
+// holds nothing. A confirmed booking that would double-book either, with a
+// booking of either domain, is refused with a *ConflictError, whether the
+// clash is found before writing or by PostgreSQL's exclusion constraints
+// against a concurrent booking.
+func (s *Service) Create(ctx context.Context, actor Actor, d Domain, in ScheduleInput) (*ScheduledEventItem, error) {
+	b, err := prepare(actor, d, in)
 	if err != nil {
 		return nil, err
 	}
@@ -131,14 +169,14 @@ func (s *Service) Create(ctx context.Context, actor Actor, in ScheduleInput) (*S
 		if err != nil {
 			return err
 		}
-		if err := validateTargets(ctx, q, actor, b.targets, nil); err != nil {
+		if err := validateTargets(ctx, q, actor, d, b.targets, nil); err != nil {
 			return err
 		}
-		if err := validateLinks(ctx, q, actor, &b, nil); err != nil {
+		if err := validateLinks(ctx, q, actor, d, &b, nil); err != nil {
 			return err
 		}
 		if b.status == StatusScheduled {
-			conflicts, err := blockingConflicts(ctx, q, actor.InstitutionID, b, 0)
+			conflicts, err := blockingConflicts(ctx, q, actor.InstitutionID, b, 0, revealFor(actor))
 			if err != nil {
 				return err
 			}
@@ -202,20 +240,18 @@ func (s *Service) Create(ctx context.Context, actor Actor, in ScheduleInput) (*S
 
 // Update replaces a draft's or a confirmed booking's details, audience and
 // time. A confirmed booking stays confirmed (cancel it instead), and a draft
-// may be confirmed by it. Without scheduling.manage, only the actor's own
-// bookings, within its scope.
-func (s *Service) Update(ctx context.Context, actor Actor, id int64, in ScheduleInput) (*ScheduledEventItem, error) {
-	if !canBook(actor) {
-		return nil, forbidden("scheduling needs the %s permission", rbac.SchedulingBook)
-	}
-	b, err := normalizeSchedule(in)
+// may be confirmed by it. Its type may change within the domain (a test to
+// an exam), never to the other's. Without the domain's manage permission,
+// only the actor's own bookings, within its scope.
+func (s *Service) Update(ctx context.Context, actor Actor, d Domain, id int64, in ScheduleInput) (*ScheduledEventItem, error) {
+	b, err := prepare(actor, d, in)
 	if err != nil {
 		return nil, err
 	}
 	var item *ScheduledEventItem
 	err = s.bookingTx(ctx, actor, func(tx pgx.Tx) error {
 		q := s.q.WithTx(tx)
-		old, err := lockEvent(ctx, q, actor, id)
+		old, err := lockEvent(ctx, q, actor, d, id)
 		if err != nil {
 			return err
 		}
@@ -240,14 +276,14 @@ func (s *Service) Update(ctx context.Context, actor Actor, id int64, in Schedule
 			beforeKeys[i] = targetKey(TargetRef{Type: t.TargetType, ID: t.TargetID})
 			existing[beforeKeys[i]] = true
 		}
-		if err := validateTargets(ctx, q, actor, b.targets, existing); err != nil {
+		if err := validateTargets(ctx, q, actor, d, b.targets, existing); err != nil {
 			return err
 		}
-		if err := validateLinks(ctx, q, actor, &b, &old); err != nil {
+		if err := validateLinks(ctx, q, actor, d, &b, &old); err != nil {
 			return err
 		}
 		if b.status == StatusScheduled {
-			conflicts, err := blockingConflicts(ctx, q, actor.InstitutionID, b, id)
+			conflicts, err := blockingConflicts(ctx, q, actor.InstitutionID, b, id, revealFor(actor))
 			if err != nil {
 				return err
 			}
@@ -335,14 +371,14 @@ func (s *Service) Update(ctx context.Context, actor Actor, id int64, in Schedule
 // may be refused for conflicts) or cancelled, a confirmed booking to
 // completed (once it has started) or cancelled. Nothing else changes a
 // booking's status; a cancelled or completed one never changes again.
-func (s *Service) SetStatus(ctx context.Context, actor Actor, id int64, in StatusInput) (*ScheduledEventItem, error) {
+func (s *Service) SetStatus(ctx context.Context, actor Actor, d Domain, id int64, in StatusInput) (*ScheduledEventItem, error) {
 	switch strings.TrimSpace(in.Status) {
 	case StatusCancelled:
-		return s.Cancel(ctx, actor, id, CancelInput{Reason: in.Reason, NotifyRecipients: in.NotifyRecipients})
+		return s.Cancel(ctx, actor, d, id, CancelInput{Reason: in.Reason, NotifyRecipients: in.NotifyRecipients})
 	case StatusScheduled:
-		return s.confirm(ctx, actor, id, in.NotifyRecipients == nil || *in.NotifyRecipients)
+		return s.confirm(ctx, actor, d, id, in.NotifyRecipients == nil || *in.NotifyRecipients)
 	case StatusCompleted:
-		return s.complete(ctx, actor, id)
+		return s.complete(ctx, actor, d, id)
 	default:
 		return nil, invalid("status must be scheduled, completed or cancelled")
 	}
@@ -363,15 +399,15 @@ func bookingOf(e db.ScheduledEvent) booking {
 }
 
 // confirm turns a draft into a confirmed booking.
-func (s *Service) confirm(ctx context.Context, actor Actor, id int64, notify bool) (*ScheduledEventItem, error) {
-	if !canBook(actor) {
-		return nil, forbidden("scheduling needs the %s permission", rbac.SchedulingBook)
+func (s *Service) confirm(ctx context.Context, actor Actor, d Domain, id int64, notify bool) (*ScheduledEventItem, error) {
+	if err := mayWrite(actor, d); err != nil {
+		return nil, err
 	}
 	var item *ScheduledEventItem
 	var b booking
 	err := s.bookingTx(ctx, actor, func(tx pgx.Tx) error {
 		q := s.q.WithTx(tx)
-		old, err := lockEvent(ctx, q, actor, id)
+		old, err := lockEvent(ctx, q, actor, d, id)
 		if err != nil {
 			return err
 		}
@@ -384,7 +420,7 @@ func (s *Service) confirm(ctx context.Context, actor Actor, id int64, notify boo
 		if err != nil {
 			return err
 		}
-		conflicts, err := blockingConflicts(ctx, q, actor.InstitutionID, b, id)
+		conflicts, err := blockingConflicts(ctx, q, actor.InstitutionID, b, id, revealFor(actor))
 		if err != nil {
 			return err
 		}
@@ -422,14 +458,14 @@ func (s *Service) confirm(ctx context.Context, actor Actor, id int64, notify boo
 }
 
 // complete marks a confirmed booking that has started as held.
-func (s *Service) complete(ctx context.Context, actor Actor, id int64) (*ScheduledEventItem, error) {
-	if !canBook(actor) {
-		return nil, forbidden("scheduling needs the %s permission", rbac.SchedulingBook)
+func (s *Service) complete(ctx context.Context, actor Actor, d Domain, id int64) (*ScheduledEventItem, error) {
+	if err := mayWrite(actor, d); err != nil {
+		return nil, err
 	}
 	var item *ScheduledEventItem
 	err := tenant.WithTenantTx(ctx, s.pool, actor.InstitutionID, func(tx pgx.Tx) error {
 		q := s.q.WithTx(tx)
-		old, err := lockEvent(ctx, q, actor, id)
+		old, err := lockEvent(ctx, q, actor, d, id)
 		if err != nil {
 			return err
 		}
@@ -466,9 +502,9 @@ func (s *Service) complete(ctx context.Context, actor Actor, id int64) (*Schedul
 // Cancel calls off a draft or a confirmed booking, freeing its venue and
 // supervisor. A confirmed booking's recipients are told (unless
 // NotifyRecipients is false), with the reason given.
-func (s *Service) Cancel(ctx context.Context, actor Actor, id int64, in CancelInput) (*ScheduledEventItem, error) {
-	if !canBook(actor) {
-		return nil, forbidden("scheduling needs the %s permission", rbac.SchedulingBook)
+func (s *Service) Cancel(ctx context.Context, actor Actor, d Domain, id int64, in CancelInput) (*ScheduledEventItem, error) {
+	if err := mayWrite(actor, d); err != nil {
+		return nil, err
 	}
 	reason, err := cleanText("reason", in.Reason, MaxReasonLen, false)
 	if err != nil {
@@ -481,7 +517,7 @@ func (s *Service) Cancel(ctx context.Context, actor Actor, id int64, in CancelIn
 	var item *ScheduledEventItem
 	err = tenant.WithTenantTx(ctx, s.pool, actor.InstitutionID, func(tx pgx.Tx) error {
 		q := s.q.WithTx(tx)
-		old, err := lockEvent(ctx, q, actor, id)
+		old, err := lockEvent(ctx, q, actor, d, id)
 		if err != nil {
 			return err
 		}
@@ -522,6 +558,71 @@ func (s *Service) Cancel(ctx context.Context, actor Actor, id int64, in CancelIn
 		return nil, err
 	}
 	return item, nil
+}
+
+// Delete removes a booking of the domain for good: a draft, a confirmed
+// booking (freeing its venue and supervisor) or a cancelled one, never a
+// completed one, which is the record of what was held. Whatever alert was
+// raised for it is retracted in the same transaction (the delete hook), so
+// no notification points at a booking that is gone; to tell its recipients
+// it is off, cancel it instead. Without the domain's manage permission, only
+// the actor's own bookings.
+func (s *Service) Delete(ctx context.Context, actor Actor, d Domain, id int64) error {
+	if err := mayWrite(actor, d); err != nil {
+		return err
+	}
+	return tenant.WithTenantTx(ctx, s.pool, actor.InstitutionID, func(tx pgx.Tx) error {
+		q := s.q.WithTx(tx)
+		old, err := lockOwned(ctx, q, actor, d, id)
+		if err != nil {
+			return err
+		}
+		if old.Status == StatusCompleted {
+			return fmt.Errorf("%w: a completed booking is kept as the record of what was held, and cannot be deleted", ErrInvalidState)
+		}
+		labels, err := labelsFor(ctx, q, actor.InstitutionID, []int64{id})
+		if err != nil {
+			return err
+		}
+		targets := make([]string, len(labels[id]))
+		for i, t := range labels[id] {
+			targets[i] = targetKey(t)
+		}
+		if s.onDeleted != nil {
+			if err := s.onDeleted(ctx, q, actor.InstitutionID, id); err != nil {
+				return err
+			}
+		}
+		n, err := q.DeleteScheduledEvent(ctx, db.DeleteScheduledEventParams{ID: id, InstitutionID: actor.InstitutionID})
+		if err != nil {
+			return fmt.Errorf("failed to delete booking: %w", err)
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+		b := bookingOf(old)
+		return audit.LogTx(ctx, q, audit.Event{
+			InstitutionID: actor.InstitutionID,
+			Category:      audit.CategoryScheduling,
+			Action:        "scheduling.event.deleted",
+			Severity:      audit.SeverityWarning,
+			ResourceType:  "scheduled_event",
+			ResourceID:    audit.ID(id),
+			ResourceLabel: old.Title,
+			Summary:       fmt.Sprintf("Deleted %s %q (was %s, %s)", old.EventType, old.Title, old.Status, whenOf(b)),
+			Metadata: map[string]any{
+				"title":         old.Title,
+				"event_type":    old.EventType,
+				"prior_status":  old.Status,
+				"venue_id":      old.VenueID,
+				"starts_at":     formatTime(old.StartsAt),
+				"ends_at":       formatTime(old.EndsAt),
+				"audience_type": old.AudienceType,
+				"targets":       targets,
+				"targets_count": len(targets),
+			},
+		})
+	})
 }
 
 // severityOf is how a booking's change reads in the audit trail: one for

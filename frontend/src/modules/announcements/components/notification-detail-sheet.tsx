@@ -137,7 +137,11 @@ export function NotificationDetailSheet({
                     className="gap-1.5"
                     onClick={() => {
                       onOpenChange(false);
-                      void navigate({ to: link.to });
+                      void navigate(
+                        link.search
+                          ? { to: link.to, search: link.search }
+                          : { to: link.to },
+                      );
                     }}
                   >
                     {link.label} <ArrowRight className="h-4 w-4" />

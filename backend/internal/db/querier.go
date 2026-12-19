@@ -15,17 +15,30 @@ type Querier interface {
 	ArchiveAnnouncement(ctx context.Context, arg ArchiveAnnouncementParams) (Announcement, error)
 	// Retracts automated alerts (results withdrawn, an absence corrected)
 	ArchiveDedupedAnnouncements(ctx context.Context, arg ArchiveDedupedAnnouncementsParams) error
+	AttachFileObjects(ctx context.Context, arg AttachFileObjectsParams) (int64, error)
 	// Whether an institution exists, before a sign-in to it is recorded
 	AuditInstitutionExists(ctx context.Context, id int32) (bool, error)
 	// Invalidates every token issued to the account so far
 	BumpUserTokenVersion(ctx context.Context, id int64) error
 	CancelScheduledEvent(ctx context.Context, arg CancelScheduledEventParams) (int64, error)
+	// Whether one assignment is a learner's (as ListMyAssignmentsCursor)
+	// shared:homework_learner_scope:begin
+	// shared:homework_learner_scope:end
+	// shared:homework_assignment_candidates:begin
+	// shared:homework_assignment_candidates:end
+	CheckAssignmentVisibleForLearner(ctx context.Context, arg CheckAssignmentVisibleForLearnerParams) (int64, error)
 	// Whether an account may see one announcement now: published, live and
 	// addressed to it. Receipts are only written for items that pass, so no
 	// account can learn of (or mark) another's by guessing ids.
 	// shared:actor_scope:begin
 	// shared:actor_scope:end
 	CheckNotificationVisible(ctx context.Context, arg CheckNotificationVisibleParams) (bool, error)
+	// Whether one resource is shared with a learner (as ListMyResourcesCursor)
+	// shared:homework_learner_scope:begin
+	// shared:homework_learner_scope:end
+	// shared:homework_resource_candidates:begin
+	// shared:homework_resource_candidates:end
+	CheckResourceVisibleForLearner(ctx context.Context, arg CheckResourceVisibleForLearnerParams) (int64, error)
 	// Whether one booking is on an account's own schedule (as
 	// ListMyScheduledEventsCursor, any time)
 	// shared:schedule_actor_scope:begin
@@ -67,6 +80,8 @@ type Querier interface {
 	// How many active students the institution (or a grade) has.
 	CountCohortStudents(ctx context.Context, arg CountCohortStudentsParams) (int64, error)
 	CountEnrolmentsForSection(ctx context.Context, classID int64) (int64, error)
+	// How much work has been handed in to an assignment (drafts are not)
+	CountHandedInSubmissions(ctx context.Context, arg CountHandedInSubmissionsParams) (int64, error)
 	// Periods that share any time with the given range; touching ends do not overlap
 	CountOverlappingPeriods(ctx context.Context, arg CountOverlappingPeriodsParams) (int64, error)
 	// Same as CountOverlappingPeriods, leaving out the period being edited
@@ -105,11 +120,16 @@ type Querier interface {
 	CreateDepartment(ctx context.Context, arg CreateDepartmentParams) (CreateDepartmentRow, error)
 	CreateGrade(ctx context.Context, arg CreateGradeParams) (Grade, error)
 	CreateGuardianProfile(ctx context.Context, arg CreateGuardianProfileParams) (Guardian, error)
+	// ── Assignments ────────────────────────────────────────────────
+	CreateHomeworkAssignment(ctx context.Context, arg CreateHomeworkAssignmentParams) (int64, error)
 	// A registering institution's first administrator. Never an upsert: an email
 	// already taken in the institution fails, rather than handing its account over.
 	CreateInstitutionAdmin(ctx context.Context, arg CreateInstitutionAdminParams) (int64, error)
+	// ── Learning resources ─────────────────────────────────────────
+	CreateLearningResource(ctx context.Context, arg CreateLearningResourceParams) (int64, error)
 	// Accounts made at enrolment have no password, so they cannot sign in until one is set
 	CreateMemberAccount(ctx context.Context, arg CreateMemberAccountParams) (CreateMemberAccountRow, error)
+	CreatePendingFileObject(ctx context.Context, arg CreatePendingFileObjectParams) (CreatePendingFileObjectRow, error)
 	CreateRole(ctx context.Context, arg CreateRoleParams) (Role, error)
 	// ── Bookings ────────────────────────────────────────────────────
 	CreateScheduledEvent(ctx context.Context, arg CreateScheduledEventParams) (int64, error)
@@ -132,16 +152,27 @@ type Querier interface {
 	// Clearing a result removes it, rather than leaving an empty row behind
 	DeleteAssessmentResult(ctx context.Context, arg DeleteAssessmentResultParams) error
 	DeleteAssessmentResults(ctx context.Context, arg DeleteAssessmentResultsParams) error
+	DeleteAssignmentAttachments(ctx context.Context, arg DeleteAssignmentAttachmentsParams) error
+	DeleteAssignmentTargets(ctx context.Context, arg DeleteAssignmentTargetsParams) error
 	// Returns what was removed, for the audit trail
 	DeleteCourseAssignment(ctx context.Context, arg DeleteCourseAssignmentParams) (DeleteCourseAssignmentRow, error)
 	DeleteDepartment(ctx context.Context, arg DeleteDepartmentParams) (int64, error)
+	// An upload whose row could not be written: removed with its bytes
+	DeleteFileObjectRow(ctx context.Context, arg DeleteFileObjectRowParams) error
+	DeleteFileObjectRows(ctx context.Context, arg DeleteFileObjectRowsParams) error
 	// Sections and their enrolments go with the grade through ON DELETE CASCADE
 	DeleteGrade(ctx context.Context, arg DeleteGradeParams) (int64, error)
+	DeleteHomeworkAssignment(ctx context.Context, arg DeleteHomeworkAssignmentParams) (int64, error)
+	DeleteLearningResource(ctx context.Context, arg DeleteLearningResourceParams) (int64, error)
+	DeleteResourceTargets(ctx context.Context, arg DeleteResourceTargetsParams) error
 	// System roles are never deleted
 	DeleteRole(ctx context.Context, arg DeleteRoleParams) (int64, error)
 	DeleteRolePermissions(ctx context.Context, roleID int32) error
+	// Removes a booking for good (its selectors cascade)
+	DeleteScheduledEvent(ctx context.Context, arg DeleteScheduledEventParams) (int64, error)
 	DeleteScheduledEventTargets(ctx context.Context, arg DeleteScheduledEventTargetsParams) error
 	DeleteSection(ctx context.Context, arg DeleteSectionParams) (int64, error)
+	DeleteSubmissionAttachments(ctx context.Context, arg DeleteSubmissionAttachmentsParams) error
 	// Every section's progress on it goes with it
 	DeleteSyllabusTopic(ctx context.Context, arg DeleteSyllabusTopicParams) (int64, error)
 	// Its topics and every section's progress on them go with it
@@ -178,6 +209,9 @@ type Querier interface {
 	GetAcademicTerm(ctx context.Context, arg GetAcademicTermParams) (GetAcademicTermRow, error)
 	// The term whose dates cover the day; the current term wins when terms overlap
 	GetAcademicTermForDate(ctx context.Context, arg GetAcademicTermForDateParams) (GetAcademicTermForDateRow, error)
+	// ── Learners ───────────────────────────────────────────────────
+	// The account's own active student record, if it is a learner
+	GetActiveStudentByUser(ctx context.Context, arg GetActiveStudentByUserParams) (GetActiveStudentByUserRow, error)
 	GetAnnouncementByID(ctx context.Context, arg GetAnnouncementByIDParams) (GetAnnouncementByIDRow, error)
 	// A broadcast about to be changed, locked until the change commits
 	GetAnnouncementForUpdate(ctx context.Context, arg GetAnnouncementForUpdateParams) (Announcement, error)
@@ -188,6 +222,10 @@ type Querier interface {
 	// The students an assessment is for, with their result when one is recorded.
 	// A teacher (teacher_id set) only gets the sections where they teach the course.
 	GetAssessmentRoster(ctx context.Context, arg GetAssessmentRosterParams) ([]GetAssessmentRosterRow, error)
+	// The roster's figures (as ListAssignmentExpectedRosterCursor), in one query
+	// shared:homework_roster:begin
+	// shared:homework_roster:end
+	GetAssignmentRosterSummary(ctx context.Context, arg GetAssignmentRosterSummaryParams) (GetAssignmentRosterSummaryRow, error)
 	GetAttendancePeriod(ctx context.Context, arg GetAttendancePeriodParams) (GetAttendancePeriodRow, error)
 	// ============================================================
 	// attendance.sql — sqlc queries for the attendance domain
@@ -219,6 +257,25 @@ type Querier interface {
 	GetDailyAttendanceMetrics(ctx context.Context, arg GetDailyAttendanceMetricsParams) (GetDailyAttendanceMetricsRow, error)
 	GetDepartmentByID(ctx context.Context, arg GetDepartmentByIDParams) (GetDepartmentByIDRow, error)
 	GetDepartmentIDByName(ctx context.Context, arg GetDepartmentIDByNameParams) (int32, error)
+	// ── Exam summaries ──────────────────────────────────────────────
+	// The examination board's figures, in one round trip, each read from a
+	// bounded range of idx_scheduled_events_inst_type_status_start (index only,
+	// its other columns included), however long the history:
+	//   - live: confirmed and held bookings starting after day_start - 14 days
+	//     (a booking lasts at most 14 days), which is every one still to end,
+	//     those overlapping the viewer's day [day_start, day_end) and the venues
+	//     they hold, and those in the coming week (to week_end);
+	//   - drafts (the actor's own unless all_drafts) and completed ones, counted
+	//     over the status's range.
+	// created_by holds an account to its own bookings.
+	GetExamBoardSummary(ctx context.Context, arg GetExamBoardSummaryParams) (GetExamBoardSummaryRow, error)
+	// One file with what it is attached to, for deciding who may download it.
+	// An owner counts only while it still references the file.
+	GetFileObjectDownloadContext(ctx context.Context, arg GetFileObjectDownloadContextParams) (GetFileObjectDownloadContextRow, error)
+	// The files about to be attached, locked until the change commits: the
+	// service checks each is a pending upload of the actor's, or already this
+	// owner's
+	GetFileObjectsForUpdate(ctx context.Context, arg GetFileObjectsForUpdateParams) ([]GetFileObjectsForUpdateRow, error)
 	GetGrade(ctx context.Context, arg GetGradeParams) (Grade, error)
 	GetGradebookCourse(ctx context.Context, arg GetGradebookCourseParams) (GetGradebookCourseRow, error)
 	GetGradebookGrade(ctx context.Context, arg GetGradebookGradeParams) (GetGradebookGradeRow, error)
@@ -227,15 +284,50 @@ type Querier interface {
 	GetGradebookTerm(ctx context.Context, arg GetGradebookTermParams) (GetGradebookTermRow, error)
 	GetGuardian(ctx context.Context, arg GetGuardianParams) (Guardian, error)
 	GetGuardianByUserID(ctx context.Context, userID int64) (Guardian, error)
+	GetHomeworkAssignmentByID(ctx context.Context, arg GetHomeworkAssignmentByIDParams) (GetHomeworkAssignmentByIDRow, error)
+	// An assignment a learner is handing work in to: shared, so submissions run
+	// side by side while closing, editing or deleting it waits for them
+	GetHomeworkAssignmentForSubmission(ctx context.Context, arg GetHomeworkAssignmentForSubmissionParams) (GetHomeworkAssignmentForSubmissionRow, error)
+	// An assignment about to change, locked until the change commits
+	GetHomeworkAssignmentForUpdate(ctx context.Context, arg GetHomeworkAssignmentForUpdateParams) (GetHomeworkAssignmentForUpdateRow, error)
+	// ── Summaries ──────────────────────────────────────────────────
+	// The homework board's figures, in one round trip: assignments open for
+	// work, those due in the coming week, work handed in and not yet graded, and
+	// published resources. created_by holds an account to its own.
+	GetHomeworkBoardSummary(ctx context.Context, arg GetHomeworkBoardSummaryParams) (GetHomeworkBoardSummaryRow, error)
 	GetInstitutionBrief(ctx context.Context, id int32) (GetInstitutionBriefRow, error)
+	// The bytes an institution's live files hold (index only)
+	GetInstitutionLiveBytes(ctx context.Context, institutionID int32) (int64, error)
 	GetInstitutionTeacher(ctx context.Context, arg GetInstitutionTeacherParams) (GetInstitutionTeacherRow, error)
 	// A student's own active profile and section
 	GetLearnerStudentByUser(ctx context.Context, arg GetLearnerStudentByUserParams) (GetLearnerStudentByUserRow, error)
+	GetLearningResourceByID(ctx context.Context, arg GetLearningResourceByIDParams) (GetLearningResourceByIDRow, error)
+	// A resource about to change, locked until the change commits
+	GetLearningResourceForUpdate(ctx context.Context, arg GetLearningResourceForUpdateParams) (GetLearningResourceForUpdateRow, error)
 	GetLinkableAssessment(ctx context.Context, arg GetLinkableAssessmentParams) (GetLinkableAssessmentRow, error)
 	// Signing in names the institution, so the lookup never leaves it. It goes
 	// through auth_lookup_user_by_institution_email, the one lookup allowed past
 	// row-level security.
 	GetLoginUserByInstitutionAndEmail(ctx context.Context, arg GetLoginUserByInstitutionAndEmailParams) (GetLoginUserByInstitutionAndEmailRow, error)
+	// An account's own exam figures (what ListMyScheduledEventsCursor lists, at
+	// any time, of some types): confirmed ones still to end, those overlapping
+	// its day [day_start, day_end), those in the coming week (to week_end), and
+	// completed ones.
+	// shared:schedule_actor_scope:begin
+	// shared:schedule_actor_scope:end
+	// shared:schedule_candidates:begin
+	// shared:schedule_candidates:end
+	GetMyExamSummary(ctx context.Context, arg GetMyExamSummaryParams) (GetMyExamSummaryRow, error)
+	// A learner's figures, in one round trip (as ListMyAssignmentsCursor's
+	// states and ListMyResourcesCursor): to do (pending or returned), overdue,
+	// handed in and awaiting a grade, graded, and resources shared with it
+	// shared:homework_learner_scope:begin
+	// shared:homework_learner_scope:end
+	// shared:homework_assignment_candidates:begin
+	// shared:homework_assignment_candidates:end
+	// shared:homework_resource_candidates:begin
+	// shared:homework_resource_candidates:end
+	GetMyHomeworkSummary(ctx context.Context, arg GetMyHomeworkSummaryParams) (GetMyHomeworkSummaryRow, error)
 	GetRoleForUpdate(ctx context.Context, arg GetRoleForUpdateParams) (Role, error)
 	GetRoleIDByInstitutionAndSlug(ctx context.Context, arg GetRoleIDByInstitutionAndSlugParams) (int32, error)
 	// A role with its grants: what every authenticated request is authorized by
@@ -332,6 +424,14 @@ type Querier interface {
 	// their population standard deviation, from released results. An absence
 	// counts as zero and an excused one is left out.
 	GetStudentSubjectConsistency(ctx context.Context, arg GetStudentSubjectConsistencyParams) ([]GetStudentSubjectConsistencyRow, error)
+	// ── Submissions ────────────────────────────────────────────────
+	// A learner's submission to an assignment
+	GetSubmissionByAssignmentAndStudent(ctx context.Context, arg GetSubmissionByAssignmentAndStudentParams) (GetSubmissionByAssignmentAndStudentRow, error)
+	GetSubmissionByID(ctx context.Context, arg GetSubmissionByIDParams) (GetSubmissionByIDRow, error)
+	// A submission about to be graded or returned, locked until it commits
+	GetSubmissionByIDForUpdate(ctx context.Context, arg GetSubmissionByIDForUpdateParams) (GetSubmissionByIDForUpdateRow, error)
+	// A learner's submission about to change, locked until the change commits
+	GetSubmissionForUpdate(ctx context.Context, arg GetSubmissionForUpdateParams) (GetSubmissionForUpdateRow, error)
 	GetSyllabusCourse(ctx context.Context, arg GetSyllabusCourseParams) (GetSyllabusCourseRow, error)
 	GetSyllabusGrade(ctx context.Context, arg GetSyllabusGradeParams) (GetSyllabusGradeRow, error)
 	// A section with its grade and term
@@ -386,9 +486,14 @@ type Querier interface {
 	GetVenueForBooking(ctx context.Context, arg GetVenueForBookingParams) (Venue, error)
 	// A venue about to be changed, locked until the change commits
 	GetVenueForUpdate(ctx context.Context, arg GetVenueForUpdateParams) (Venue, error)
+	GradeOrReturnSubmission(ctx context.Context, arg GradeOrReturnSubmissionParams) error
 	// Selectors for any number of announcements at once: arrays of equal
 	// length, unnested side by side
 	InsertAnnouncementTargetsBatch(ctx context.Context, arg InsertAnnouncementTargetsBatchParams) error
+	// An assignment's attachments in order (file ids 0 for links)
+	InsertAssignmentAttachmentsBatch(ctx context.Context, arg InsertAssignmentAttachmentsBatchParams) error
+	// Selectors of one assignment: arrays of equal length, unnested side by side
+	InsertAssignmentTargetsBatch(ctx context.Context, arg InsertAssignmentTargetsBatchParams) error
 	// One event, written by audit.LogTx inside the transaction of the change it
 	// records, so the two commit or roll back together
 	InsertAuditLog(ctx context.Context, arg InsertAuditLogParams) error
@@ -396,8 +501,12 @@ type Querier interface {
 	// writer. Absent actors are sent as 0 (arrays of a fixed type cannot hold
 	// NULL here), and changes and metadata as JSON text.
 	InsertAuditLogsBatch(ctx context.Context, arg InsertAuditLogsBatchParams) error
+	InsertResourceTargetsBatch(ctx context.Context, arg InsertResourceTargetsBatchParams) error
 	// Selectors of one booking: arrays of equal length, unnested side by side
 	InsertScheduledEventTargetsBatch(ctx context.Context, arg InsertScheduledEventTargetsBatchParams) error
+	InsertSubmissionAttachmentsBatch(ctx context.Context, arg InsertSubmissionAttachmentsBatchParams) error
+	// Whether the account is a linked guardian of the student
+	IsGuardianOfStudent(ctx context.Context, arg IsGuardianOfStudentParams) (bool, error)
 	LinkStudentGuardian(ctx context.Context, arg LinkStudentGuardianParams) (StudentGuardian, error)
 	// Which of the students were marked absent in a section on a day, in any
 	// register of it (the day's or a period's), with their names
@@ -421,6 +530,28 @@ type Querier interface {
 	// are its section's active students, or its grade's for a grade-wide one,
 	// counted once per section and grade rather than once per assessment.
 	ListAssessments(ctx context.Context, arg ListAssessmentsParams) ([]ListAssessmentsRow, error)
+	// The attachments of a page of assignments, with their files, in one query
+	ListAssignmentAttachmentsByIDs(ctx context.Context, arg ListAssignmentAttachmentsByIDsParams) ([]ListAssignmentAttachmentsByIDsRow, error)
+	// The learners an assignment expects, and anyone who handed work in to it,
+	// by name, with where each stands, filtered by state, cut on (name, id):
+	//   missing (nothing handed in, or a draft), submitted (to grade), late
+	//   (handed in late, whatever since), returned, graded
+	// shared:homework_roster:begin
+	// shared:homework_roster:end
+	ListAssignmentExpectedRosterCursor(ctx context.Context, arg ListAssignmentExpectedRosterCursorParams) ([]ListAssignmentExpectedRosterCursorRow, error)
+	// The files an assignment holds: its own, and those of its submissions
+	ListAssignmentOwnedFileIDs(ctx context.Context, arg ListAssignmentOwnedFileIDsParams) ([]int64, error)
+	// How the work handed in to each of a page of assignments stands
+	ListAssignmentSubmissionCountsByIDs(ctx context.Context, arg ListAssignmentSubmissionCountsByIDsParams) ([]ListAssignmentSubmissionCountsByIDsRow, error)
+	// An assignment's submissions, whose feedback alerts go with it
+	ListAssignmentSubmissionIDs(ctx context.Context, arg ListAssignmentSubmissionIDsParams) ([]int64, error)
+	// The selectors of a page of assignments with what they name, in one query
+	ListAssignmentTargetLabelsByIDs(ctx context.Context, arg ListAssignmentTargetLabelsByIDsParams) ([]ListAssignmentTargetLabelsByIDsRow, error)
+	ListAssignmentTargets(ctx context.Context, arg ListAssignmentTargetsParams) ([]ListAssignmentTargetsRow, error)
+	// The homework board, latest due first, cut on (due_at, id). Archived
+	// assignments only when asked for by status; drafts their author's, unless
+	// all_drafts (homework.manage); created_by holds an account to its own.
+	ListAssignmentsCursor(ctx context.Context, arg ListAssignmentsCursorParams) ([]ListAssignmentsCursorRow, error)
 	// Students attending under 90% of their marked homeroom days, once at least three
 	// days are marked. Late arrivals count as attended; excused absences do not.
 	ListAtRiskStudents(ctx context.Context, arg ListAtRiskStudentsParams) ([]ListAtRiskStudentsRow, error)
@@ -478,6 +609,9 @@ type Querier interface {
 	// Every role and department query names its institution, which handlers take
 	// from the signed-in token and never from the request.
 	ListDepartments(ctx context.Context, institutionID int32) ([]ListDepartmentsRow, error)
+	// Pending uploads nothing claimed in time, locked for purging (skipping any
+	// a concurrent purge or attach holds)
+	ListExpiredPendingFiles(ctx context.Context, arg ListExpiredPendingFilesParams) ([]int64, error)
 	// ============================================================
 	// gradebook.sql — sqlc queries for assessments and results
 	// ============================================================
@@ -492,6 +626,8 @@ type Querier interface {
 	ListGradebookClasses(ctx context.Context, arg ListGradebookClassesParams) ([]ListGradebookClassesRow, error)
 	ListGrades(ctx context.Context, institutionID int32) ([]Grade, error)
 	ListGuardianWards(ctx context.Context, arg ListGuardianWardsParams) ([]ListGuardianWardsRow, error)
+	// A guardian's active wards, primary links first
+	ListHomeworkWards(ctx context.Context, arg ListHomeworkWardsParams) ([]ListHomeworkWardsRow, error)
 	// Teachers are the active accounts whose role grants teaching delivery:
 	// taking attendance, grading or recording syllabus progress, whatever the
 	// role is called
@@ -501,10 +637,20 @@ type Querier interface {
 	ListInstitutionsWithoutCourses(ctx context.Context) ([]int32, error)
 	ListInstitutionsWithoutPeriods(ctx context.Context) ([]int32, error)
 	ListInstitutionsWithoutRoles(ctx context.Context) ([]int32, error)
-	// A course's assessments a booking may be linked to, newest first: of the
-	// current, active or upcoming terms; with a teacher, those they set or whose
-	// section they teach (as FilterTeacherSectionIDs)
+	// The assessments a booking may be linked to, newest first: a course's, or
+	// without one those of every active course; of the current, active or
+	// upcoming terms; with a teacher, those they set or whose section they teach
+	// (as FilterTeacherSectionIDs). Each carries its course, grade and section,
+	// so picking one can fill them in.
 	ListLinkableAssessments(ctx context.Context, arg ListLinkableAssessmentsParams) ([]ListLinkableAssessmentsRow, error)
+	// A learner's homework, each with where the learner stands with it (its
+	// submission, if any), filtered by state, soonest due first (ascending) or
+	// latest due first, cut on (due_at, id)
+	// shared:homework_learner_scope:begin
+	// shared:homework_learner_scope:end
+	// shared:homework_assignment_candidates:begin
+	// shared:homework_assignment_candidates:end
+	ListMyAssignmentsCursor(ctx context.Context, arg ListMyAssignmentsCursorParams) ([]ListMyAssignmentsCursorRow, error)
 	// ============================================================
 	// announcements.sql — sqlc queries for announcements and notifications
 	// ============================================================
@@ -547,9 +693,16 @@ type Querier interface {
 	// shared:feed:begin
 	// shared:feed:end
 	ListMyRecentNotificationsCursor(ctx context.Context, arg ListMyRecentNotificationsCursorParams) ([]ListMyRecentNotificationsCursorRow, error)
-	// An account's own schedule: what concerns it (see the blocks above), in
-	// time order, cut on (starts_at, id), within a window. Never a draft;
-	// cancelled and completed bookings stay, marked as such.
+	// The resources shared with a learner (as ListResourcesCursor's order)
+	// shared:homework_learner_scope:begin
+	// shared:homework_learner_scope:end
+	// shared:homework_resource_candidates:begin
+	// shared:homework_resource_candidates:end
+	ListMyResourcesCursor(ctx context.Context, arg ListMyResourcesCursorParams) ([]ListMyResourcesCursorRow, error)
+	// An account's own schedule of some types (a module's), what concerns it
+	// (see the blocks above), in time order, cut on (starts_at, id), within a
+	// window. Never a draft; cancelled and completed bookings stay, marked as
+	// such.
 	// shared:schedule_actor_scope:begin
 	// shared:schedule_actor_scope:end
 	// shared:schedule_candidates:begin
@@ -559,6 +712,12 @@ type Querier interface {
 	ListPermissions(ctx context.Context) ([]Permission, error)
 	// The marks recorded for an assessment, to re-derive grades when its total changes
 	ListRecordedMarks(ctx context.Context, arg ListRecordedMarksParams) ([]ListRecordedMarksRow, error)
+	ListResourceTargetLabelsByIDs(ctx context.Context, arg ListResourceTargetLabelsByIDsParams) ([]ListResourceTargetLabelsByIDsRow, error)
+	ListResourceTargets(ctx context.Context, arg ListResourceTargetsParams) ([]ListResourceTargetsRow, error)
+	// The resource library, pinned first then newest, cut on (pinned,
+	// created_at, id). Archived ones only when asked for by status; drafts their
+	// author's, unless all_drafts; created_by holds an account to its own.
+	ListResourcesCursor(ctx context.Context, arg ListResourcesCursorParams) ([]ListResourcesCursorRow, error)
 	ListRolePermissionsByInstitution(ctx context.Context, institutionID int32) ([]RolePermission, error)
 	// Role management: inactive roles too
 	ListRolesByInstitutionAllStatuses(ctx context.Context, institutionID int32) ([]Role, error)
@@ -566,9 +725,11 @@ type Querier interface {
 	// selector whose record is gone reads as an empty label.
 	ListScheduleTargetLabels(ctx context.Context, arg ListScheduleTargetLabelsParams) ([]ListScheduleTargetLabelsRow, error)
 	ListScheduledEventTargets(ctx context.Context, arg ListScheduledEventTargetsParams) ([]ListScheduledEventTargetsRow, error)
-	// The schedule board: an institution's bookings overlapping a window, in time
-	// order, cut on (starts_at, id). Drafts are their author's, unless all_drafts
-	// (scheduling.manage); created_by holds an account to its own bookings.
+	// The schedule board: an institution's bookings of some types (a module's:
+	// tests and exams, or events) overlapping a window, in time order, cut on
+	// (starts_at, id). Drafts are their author's, unless all_drafts (the
+	// module's manage permission); created_by holds an account to its own
+	// bookings.
 	ListScheduledEventsCursor(ctx context.Context, arg ListScheduledEventsCursorParams) ([]ListScheduledEventsCursorRow, error)
 	ListSchedulingCourses(ctx context.Context, institutionID int32) ([]ListSchedulingCoursesRow, error)
 	// ── Delivery reads ──────────────────────────────────────────────────
@@ -587,6 +748,8 @@ type Querier interface {
 	ListStaffProfiles(ctx context.Context, arg ListStaffProfilesParams) ([]ListStaffProfilesRow, error)
 	// The partial unique index on primary guardians keeps these joins to one row per student
 	ListStudents(ctx context.Context, arg ListStudentsParams) ([]ListStudentsRow, error)
+	// The attachments of some submissions, with their files, in one query
+	ListSubmissionAttachmentsByIDs(ctx context.Context, arg ListSubmissionAttachmentsByIDsParams) ([]ListSubmissionAttachmentsByIDsRow, error)
 	// A parent's children, the primary guardianship first
 	ListSyllabusWards(ctx context.Context, arg ListSyllabusWardsParams) ([]ListSyllabusWardsRow, error)
 	ListTargetGrades(ctx context.Context, institutionID int32) ([]ListTargetGradesRow, error)
@@ -618,10 +781,10 @@ type Querier interface {
 	// ============================================================
 	//
 	// Who a booking is for is worked out when an account reads, never stored
-	// per person (as announcements). The two reads that need it (an account's
-	// own schedule, and whether it may see one booking) share these blocks,
-	// copied verbatim between their markers; scheduling_test.go fails if the
-	// copies drift apart.
+	// per person (as announcements). The three reads that need it (an account's
+	// own schedule, whether it may see one booking, and its exam figures) share
+	// these blocks, copied verbatim between their markers; scheduling_test.go
+	// fails if the copies drift apart.
 	//
 	//   schedule_actor_scope: the signed-in account, resolved once: its role,
 	//     its own active student record (the grades and sections it is placed or
@@ -648,6 +811,39 @@ type Querier interface {
 	// Serialises bell schedule changes within one institution, so two concurrent
 	// writes cannot both pass the overlap check
 	LockInstitutionPeriods(ctx context.Context, institutionID int32) error
+	// ============================================================
+	// homework.sql — sqlc queries for homework, submissions, learning
+	// resources and the files they hold
+	// ============================================================
+	//
+	// Who an assignment or resource is for is worked out when a learner reads,
+	// never stored per learner (as announcements and bookings). A learner is one
+	// student record: the account's own, or a guardian's ward, resolved by the
+	// service from the account's links before any of these run. The reads that
+	// need it share these blocks, copied verbatim between their markers;
+	// homework_test.go fails if the copies drift apart.
+	//
+	//   homework_learner_scope: the learner, resolved once: its grades and
+	//     sections (where it is placed, and every active class it is enrolled
+	//     in). An inactive learner has no row, so nothing is visible to it.
+	//   homework_assignment_candidates / homework_resource_candidates: the ids
+	//     that may concern it, each arm an index range of the targets' lookup
+	//     index, the learner's ids passed as scalar subqueries.
+	//   homework_assignment_eligibility / homework_resource_eligibility: the
+	//     exact rule for one row. Drafts and archived items are never a
+	//     learner's.
+	//   homework_learner_state: where the learner stands with an assignment,
+	//     which the feed filters on and the summary counts.
+	//   homework_assignment_columns / homework_resource_columns /
+	//     homework_submission_columns: an item as every list and detail returns
+	//     it, so their rows convert into one another.
+	//   homework_roster: the learners an assignment expects (its targets'
+	//     active learners) and anyone who handed something in, with where each
+	//     stands.
+	// ── Files ──────────────────────────────────────────────────────
+	// Serializes the institution's uploads for the rest of the transaction, so
+	// two cannot both pass the quota check
+	LockInstitutionUploads(ctx context.Context, institutionID int32) error
 	// ── Copying a term's blueprints ─────────────────────────────────────
 	// Serializes copies into one target term, so two at once cannot both find a
 	// course empty and copy it twice
@@ -656,6 +852,9 @@ type Querier interface {
 	LockSyllabusUnitScope(ctx context.Context, arg LockSyllabusUnitScopeParams) ([]int64, error)
 	// Locks a chapter's topics, so concurrent reorders apply one after the other
 	LockSyllabusUnitTopics(ctx context.Context, arg LockSyllabusUnitTopicsParams) ([]int64, error)
+	// Files no longer referenced: their bytes are deleted once the change
+	// commits, then their rows (DeleteFileObjectRows)
+	MarkFileObjectsDeleted(ctx context.Context, arg MarkFileObjectsDeletedParams) ([]MarkFileObjectsDeletedRow, error)
 	ReassignRolesDepartment(ctx context.Context, arg ReassignRolesDepartmentParams) (int64, error)
 	RemoveClassEnrolment(ctx context.Context, arg RemoveClassEnrolmentParams) error
 	// Roles follow through ON UPDATE CASCADE
@@ -723,6 +922,8 @@ type Querier interface {
 	SeedSyllabusProgress(ctx context.Context, arg SeedSyllabusProgressParams) (int64, error)
 	SeedSyllabusTopics(ctx context.Context, arg SeedSyllabusTopicsParams) ([]SeedSyllabusTopicsRow, error)
 	SetCurrentAcademicTerm(ctx context.Context, arg SetCurrentAcademicTermParams) (SetCurrentAcademicTermRow, error)
+	SetHomeworkAssignmentStatus(ctx context.Context, arg SetHomeworkAssignmentStatusParams) error
+	SetLearningResourceStatus(ctx context.Context, arg SetLearningResourceStatusParams) error
 	SetResultGrade(ctx context.Context, arg SetResultGradeParams) error
 	// Confirms a draft, or completes a confirmed booking
 	SetScheduledEventStatus(ctx context.Context, arg SetScheduledEventStatusParams) (int64, error)
@@ -730,6 +931,11 @@ type Querier interface {
 	// deactivating, revokes every token issued to the account.
 	SetUserStatus(ctx context.Context, arg SetUserStatusParams) (int64, error)
 	SetVenueStatus(ctx context.Context, arg SetVenueStatusParams) (Venue, error)
+	// UpsertDedupedAnnouncement for an alert that must exist already: it takes
+	// the new wording (an archived one comes back as new, as the upsert brings
+	// it back), but a key never raised inserts nothing and returns no row, so a
+	// change its recipients were never told of stays silent.
+	SyncExistingDedupedAnnouncement(ctx context.Context, arg SyncExistingDedupedAnnouncementParams) (SyncExistingDedupedAnnouncementRow, error)
 	// A role's key is mirrored onto its accounts (users.role), which tokens carry
 	SyncUserRoleSlugByRoleID(ctx context.Context, arg SyncUserRoleSlugByRoleIDParams) error
 	// Whether a teacher teaches a course in a section, or (section_id NULL) in any
@@ -746,6 +952,8 @@ type Querier interface {
 	// were; any other status withdraws them.
 	UpdateAssessmentStatus(ctx context.Context, arg UpdateAssessmentStatusParams) error
 	UpdateGrade(ctx context.Context, arg UpdateGradeParams) (Grade, error)
+	UpdateHomeworkAssignment(ctx context.Context, arg UpdateHomeworkAssignmentParams) error
+	UpdateLearningResource(ctx context.Context, arg UpdateLearningResourceParams) error
 	UpdateRole(ctx context.Context, arg UpdateRoleParams) (Role, error)
 	UpdateScheduledEvent(ctx context.Context, arg UpdateScheduledEventParams) (int64, error)
 	UpdateSection(ctx context.Context, arg UpdateSectionParams) (UpdateSectionRow, error)
@@ -791,6 +999,9 @@ type Querier interface {
 	UpsertPermission(ctx context.Context, arg UpsertPermissionParams) (Permission, error)
 	// "Mark all as read": one row per account, only ever moved forward
 	UpsertReadWatermark(ctx context.Context, arg UpsertReadWatermarkParams) (pgtype.Timestamptz, error)
+	// Writes a learner's work: its first save inserts the row; later ones (and
+	// a concurrent first save) update it, never a graded one
+	UpsertStudentSubmission(ctx context.Context, arg UpsertStudentSubmissionParams) (int64, error)
 	// ── Delivery writes ─────────────────────────────────────────────────
 	// Marks a topic covered (or not) by a section. Re-marking a covered topic keeps
 	// when and by whom it was first covered; unmarking clears both. Remarks change

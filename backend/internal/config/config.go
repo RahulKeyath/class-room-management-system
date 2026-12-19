@@ -77,7 +77,28 @@ type Config struct {
 	// AuditRetentionMonths is how many whole months of audit trail are kept
 	// before a month is dropped (AUDIT_RETENTION_MONTHS); 0 keeps everything.
 	AuditRetentionMonths int
+
+	// StorageDir is the directory uploaded files are kept in (STORAGE_DIR).
+	// Nothing outside it is ever read or written for a file.
+	StorageDir string
+
+	// MaxUploadBytes bounds one uploaded file (MAX_UPLOAD_BYTES), at most
+	// MaxUploadCeiling, the largest file_objects holds.
+	MaxUploadBytes int64
+
+	// MaxInstitutionStorageBytes is how much an institution's live files
+	// (pending and attached) may hold in all (MAX_INSTITUTION_STORAGE_MB, in
+	// MiB); 0 is no limit.
+	MaxInstitutionStorageBytes int64
+
+	// FileTransferTimeout bounds an upload or download, which may take
+	// longer than RequestTimeout on a slow link
+	// (FILE_TRANSFER_TIMEOUT_SECONDS); 0 is RequestTimeout.
+	FileTransferTimeout time.Duration
 }
+
+// MaxUploadCeiling is the largest file the schema holds (file_objects.byte_size).
+const MaxUploadCeiling int64 = 20 << 20
 
 // Load reads configuration from environment variables, falling back
 // to sensible defaults for local development.
@@ -103,6 +124,11 @@ func Load() Config {
 		DBStatementTimeout:    time.Duration(getInt("DB_STATEMENT_TIMEOUT_SECONDS", 30)) * time.Second,
 		RequestTimeout:        time.Duration(getInt("REQUEST_TIMEOUT_SECONDS", 30)) * time.Second,
 		AuditRetentionMonths:  getInt("AUDIT_RETENTION_MONTHS", 24),
+
+		StorageDir:                 getEnv("STORAGE_DIR", "./data/storage"),
+		MaxUploadBytes:             getInt64("MAX_UPLOAD_BYTES", MaxUploadCeiling),
+		MaxInstitutionStorageBytes: getInt64("MAX_INSTITUTION_STORAGE_MB", 5120) << 20,
+		FileTransferTimeout:        time.Duration(getInt("FILE_TRANSFER_TIMEOUT_SECONDS", 300)) * time.Second,
 	}
 }
 
@@ -127,6 +153,18 @@ func (c Config) Validate() error {
 	}
 	if c.AuditRetentionMonths < 0 {
 		problems = append(problems, errors.New("AUDIT_RETENTION_MONTHS must not be negative (0 keeps the audit trail forever)"))
+	}
+	if strings.TrimSpace(c.StorageDir) == "" {
+		problems = append(problems, errors.New("STORAGE_DIR must name the directory uploaded files are kept in"))
+	}
+	if c.MaxUploadBytes <= 0 || c.MaxUploadBytes > MaxUploadCeiling {
+		problems = append(problems, fmt.Errorf("MAX_UPLOAD_BYTES must be between 1 and %d", MaxUploadCeiling))
+	}
+	if c.MaxInstitutionStorageBytes < 0 {
+		problems = append(problems, errors.New("MAX_INSTITUTION_STORAGE_MB must not be negative (0 is no limit)"))
+	}
+	if c.FileTransferTimeout < 0 {
+		problems = append(problems, errors.New("FILE_TRANSFER_TIMEOUT_SECONDS must not be negative"))
 	}
 	for _, origin := range c.AllowedOrigins {
 		if origin == "*" {
@@ -187,6 +225,14 @@ func getBool(key string, fallback bool) bool {
 
 func getInt(key string, fallback int) int {
 	v, err := strconv.Atoi(strings.TrimSpace(os.Getenv(key)))
+	if err != nil {
+		return fallback
+	}
+	return v
+}
+
+func getInt64(key string, fallback int64) int64 {
+	v, err := strconv.ParseInt(strings.TrimSpace(os.Getenv(key)), 10, 64)
 	if err != nil {
 		return fallback
 	}

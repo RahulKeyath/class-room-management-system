@@ -104,11 +104,15 @@ func asDuplicate(err error, code, what string) error {
 	return fmt.Errorf("failed to %s: %w", what, err)
 }
 
-// ListVenues is the institution's venues by name: active ones unless the
-// filter asks for inactive ones or all.
-func (s *Service) ListVenues(ctx context.Context, actor Actor, f VenueFilter) ([]Venue, error) {
-	if !canBrowse(actor) {
-		return nil, forbidden("venues need the %s permission", rbac.SchedulingView)
+// ListVenues is the institution's venues by name, for an actor browsing
+// either domain (they share them): active ones unless the filter asks for
+// inactive ones or all.
+func (s *Service) ListVenues(ctx context.Context, actor Actor, d Domain, f VenueFilter) ([]Venue, error) {
+	if err := checkDomain(d); err != nil {
+		return nil, err
+	}
+	if !canBrowse(actor, d) {
+		return nil, forbidden("venues need the %s permission", d.grants().view)
 	}
 	status := f.Status
 	switch status {
@@ -140,9 +144,10 @@ func (s *Service) ListVenues(ctx context.Context, actor Actor, f VenueFilter) ([
 	return out, nil
 }
 
-// CreateVenue adds a classroom, hall, lab or area, active.
+// CreateVenue adds a classroom, hall, lab or area, active. Venues are
+// managed with scheduling.manage, for both domains.
 func (s *Service) CreateVenue(ctx context.Context, actor Actor, in VenueInput) (*Venue, error) {
-	if !canManage(actor) {
+	if !canManage(actor, DomainEvents) {
 		return nil, forbidden("managing venues needs the %s permission", rbac.SchedulingManage)
 	}
 	p, err := normalizeVenue(in)
@@ -179,7 +184,7 @@ func (s *Service) CreateVenue(ctx context.Context, actor Actor, in VenueInput) (
 
 // UpdateVenue replaces a venue's details. Its bookings keep it.
 func (s *Service) UpdateVenue(ctx context.Context, actor Actor, id int64, in VenueInput) (*Venue, error) {
-	if !canManage(actor) {
+	if !canManage(actor, DomainEvents) {
 		return nil, forbidden("managing venues needs the %s permission", rbac.SchedulingManage)
 	}
 	p, err := normalizeVenue(in)
@@ -236,7 +241,7 @@ func (s *Service) UpdateVenue(ctx context.Context, actor Actor, id int64, in Ven
 // bookings still to come cannot be deactivated (ErrVenueInUse) until they
 // are moved or cancelled.
 func (s *Service) SetVenueStatus(ctx context.Context, actor Actor, id int64, in VenueStatusInput) (*Venue, error) {
-	if !canManage(actor) {
+	if !canManage(actor, DomainEvents) {
 		return nil, forbidden("managing venues needs the %s permission", rbac.SchedulingManage)
 	}
 	status := strings.TrimSpace(in.Status)
@@ -295,10 +300,15 @@ func (s *Service) SetVenueStatus(ctx context.Context, actor Actor, id int64, in 
 }
 
 // Availability is every active venue, by name, with its confirmed bookings
-// overlapping [from, to): a window of at most 31 days.
-func (s *Service) Availability(ctx context.Context, actor Actor, from, to time.Time) (*VenueAvailability, error) {
-	if !canBrowse(actor) {
-		return nil, forbidden("venue availability needs the %s permission", rbac.SchedulingView)
+// overlapping [from, to): a window of at most 31 days. A room is shared, so
+// the bookings of both domains are listed; those of a domain the actor does
+// not browse are redacted to "Reserved (…)", holding their slot all the same.
+func (s *Service) Availability(ctx context.Context, actor Actor, d Domain, from, to time.Time) (*VenueAvailability, error) {
+	if err := checkDomain(d); err != nil {
+		return nil, err
+	}
+	if !canBrowse(actor, d) {
+		return nil, forbidden("venue availability needs the %s permission", d.grants().view)
 	}
 	from, to = stamp(from), stamp(to)
 	if !to.After(from) {
@@ -327,11 +337,16 @@ func (s *Service) Availability(ctx context.Context, actor Actor, from, to time.T
 		bookings, resp.Truncated = bookings[:maxBookingsInWindow], true
 	}
 	byVenue := make(map[int64][]VenueBooking, len(venues))
+	reveal := revealFor(actor)
 	for _, b := range bookings {
-		byVenue[b.VenueID] = append(byVenue[b.VenueID], VenueBooking{
+		vb := VenueBooking{
 			ID: b.ID, EventType: b.EventType, Title: b.Title, Status: b.Status,
 			StartsAt: formatTime(b.StartsAt), EndsAt: formatTime(b.EndsAt),
-		})
+		}
+		if !reveal(b.EventType) {
+			vb.Title, vb.Redacted = reservedTitle(b.EventType), true
+		}
+		byVenue[b.VenueID] = append(byVenue[b.VenueID], vb)
 	}
 	for _, v := range venues {
 		booked := byVenue[v.ID]

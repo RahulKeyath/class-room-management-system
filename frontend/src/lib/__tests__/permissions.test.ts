@@ -171,6 +171,43 @@ describe("scheduling capabilities", () => {
   });
 });
 
+describe("homework capabilities", () => {
+  it("draws scopes as the API does", () => {
+    // Learners read their own; only the learner hands work in
+    const student = grantsOf("student");
+    expect(hasCapability(student, "viewMyHomework")).toBe(true);
+    expect(hasCapability(student, "submitHomework")).toBe(true);
+    expect(hasCapability(student, "browseHomework")).toBe(false);
+    expect(hasCapability(student, "teachHomework")).toBe(false);
+    // Guardians follow a ward's homework and never hand it in
+    const parent = grantsOf("parent");
+    expect(hasCapability(parent, "viewMyHomework")).toBe(true);
+    expect(hasCapability(parent, "submitHomework")).toBe(false);
+    expect(hasCapability(parent, "browseHomework")).toBe(false);
+    // Teachers set work for what they teach; they manage nothing
+    const teacher = grantsOf("teacher");
+    expect(hasCapability(teacher, "browseHomework")).toBe(true);
+    expect(hasCapability(teacher, "teachHomework")).toBe(true);
+    expect(hasCapability(teacher, "manageHomework")).toBe(false);
+    expect(hasCapability(teacher, "submitHomework")).toBe(false);
+    for (const role of ["admin", "staff"] as const) {
+      expect(hasCapability(grantsOf(role), "manageHomework")).toBe(true);
+      expect(hasCapability(grantsOf(role), "teachHomework")).toBe(true);
+    }
+    // The exam coordinator reads the board
+    const coordinator = grantsOf("exam_coordinator");
+    expect(hasCapability(coordinator, "browseHomework")).toBe(true);
+    expect(hasCapability(coordinator, "teachHomework")).toBe(false);
+    // Teaching alone still browses (the board holds it to its own)
+    expect(hasCapability(customRole(P.HomeworkTeach), "browseHomework")).toBe(
+      true,
+    );
+    expect(hasCapability(customRole(P.HomeworkView), "teachHomework")).toBe(
+      false,
+    );
+  });
+});
+
 describe("mayAssignRole", () => {
   const hr = customRole(P.StaffView, P.StaffEdit);
   it("guards roles that administer access, as the API does", () => {

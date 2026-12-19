@@ -9,35 +9,87 @@ import type {
 import { parseYmd } from "@/lib/date-range";
 
 /**
- * Every scheduling query starts with this key, so one invalidation after a
- * booking or venue change refreshes the schedules, the board and availability.
- * List keys hold the institution at index 2 (see sameInstitutionPlaceholder).
+ * Every scheduling query, of both modules, starts with this key, so one
+ * invalidation after a booking or venue change refreshes the schedules, the
+ * boards, availability and the exam summary (an exam and an event share
+ * rooms). List keys hold the institution at index 2 (see
+ * sameInstitutionPlaceholder); a module's own keys name it ("exams",
+ * "events").
  */
 export const SCHEDULES_KEY = ["schedules"] as const;
 
+type DomainKey = "exams" | "events";
+
 export const scheduleKeys = {
   all: SCHEDULES_KEY,
-  my: (institutionId: number | undefined, filters: unknown) =>
-    [...SCHEDULES_KEY, "my", institutionId, filters] as const,
-  board: (institutionId: number | undefined, filters: unknown) =>
-    [...SCHEDULES_KEY, "board", institutionId, filters] as const,
-  venues: (institutionId: number | undefined, status: string) =>
-    [...SCHEDULES_KEY, "venues", institutionId, status] as const,
-  availability: (institutionId: number | undefined, from: string, to: string) =>
-    [...SCHEDULES_KEY, "availability", institutionId, from, to] as const,
+  my: (
+    institutionId: number | undefined,
+    domain: DomainKey,
+    filters: unknown,
+  ) => [...SCHEDULES_KEY, "my", institutionId, domain, filters] as const,
+  board: (
+    institutionId: number | undefined,
+    domain: DomainKey,
+    filters: unknown,
+  ) => [...SCHEDULES_KEY, "board", institutionId, domain, filters] as const,
+  detail: (institutionId: number | undefined, domain: DomainKey, id: number) =>
+    [...SCHEDULES_KEY, "detail", institutionId, domain, id] as const,
+  venues: (
+    institutionId: number | undefined,
+    domain: DomainKey,
+    status: string,
+  ) => [...SCHEDULES_KEY, "venues", institutionId, domain, status] as const,
+  availability: (
+    institutionId: number | undefined,
+    domain: DomainKey,
+    from: string,
+    to: string,
+  ) =>
+    [
+      ...SCHEDULES_KEY,
+      "availability",
+      institutionId,
+      domain,
+      from,
+      to,
+    ] as const,
   options: (
     institutionId: number | undefined,
+    domain: DomainKey,
     q: string,
     courseId: number | undefined,
-  ) => [...SCHEDULES_KEY, "options", institutionId, q, courseId] as const,
-  conflicts: (institutionId: number | undefined, input: unknown) =>
-    [...SCHEDULES_KEY, "conflicts", institutionId, input] as const,
+  ) =>
+    [...SCHEDULES_KEY, "options", institutionId, domain, q, courseId] as const,
+  conflicts: (
+    institutionId: number | undefined,
+    domain: DomainKey,
+    input: unknown,
+  ) => [...SCHEDULES_KEY, "conflicts", institutionId, domain, input] as const,
+  summary: (
+    institutionId: number | undefined,
+    offsetMinutes: number,
+    wardId: number | undefined,
+  ) =>
+    [
+      ...SCHEDULES_KEY,
+      "summary",
+      institutionId,
+      offsetMinutes,
+      wardId,
+    ] as const,
 };
 
 export const EVENT_TYPE_LABELS: Record<EventType, string> = {
   test: "Test",
   exam: "Exam",
   event: "Event",
+};
+
+/** A type's name in full, for the exams page's chips. */
+export const EVENT_TYPE_TITLES: Record<EventType, string> = {
+  test: "Unit Test",
+  exam: "Examination",
+  event: "Campus Event",
 };
 
 export const EVENT_TYPE_CLASSES: Record<EventType, string> = {
@@ -194,4 +246,68 @@ export function conflictsFromError(err: unknown): ConflictItem[] | null {
 /** Whether a booking has started by now. */
 export function hasStarted(item: Pick<ScheduledEventItem, "starts_at">) {
   return Date.parse(item.starts_at) <= Date.now();
+}
+
+/** A booking's length: "45m", "2h", "2h 30m", "1d 3h". */
+export function formatDuration(startsAt: string, endsAt: string): string {
+  const minutes = Math.max(
+    0,
+    Math.round((Date.parse(endsAt) - Date.parse(startsAt)) / 60_000),
+  );
+  const days = Math.floor(minutes / 1440);
+  const hours = Math.floor((minutes % 1440) / 60);
+  const mins = minutes % 60;
+  const parts = [
+    days && `${days}d`,
+    hours && `${hours}h`,
+    mins && !days && `${mins}m`,
+  ].filter(Boolean);
+  return parts.length ? parts.join(" ") : "0m";
+}
+
+/** How soon a booking is, as a chip shows it. */
+export type CountdownTone = "live" | "soon" | "later" | "past" | "muted";
+
+/**
+ * A booking's status as a countdown, in the viewer's days: "Live now",
+ * "Today", "Tomorrow", "In 3 days", "In 2 weeks", "Ended"; drafts,
+ * cancelled and completed bookings say so.
+ */
+export function countdown(
+  item: Pick<ScheduledEventItem, "starts_at" | "ends_at" | "status">,
+  now: Date = new Date(),
+): { label: string; tone: CountdownTone } {
+  if (item.status !== "scheduled")
+    return { label: STATUS_LABELS[item.status], tone: "muted" };
+  const start = Date.parse(item.starts_at);
+  const end = Date.parse(item.ends_at);
+  const at = now.getTime();
+  if (at >= end) return { label: "Ended", tone: "past" };
+  if (at >= start) return { label: "Live now", tone: "live" };
+  const day = (d: Date) =>
+    Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86_400_000;
+  const days = day(new Date(start)) - day(now);
+  if (days <= 0) return { label: "Today", tone: "soon" };
+  if (days === 1) return { label: "Tomorrow", tone: "soon" };
+  if (days < 14) return { label: `In ${days} days`, tone: "later" };
+  return { label: `In ${Math.floor(days / 7)} weeks`, tone: "later" };
+}
+
+/** Bookings grouped by the viewer's local day of their start, in order. */
+export function groupByDay<T extends Pick<ScheduledEventItem, "starts_at">>(
+  items: readonly T[],
+): { day: string; label: string; items: T[] }[] {
+  const out: { day: string; label: string; items: T[] }[] = [];
+  for (const it of items) {
+    const day = localYmd(new Date(it.starts_at));
+    if (out.at(-1)?.day !== day)
+      out.push({ day, label: formatDay(it.starts_at), items: [] });
+    out.at(-1)!.items.push(it);
+  }
+  return out;
+}
+
+/** The viewer's UTC offset in minutes east, as the API takes it. */
+export function viewerOffsetMinutes(at: Date = new Date()): number {
+  return -at.getTimezoneOffset();
 }

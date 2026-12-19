@@ -38,14 +38,17 @@ const (
 	CategoryAnnouncements = "announcements"
 	// CategoryScheduling is venues, and tests, exams and events booked into them
 	CategoryScheduling = "scheduling"
-	CategorySystem     = "system"
+	// CategoryHomework is homework, submissions and grading, learning
+	// resources, and the files they hold
+	CategoryHomework = "homework"
+	CategorySystem   = "system"
 )
 
 // Categories lists every category, in display order.
 var Categories = []string{
 	CategoryAuth, CategoryAccess, CategoryStaff, CategoryStudents, CategoryAcademics,
 	CategoryTimetable, CategoryAttendance, CategoryGradebook, CategorySyllabus, CategoryAnnouncements,
-	CategoryScheduling, CategorySystem,
+	CategoryScheduling, CategoryHomework, CategorySystem,
 }
 
 // Outcomes.

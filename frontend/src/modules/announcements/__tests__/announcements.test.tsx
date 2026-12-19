@@ -273,20 +273,87 @@ describe("lib", () => {
     expect(deepLink({ link_path: "/attendance" })?.label).toBe(
       "Open Attendance",
     );
-    // Schedule alerts (exam scheduled, rescheduled, cancelled) open the schedule
+    // Exam alerts (scheduled, rescheduled, cancelled) open the exams page;
+    // campus events' open the events page
+    expect(deepLink({ link_path: "/exams" })).toEqual({
+      to: "/exams",
+      label: "Open Exams",
+    });
     expect(deepLink({ link_path: "/schedules" })).toEqual({
       to: "/schedules",
-      label: "Open Schedule",
+      label: "Open Events",
     });
+    // An exam's alert opens that exam: exactly one positive id, nothing else
+    expect(deepLink({ link_path: "/exams?event=42" })).toEqual({
+      to: "/exams",
+      search: { event: 42 },
+      label: "Open Exams",
+    });
+    expect(
+      deepLink({ link_path: "/exams?event=9007199254740991" })?.search,
+    ).toEqual({ event: 9007199254740991 });
     for (const bad of [
       "",
       "javascript:alert(1)",
       "https://evil.test",
+      "//evil.test/exams?event=1",
       "/roles",
       "constructor",
       "__proto__",
+      "/exams?event=abc",
+      "/exams?event=0",
+      "/exams?event=-1",
+      "/exams?event=01",
+      "/exams?event=1.5",
+      "/exams?event=1e3",
+      "/exams?event=",
+      "/exams?event=42&ward_id=1",
+      "/exams?event=42#x",
+      "/exams?event=42\n",
+      " /exams?event=42",
+      "/exams?foo=1",
+      "/exams/?event=1",
+      "/results?event=1",
+      "/schedules?event=1",
+      // Past what a number holds exactly
+      "/exams?event=9007199254740993",
+      "/exams?event=12345678901234567",
     ])
-      expect(deepLink({ link_path: bad })).toBeNull();
+      expect(deepLink({ link_path: bad }), bad).toBeNull();
+  });
+
+  it("opens homework alerts on the assignment or resource, exactly", () => {
+    expect(deepLink({ link_path: "/homework" })).toEqual({
+      to: "/homework",
+      label: "Open Homework",
+    });
+    expect(deepLink({ link_path: "/homework?assignment=42" })).toEqual({
+      to: "/homework",
+      search: { assignment: 42 },
+      label: "Open Homework",
+    });
+    expect(deepLink({ link_path: "/homework?resource=7" })).toEqual({
+      to: "/homework",
+      search: { resource: 7 },
+      label: "Open Homework",
+    });
+    for (const bad of [
+      "/homework?assignment=0",
+      "/homework?assignment=-3",
+      "/homework?assignment=01",
+      "/homework?assignment=abc",
+      "/homework?assignment=",
+      "/homework?assignment=4&resource=5",
+      "/homework?assignment=42#frag",
+      "/homework?resource=1.5",
+      "/homework?event=42",
+      "/homework?tab=resources",
+      "/homework/?assignment=42",
+      "//evil.test/homework?assignment=42",
+      "/exams?assignment=42",
+      "/homework?assignment=9007199254740993",
+    ])
+      expect(deepLink({ link_path: bad }), bad).toBeNull();
   });
 });
 
@@ -493,6 +560,41 @@ describe("NotificationDetailSheet", () => {
     expect(
       await screen.findByRole("button", { name: /Open Results/ }),
     ).toBeTruthy();
+  });
+
+  it("opens the one exam an exam's alert is about", async () => {
+    const user = userEvent.setup();
+    const onOpenChange = vi.fn();
+    renderWith(
+      <NotificationDetailSheet
+        item={note(5, {
+          kind: "system",
+          category: "exam",
+          title: "Exam scheduled: Final physics",
+          link_path: "/exams?event=42",
+        })}
+        onOpenChange={onOpenChange}
+      />,
+      new Set([P.AnnouncementsRead, P.ExamsSelf]),
+    );
+    await user.click(await screen.findByRole("button", { name: /Open Exams/ }));
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(navigate).toHaveBeenCalledWith({
+      to: "/exams",
+      search: { event: 42 },
+    });
+    cleanup();
+    navigate.mockReset();
+
+    // A page link goes to the page alone
+    renderWith(
+      <NotificationDetailSheet item={released} onOpenChange={() => {}} />,
+      new Set([P.AnnouncementsRead, P.GradebookSelf]),
+    );
+    await user.click(
+      await screen.findByRole("button", { name: /Open Results/ }),
+    );
+    expect(navigate).toHaveBeenCalledWith({ to: "/results" });
   });
 
   it("says exactly when it was published, and offers unread only once read", async () => {

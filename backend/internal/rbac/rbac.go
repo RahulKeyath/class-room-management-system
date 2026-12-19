@@ -89,19 +89,52 @@ const (
 	AnnouncementsManage Permission = "announcements.manage"
 )
 
-// Scheduling
+// Scheduling: campus events and the venues every booking is made in
 const (
-	// SchedulingSelf is the account's own (or its wards') tests, exams and
-	// events, and the duties assigned to it.
+	// SchedulingSelf is the account's own (or its wards') campus events, and
+	// the duties assigned to it.
 	SchedulingSelf Permission = "scheduling.self"
-	// SchedulingView is the institution's schedule board and venue availability.
+	// SchedulingView is the institution's event calendar and venue availability.
 	SchedulingView Permission = "scheduling.view"
-	// SchedulingBook is booking tests, exams and events for the sections and
-	// students the account teaches, and changing its own bookings.
+	// SchedulingBook is booking campus events for the sections and students
+	// the account teaches, and changing its own event bookings.
 	SchedulingBook Permission = "scheduling.book"
-	// SchedulingManage is managing venues, booking for any audience, assigning
-	// supervisors and changing anyone's bookings.
+	// SchedulingManage is managing venues, booking events for any audience,
+	// assigning coordinators and changing anyone's event bookings.
 	SchedulingManage Permission = "scheduling.manage"
+)
+
+// Examinations: tests and exams, booked into the same venues as events
+const (
+	// ExamsSelf is the account's own (or its wards') tests and exams, and the
+	// invigilation duties assigned to it.
+	ExamsSelf Permission = "exams.self"
+	// ExamsView is the institution's examination board and hall availability.
+	ExamsView Permission = "exams.view"
+	// ExamsBook is scheduling tests and exams for the sections and students
+	// the account teaches, and changing or deleting its own exam bookings.
+	ExamsBook Permission = "exams.book"
+	// ExamsManage is scheduling tests and exams for any audience, assigning
+	// invigilators and changing or deleting anyone's exam bookings.
+	ExamsManage Permission = "exams.manage"
+)
+
+// Homework and learning resources
+const (
+	// HomeworkSelf is the homework set for the account (or its wards), with
+	// its feedback and marks, and the resources shared with it: read only.
+	HomeworkSelf Permission = "homework.self"
+	// HomeworkSubmit is handing in the account's own work, as a learner.
+	HomeworkSubmit Permission = "homework.submit"
+	// HomeworkView is the institution's homework board and resource library.
+	HomeworkView Permission = "homework.view"
+	// HomeworkTeach is setting homework and sharing resources with the
+	// sections and students the account teaches, and grading the work
+	// handed in to its own assignments.
+	HomeworkTeach Permission = "homework.teach"
+	// HomeworkManage is setting homework and sharing resources with any
+	// audience, and changing, grading or deleting anyone's.
+	HomeworkManage Permission = "homework.manage"
 )
 
 // System
@@ -167,11 +200,24 @@ var Catalog = []Definition{
 	{AnnouncementsSend, "Send Targeted Announcements", "Broadcast announcements to students and parents in the sections you teach.", "Announcements"},
 	{AnnouncementsManage, "Manage Institutional Broadcasts", "Publish, schedule, pin, edit and archive school-wide, grade, section, role and individual announcements.", "Announcements"},
 
-	// Scheduling
-	{SchedulingSelf, "My Exam & Event Schedule", "See upcoming tests, exams and events scheduled for you, your classes or your wards, and duties assigned to you.", "Scheduling"},
-	{SchedulingView, "View Schedules & Campus Venues", "Browse the institution's test, exam and event calendar and check classroom and area availability.", "Scheduling"},
-	{SchedulingBook, "Schedule Tests, Exams & Events", "Schedule tests, exams and events for classes and students you teach inside available classrooms or areas.", "Scheduling"},
-	{SchedulingManage, "Manage Campus Venues & Scheduling", "Create and manage classrooms and areas, book school-wide or cross-grade exams and events, assign supervisors and modify any booking.", "Scheduling"},
+	// Scheduling (migration 00028 names them as below)
+	{SchedulingSelf, "My Campus Events Schedule", "See upcoming campus events scheduled for you, your classes or your wards, and duties assigned to you.", "Scheduling"},
+	{SchedulingView, "View Event Calendar & Campus Venues", "Browse the institution's campus event calendar and inspect classroom and area availability.", "Scheduling"},
+	{SchedulingBook, "Schedule Campus Events", "Schedule campus events for sections and students you teach in available classrooms or areas.", "Scheduling"},
+	{SchedulingManage, "Manage Campus Venues & Events", "Create and manage classrooms, exam halls and areas, book school-wide events, assign coordinators and modify any event booking.", "Scheduling"},
+
+	// Examinations
+	{ExamsSelf, "My Exam Schedule", "View tests and examinations scheduled for you, your taught classes, or your wards, and invigilation duties assigned to you.", "Examinations"},
+	{ExamsView, "View Examination Board & Hall Availability", "Browse the institution's test and examination schedule board and inspect classroom and exam hall availability.", "Examinations"},
+	{ExamsBook, "Schedule & Manage Own Tests & Exams", "Schedule tests and exams for taught sections and students in available classrooms or halls, and modify or delete own exam bookings.", "Examinations"},
+	{ExamsManage, "Manage All Examinations", "Schedule tests and exams for any audience, assign invigilators, and edit, cancel, or delete any examination booking.", "Examinations"},
+
+	// Homework & Resources
+	{HomeworkSelf, "My Homework & Resources", "See homework set for you or your linked ward, its feedback and marks, and the learning resources shared with you.", "Homework & Resources"},
+	{HomeworkSubmit, "Submit Homework & Assignments", "Hand in your own homework and assignments, with files, links or a written response.", "Homework & Resources"},
+	{HomeworkView, "View Homework & Submissions", "Browse the institution's homework board and learning resource library.", "Homework & Resources"},
+	{HomeworkTeach, "Manage Course Homework & Resources", "Set homework and share resources with the sections and students you teach, and review and grade their submissions.", "Homework & Resources"},
+	{HomeworkManage, "Manage All Homework & Resources", "Set homework and share resources with any grade, section or student, and change, grade or delete anyone's.", "Homework & Resources"},
 
 	// System
 	{SystemRoles, "Roles & Access Control", "Create and edit institutional roles, their permissions and departments.", "System"},

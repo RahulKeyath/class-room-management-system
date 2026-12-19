@@ -11,6 +11,7 @@ import {
   Loader2,
   OctagonAlert,
   Search,
+  Timer,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
@@ -39,8 +40,6 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import {
-  EVENT_TYPES,
-  api,
   apiErrorMessage,
   type AudienceType,
   type ConflictItem,
@@ -52,6 +51,7 @@ import {
   type TargetType,
 } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
+import { hasCapability } from "@/lib/permissions";
 import { cn } from "@/lib/utils";
 import {
   AUDIENCE_LABELS,
@@ -60,8 +60,10 @@ import {
   RECIPIENT_LABELS,
 } from "@/modules/announcements/lib";
 import { useDebouncedValue } from "@/modules/students/lib";
+import { useSchedulingDomain } from "../domain";
 import {
   EVENT_TYPE_LABELS,
+  EVENT_TYPE_TITLES,
   SCHEDULES_KEY,
   VENUE_TYPE_LABELS,
   conflictsFromError,
@@ -78,6 +80,8 @@ export const MAX_DESCRIPTION = 4000;
 const MAX_TARGETS = 50;
 const MAX_DAYS = 14;
 const NONE = "none";
+// The most assessments the API lists at once (ListLinkableAssessments)
+const ASSESSMENT_LIMIT = 50;
 
 const MANAGER_AUDIENCES: { value: AudienceType; label: string }[] = [
   { value: "sections", label: AUDIENCE_LABELS.sections },
@@ -103,6 +107,15 @@ type Picked = Pick<ScheduleOption, "id" | "label" | "detail"> & {
   type: TargetType;
 };
 const key = (t: { type: string; id: number }) => `${t.type}:${t.id}`;
+
+// Quick lengths, in minutes: a test period to a full paper
+const DURATIONS = [
+  { minutes: 45, label: "45m" },
+  { minutes: 60, label: "1h" },
+  { minutes: 90, label: "1h 30m" },
+  { minutes: 120, label: "2h" },
+  { minutes: 180, label: "3h" },
+] as const;
 
 /** Where a new booking starts: a venue, a day and a time chosen elsewhere. */
 export interface ComposerPreset {
@@ -135,14 +148,16 @@ function ConflictLine({ c }: { c: ConflictItem }) {
 }
 
 /**
- * Books a test, exam or event into a venue, or edits one. With
- * scheduling.manage it reaches any audience and assigns any supervisor; with
- * scheduling.book alone it offers the sections and students the account
- * teaches, supervised by itself (the API holds it to that regardless). What
- * the booking would run into is previewed as it is written: a double-booked
- * venue or supervisor stops "Schedule now"; timetable clashes and an
- * over-full venue only warn. A booking a colleague makes first, between the
- * preview and the save, is shown here too.
+ * Books one of the module's types into a venue, or edits one: an exam or a
+ * unit test on the exams page, a campus event on the events page. With the
+ * module's manage permission it reaches any audience and assigns any
+ * supervisor; with its book permission alone it offers the sections and
+ * students the account teaches, supervised by itself (the API holds it to
+ * that regardless). What the booking would run into is previewed as it is
+ * written, against exams and events alike (rooms are shared): a
+ * double-booked venue or supervisor stops publishing; timetable clashes and
+ * an over-full venue only warn. A booking a colleague makes first, between
+ * the preview and the save, is shown here too.
  */
 export function ScheduleComposer({
   editing,
@@ -155,16 +170,19 @@ export function ScheduleComposer({
   canManage: boolean;
   onClose: () => void;
 }) {
-  const { user } = useAuth();
+  const { user, permissions } = useAuth();
   const inst = user.institution_id;
   const client = useQueryClient();
+  const domain = useSchedulingDomain();
+  const api = domain.client;
+  const exams = domain.key === "exams";
   const audiences = canManage ? MANAGER_AUDIENCES : BOOKER_AUDIENCES;
   const confirmed = editing?.status === "scheduled";
 
   const start = editing ? new Date(editing.starts_at) : null;
   const end = editing ? new Date(editing.ends_at) : null;
   const [eventType, setEventType] = useState<EventType>(
-    editing?.event_type ?? "test",
+    editing?.event_type ?? domain.types[0],
   );
   const [title, setTitle] = useState(editing?.title ?? "");
   const [description, setDescription] = useState(editing?.description ?? "");
@@ -218,8 +236,8 @@ export function ScheduleComposer({
   const course = courseId === NONE ? undefined : Number(courseId);
 
   const venues = useQuery({
-    queryKey: scheduleKeys.venues(inst, "active"),
-    queryFn: () => api.getVenues(),
+    queryKey: scheduleKeys.venues(inst, domain.key, "active"),
+    queryFn: () => api.venues(),
     staleTime: 60_000,
   });
   const venueOptions = useMemo(() => {
@@ -236,8 +254,8 @@ export function ScheduleComposer({
 
   const peopleQuery = audience === "individuals" && q.length >= 2 ? q : "";
   const options = useQuery({
-    queryKey: scheduleKeys.options(inst, peopleQuery, course),
-    queryFn: () => api.getScheduleOptions(peopleQuery, course),
+    queryKey: scheduleKeys.options(inst, domain.key, peopleQuery, course),
+    queryFn: () => api.options(peopleQuery, course),
     placeholderData: keepPreviousData,
     staleTime: 60_000,
   });
@@ -304,10 +322,57 @@ export function ScheduleComposer({
     if (endDate === startDate) setEndDate(value);
     setStartDate(value);
   };
+  // A quick length: the end, that long after the start
+  const startAt = localOffsetISO(startDate, startTime);
+  const chooseDuration = (minutes: number) => {
+    if (!startAt) return;
+    const end = new Date(Date.parse(startAt) + minutes * 60_000);
+    setEndDate(localYmd(end));
+    setEndTime(localHm(end));
+  };
+  // Which assessments the picker holds, when that is not plain: a course's
+  // only, or the first page of every course's
+  const assessmentHint = !exams
+    ? undefined
+    : course !== undefined
+      ? 'Showing this course\'s assessments; choose "No course" above to pick from another course.'
+      : (options.data?.assessments.length ?? 0) >= ASSESSMENT_LIMIT
+        ? `Showing the ${ASSESSMENT_LIMIT} most recent active-term assessments; select a course to narrow.`
+        : undefined;
+  const chooseAssessment = (value: string) => {
+    setAssessmentId(value);
+    const picked = options.data?.assessments.find(
+      (a) => String(a.id) === value,
+    );
+    if (!picked) return;
+    // Its name stands for an empty title
+    if (!title.trim()) setTitle(picked.label.slice(0, MAX_TITLE));
+    // Its course stands for none (the API refuses another)
+    if (picked.course_id !== undefined) setCourseId(String(picked.course_id));
+    // Its section (or a manager's, its grade) stands for an audience not yet
+    // picked; one chosen on purpose, the whole school included, is kept
+    if (editing || selected.length > 0 || audience === "school") return;
+    const section = options.data?.sections.find(
+      (s) => s.id === picked.section_id,
+    );
+    const grade = canManage
+      ? options.data?.grades.find((g) => g.id === picked.grade_id)
+      : undefined;
+    const target: Picked | undefined = section
+      ? { ...section, type: "section" }
+      : grade && { ...grade, type: "grade" };
+    if (!target) return;
+    chooseAudience(target.type === "section" ? "sections" : "grades");
+    setSelected([target]);
+  };
 
   // The booking as it would be sent, or why it cannot be yet
-  const startsAt = localOffsetISO(startDate, startTime);
+  const startsAt = startAt;
   const endsAt = localOffsetISO(endDate, endTime);
+  const minutesLong =
+    startsAt && endsAt
+      ? Math.round((Date.parse(endsAt) - Date.parse(startsAt)) / 60_000)
+      : null;
   const picked = selected.filter((t) =>
     TARGET_TYPES[audience].includes(t.type),
   );
@@ -357,9 +422,9 @@ export function ScheduleComposer({
     [settledKey],
   );
   const preview = useQuery({
-    queryKey: scheduleKeys.conflicts(inst, previewInput),
+    queryKey: scheduleKeys.conflicts(inst, domain.key, previewInput),
     queryFn: () =>
-      api.checkScheduleConflicts({
+      api.checkConflicts({
         ...previewInput!,
         title: title.trim() || "Untitled",
         status: "scheduled",
@@ -375,9 +440,7 @@ export function ScheduleComposer({
 
   const save = useMutation({
     mutationFn: (body: ScheduleInput) =>
-      editing
-        ? api.updateScheduledEvent(editing.id, body)
-        : api.createScheduledEvent(body),
+      editing ? api.update(editing.id, body) : api.create(body),
     onSuccess: (item) => {
       toast.success(
         item.status === "draft"
@@ -428,39 +491,45 @@ export function ScheduleComposer({
       <DialogContent className="max-h-[92vh] w-[calc(100vw-2rem)] max-w-2xl overflow-y-auto">
         <DialogHeader>
           <DialogTitle>
-            {editing ? "Edit booking" : "Book a test, exam or event"}
+            {editing
+              ? `Edit ${exams ? EVENT_TYPE_TITLES[eventType].toLowerCase() : "event"}`
+              : exams
+                ? "Schedule a test or examination"
+                : "Book a campus event"}
           </DialogTitle>
           <DialogDescription>
             {canManage
-              ? "Any classroom, hall or area, for any audience, with an invigilator."
+              ? `Any classroom, hall or area, for any audience, with ${exams ? "an invigilator" : "a person in charge"}.`
               : "A free classroom or area, for the sections and students you teach."}
           </DialogDescription>
         </DialogHeader>
 
         <div className="space-y-5">
-          <div
-            role="radiogroup"
-            aria-label="Type"
-            className="inline-flex gap-1 rounded-xl bg-muted p-1"
-          >
-            {EVENT_TYPES.map((t) => (
-              <button
-                key={t}
-                type="button"
-                role="radio"
-                aria-checked={eventType === t}
-                onClick={() => setEventType(t)}
-                className={cn(
-                  "rounded-lg px-4 py-1.5 text-sm font-medium transition-colors",
-                  eventType === t
-                    ? "bg-card text-foreground shadow-sm"
-                    : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {EVENT_TYPE_LABELS[t]}
-              </button>
-            ))}
-          </div>
+          {domain.types.length > 1 && (
+            <div
+              role="radiogroup"
+              aria-label="Type"
+              className="inline-flex gap-1 rounded-xl bg-muted p-1"
+            >
+              {domain.types.map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  role="radio"
+                  aria-checked={eventType === t}
+                  onClick={() => setEventType(t)}
+                  className={cn(
+                    "rounded-lg px-4 py-1.5 text-sm font-medium transition-colors",
+                    eventType === t
+                      ? "bg-card text-foreground shadow-sm"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {exams ? EVENT_TYPE_TITLES[t] : EVENT_TYPE_LABELS[t]}
+                </button>
+              ))}
+            </div>
+          )}
 
           <div className="space-y-1.5">
             <div className="flex items-baseline justify-between">
@@ -474,7 +543,11 @@ export function ScheduleComposer({
               value={title}
               maxLength={MAX_TITLE}
               onChange={(e) => setTitle(e.target.value.replace(/[\r\n]/g, " "))}
-              placeholder="e.g. Algebra unit test"
+              placeholder={
+                exams
+                  ? "e.g. Grade 10 Mathematics — Mid-term examination"
+                  : "e.g. Annual sports day"
+              }
             />
           </div>
           <div className="space-y-1.5">
@@ -487,7 +560,11 @@ export function ScheduleComposer({
               maxLength={MAX_DESCRIPTION}
               rows={2}
               onChange={(e) => setDescription(e.target.value)}
-              placeholder="What to bring, syllabus covered…"
+              placeholder={
+                exams
+                  ? "What to bring, syllabus covered…"
+                  : "What it is, what to bring…"
+              }
             />
           </div>
 
@@ -519,8 +596,8 @@ export function ScheduleComposer({
             {venues.data && venueOptions.length === 0 && (
               <p className="text-xs text-muted-foreground">
                 No active venues yet.{" "}
-                {canManage
-                  ? "Add one under Campus Venues."
+                {hasCapability(permissions, "manageScheduling")
+                  ? "Add one under Events › Manage Venues."
                   : "Ask your scheduling office to add one."}
               </p>
             )}
@@ -564,6 +641,30 @@ export function ScheduleComposer({
                 />
               </div>
             </fieldset>
+          </div>
+          <div
+            role="group"
+            aria-label="Duration"
+            className="-mt-2 flex flex-wrap items-center gap-1.5"
+          >
+            <Timer className="h-3.5 w-3.5 text-muted-foreground" aria-hidden />
+            {DURATIONS.map((d) => (
+              <button
+                key={d.minutes}
+                type="button"
+                aria-pressed={minutesLong === d.minutes}
+                disabled={!startAt}
+                onClick={() => chooseDuration(d.minutes)}
+                className={cn(
+                  "rounded-full border px-2.5 py-0.5 text-xs tabular-nums transition-colors disabled:opacity-50",
+                  minutesLong === d.minutes
+                    ? "border-primary bg-primary/10 font-medium text-primary"
+                    : "text-muted-foreground hover:bg-muted",
+                )}
+              >
+                {d.label}
+              </button>
+            ))}
           </div>
 
           <fieldset className="space-y-2">
@@ -710,6 +811,8 @@ export function ScheduleComposer({
               <Select
                 value={courseId}
                 onValueChange={(v) => {
+                  // The assessment was the old course's (none lists every
+                  // course's again); the title and audience stay as written
                   setCourseId(v);
                   setAssessmentId(NONE);
                 }}
@@ -735,13 +838,19 @@ export function ScheduleComposer({
                 </SelectContent>
               </Select>
             </div>
-            {course !== undefined &&
+            {/* An exam's assessment may come first, filling in its course */}
+            {(exams || course !== undefined) &&
               ((options.data?.assessments.length ?? 0) > 0 ||
                 assessmentId !== NONE) && (
                 <div className="space-y-1.5">
-                  <Label>Linked assessment (optional)</Label>
-                  <Select value={assessmentId} onValueChange={setAssessmentId}>
-                    <SelectTrigger aria-label="Assessment">
+                  <Label>Linked gradebook assessment (optional)</Label>
+                  <Select value={assessmentId} onValueChange={chooseAssessment}>
+                    <SelectTrigger
+                      aria-label="Assessment"
+                      aria-describedby={
+                        assessmentHint ? "assessment-hint" : undefined
+                      }
+                    >
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -764,12 +873,18 @@ export function ScheduleComposer({
                         )}
                     </SelectContent>
                   </Select>
+                  {assessmentHint && (
+                    <p
+                      id="assessment-hint"
+                      className="text-[11px] text-muted-foreground"
+                    >
+                      {assessmentHint}
+                    </p>
+                  )}
                 </div>
               )}
             <div className="space-y-1.5">
-              <Label>
-                {eventType === "event" ? "Person in charge" : "Invigilator"}
-              </Label>
+              <Label>{domain.copy.supervisor}</Label>
               <Select value={supervisorId} onValueChange={setSupervisorId}>
                 <SelectTrigger aria-label="Supervisor">
                   <SelectValue />
@@ -790,8 +905,9 @@ export function ScheduleComposer({
               </Select>
               {!canManage && (
                 <p className="text-[11px] text-muted-foreground">
-                  You can invigilate yourself; others are assigned by the
-                  scheduling office.
+                  {exams
+                    ? "You can invigilate yourself; others are assigned by the exam office."
+                    : "You can take charge yourself; others are assigned by the scheduling office."}
                 </p>
               )}
             </div>
@@ -826,8 +942,8 @@ export function ScheduleComposer({
               </p>
             ) : !report ? (
               <p className="flex items-center gap-2 text-xs text-muted-foreground">
-                <Loader2 className="h-3.5 w-3.5 animate-spin" /> Checking the
-                room, invigilator and timetable…
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />{" "}
+                {domain.copy.checking}
               </p>
             ) : (
               <div className={cn("space-y-2", previewStale && "opacity-60")}>
@@ -862,12 +978,22 @@ export function ScheduleComposer({
                 )}
                 {blocking.length === 0 && report.advisories.length === 0 && (
                   <p className="flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-300">
-                    <CheckCircle2 className="h-3.5 w-3.5" /> No clashes found.
+                    <CheckCircle2 className="h-3.5 w-3.5" />{" "}
+                    {domain.copy.allClear}
                   </p>
                 )}
-                <p className="text-[11px] text-muted-foreground">
-                  About {report.expected_headcount} expected · {venue?.name}{" "}
-                  seats {report.venue_capacity}
+                <p
+                  className={cn(
+                    "text-[11px] tabular-nums",
+                    report.expected_headcount > report.venue_capacity
+                      ? "font-medium text-amber-700 dark:text-amber-300"
+                      : "text-muted-foreground",
+                  )}
+                  data-testid="seat-estimate"
+                >
+                  Estimated ~{report.expected_headcount}{" "}
+                  {exams ? "candidates" : "attending"} · {venue?.name} seats{" "}
+                  {report.venue_capacity}
                 </p>
               </div>
             )}
@@ -907,7 +1033,7 @@ export function ScheduleComposer({
               onClick={() => submit("draft")}
               disabled={save.isPending}
             >
-              Save draft
+              {exams ? "Save as draft" : "Save draft"}
             </Button>
           )}
           <Button
@@ -920,7 +1046,13 @@ export function ScheduleComposer({
             {save.isPending && (
               <Loader2 className="mr-2 h-4 w-4 animate-spin" />
             )}
-            {confirmed ? "Save changes" : "Schedule now"}
+            {confirmed
+              ? "Save changes"
+              : exams
+                ? notify
+                  ? "Publish & notify"
+                  : "Publish"
+                : "Schedule now"}
           </Button>
         </DialogFooter>
       </DialogContent>

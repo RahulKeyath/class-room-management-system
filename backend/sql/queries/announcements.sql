@@ -1027,6 +1027,39 @@ SET kind = EXCLUDED.kind,
     updated_at = NOW()
 RETURNING id, COALESCE((SELECT prior.status FROM prior), '')::TEXT AS prior_status;
 
+-- UpsertDedupedAnnouncement for an alert that must exist already: it takes
+-- the new wording (an archived one comes back as new, as the upsert brings
+-- it back), but a key never raised inserts nothing and returns no row, so a
+-- change its recipients were never told of stays silent.
+-- name: SyncExistingDedupedAnnouncement :one
+WITH prior AS (
+    SELECT p.status
+    FROM announcements p
+    WHERE p.institution_id = sqlc.arg(institution_id)::INT
+      AND p.dedupe_key = sqlc.arg(dedupe_key)::TEXT
+      AND p.dedupe_key <> ''
+)
+UPDATE announcements a
+SET author_user_id = sqlc.narg(author_user_id)::BIGINT,
+    kind = sqlc.arg(kind)::TEXT,
+    category = sqlc.arg(category)::TEXT,
+    priority = sqlc.arg(priority)::TEXT,
+    title = sqlc.arg(title)::TEXT,
+    body = sqlc.arg(body)::TEXT,
+    audience_type = sqlc.arg(audience_type)::TEXT,
+    recipient_group = sqlc.arg(recipient_group)::TEXT,
+    link_path = sqlc.arg(link_path)::TEXT,
+    publish_at = CASE WHEN a.status = 'archived' THEN date_trunc('milliseconds', NOW()) ELSE a.publish_at END,
+    status = 'published',
+    archived_at = NULL,
+    expires_at = NULL,
+    pinned = FALSE,
+    updated_at = NOW()
+WHERE a.institution_id = sqlc.arg(institution_id)::INT
+  AND a.dedupe_key = sqlc.arg(dedupe_key)::TEXT
+  AND a.dedupe_key <> ''
+RETURNING a.id, COALESCE((SELECT prior.status FROM prior), '')::TEXT AS prior_status;
+
 -- UpsertDedupedAnnouncement for many alerts of one kind addressed to one
 -- student each (a register's absences): arrays of equal length, keys unique
 -- name: UpsertDedupedStudentAlerts :many

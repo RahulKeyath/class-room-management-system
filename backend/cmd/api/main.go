@@ -21,6 +21,7 @@ import (
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/audit"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/config"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/institution"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/storage"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/tenant"
 	"github.com/RahulKeyath/class-room-management-system/backend/sql"
 )
@@ -69,7 +70,15 @@ func main() {
 	defer pool.Close()
 	logger.Info("connected to PostgreSQL", "max_conns", cfg.DBMaxConns, "min_conns", cfg.DBMinConns)
 
-	a := newApp(cfg, pool, logger)
+	// ── Open file storage ───────────────────────────────────────────
+	store, err := storage.NewLocalStore(cfg.StorageDir)
+	if err != nil {
+		fatal("unable to open file storage", err)
+	}
+	defer store.Close()
+	logger.Info("file storage ready", "dir", cfg.StorageDir)
+
+	a := newApp(cfg, pool, logger, withStore(store))
 
 	// ── Seed reference and demo data ────────────────────────────────
 	// Hashing every demo password can take a while on a fresh database.

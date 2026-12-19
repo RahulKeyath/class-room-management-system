@@ -200,6 +200,22 @@ type Department struct {
 	InstitutionID int32              `json:"institution_id"`
 }
 
+type FileObject struct {
+	ID               int64              `json:"id"`
+	InstitutionID    int32              `json:"institution_id"`
+	UploadedByUserID pgtype.Int8        `json:"uploaded_by_user_id"`
+	StorageKey       string             `json:"storage_key"`
+	OriginalName     string             `json:"original_name"`
+	MimeType         string             `json:"mime_type"`
+	ByteSize         int64              `json:"byte_size"`
+	Sha256Hex        string             `json:"sha256_hex"`
+	Status           string             `json:"status"`
+	OwnerKind        string             `json:"owner_kind"`
+	OwnerID          pgtype.Int8        `json:"owner_id"`
+	ExpiresAt        pgtype.Timestamptz `json:"expires_at"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+}
+
 type Grade struct {
 	ID            int32              `json:"id"`
 	InstitutionID int32              `json:"institution_id"`
@@ -224,6 +240,79 @@ type Guardian struct {
 	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
 }
 
+type HomeworkAssignment struct {
+	ID                   int64              `json:"id"`
+	InstitutionID        int32              `json:"institution_id"`
+	AcademicTermID       pgtype.Int4        `json:"academic_term_id"`
+	CourseID             int32              `json:"course_id"`
+	Title                string             `json:"title"`
+	Instructions         string             `json:"instructions"`
+	AssignmentType       string             `json:"assignment_type"`
+	AudienceType         string             `json:"audience_type"`
+	DueAt                pgtype.Timestamptz `json:"due_at"`
+	UtcOffsetMinutes     int16              `json:"utc_offset_minutes"`
+	AllowLateSubmissions bool               `json:"allow_late_submissions"`
+	LateCutoffAt         pgtype.Timestamptz `json:"late_cutoff_at"`
+	SubmissionMode       string             `json:"submission_mode"`
+	MaxMarks             pgtype.Numeric     `json:"max_marks"`
+	Status               string             `json:"status"`
+	PublishedAt          pgtype.Timestamptz `json:"published_at"`
+	CreatedByUserID      pgtype.Int8        `json:"created_by_user_id"`
+	CreatedAt            pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt            pgtype.Timestamptz `json:"updated_at"`
+}
+
+type HomeworkAssignmentAttachment struct {
+	ID             int64              `json:"id"`
+	AssignmentID   int64              `json:"assignment_id"`
+	InstitutionID  int32              `json:"institution_id"`
+	FileObjectID   pgtype.Int8        `json:"file_object_id"`
+	AttachmentType string             `json:"attachment_type"`
+	Label          string             `json:"label"`
+	ExternalUrl    string             `json:"external_url"`
+	SortOrder      int32              `json:"sort_order"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+}
+
+type HomeworkAssignmentTarget struct {
+	ID            int64  `json:"id"`
+	AssignmentID  int64  `json:"assignment_id"`
+	InstitutionID int32  `json:"institution_id"`
+	TargetType    string `json:"target_type"`
+	TargetID      int64  `json:"target_id"`
+}
+
+type HomeworkSubmission struct {
+	ID                int64              `json:"id"`
+	InstitutionID     int32              `json:"institution_id"`
+	AssignmentID      int64              `json:"assignment_id"`
+	StudentID         int64              `json:"student_id"`
+	SubmittedByUserID pgtype.Int8        `json:"submitted_by_user_id"`
+	Status            string             `json:"status"`
+	TextResponse      string             `json:"text_response"`
+	SubmittedAt       pgtype.Timestamptz `json:"submitted_at"`
+	IsLate            bool               `json:"is_late"`
+	MarksAwarded      pgtype.Numeric     `json:"marks_awarded"`
+	TeacherFeedback   string             `json:"teacher_feedback"`
+	GradedByUserID    pgtype.Int8        `json:"graded_by_user_id"`
+	GradedAt          pgtype.Timestamptz `json:"graded_at"`
+	AttemptCount      int32              `json:"attempt_count"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+}
+
+type HomeworkSubmissionAttachment struct {
+	ID             int64              `json:"id"`
+	SubmissionID   int64              `json:"submission_id"`
+	InstitutionID  int32              `json:"institution_id"`
+	FileObjectID   pgtype.Int8        `json:"file_object_id"`
+	AttachmentType string             `json:"attachment_type"`
+	Label          string             `json:"label"`
+	ExternalUrl    string             `json:"external_url"`
+	SortOrder      int32              `json:"sort_order"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+}
+
 type Institution struct {
 	ID          int32              `json:"id"`
 	Name        string             `json:"name"`
@@ -238,6 +327,32 @@ type Institution struct {
 	Gradient    string             `json:"gradient"`
 	CreatedAt   pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+}
+
+type LearningResource struct {
+	ID              int64              `json:"id"`
+	InstitutionID   int32              `json:"institution_id"`
+	AcademicTermID  pgtype.Int4        `json:"academic_term_id"`
+	CourseID        pgtype.Int4        `json:"course_id"`
+	Title           string             `json:"title"`
+	Description     string             `json:"description"`
+	ResourceType    string             `json:"resource_type"`
+	AudienceType    string             `json:"audience_type"`
+	FileObjectID    pgtype.Int8        `json:"file_object_id"`
+	ExternalUrl     string             `json:"external_url"`
+	Pinned          bool               `json:"pinned"`
+	Status          string             `json:"status"`
+	CreatedByUserID pgtype.Int8        `json:"created_by_user_id"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+}
+
+type LearningResourceTarget struct {
+	ID            int64  `json:"id"`
+	ResourceID    int64  `json:"resource_id"`
+	InstitutionID int32  `json:"institution_id"`
+	TargetType    string `json:"target_type"`
+	TargetID      int64  `json:"target_id"`
 }
 
 type NotificationReceipt struct {

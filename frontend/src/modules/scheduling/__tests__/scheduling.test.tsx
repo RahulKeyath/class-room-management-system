@@ -41,6 +41,14 @@ const auth = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/auth-context", () => ({ useAuth: () => auth }));
 
+const navigate = vi.hoisted(() => vi.fn());
+vi.mock("@tanstack/react-router", async () => {
+  const actual = await vi.importActual<typeof import("@tanstack/react-router")>(
+    "@tanstack/react-router",
+  );
+  return { ...actual, useNavigate: () => navigate };
+});
+
 const api = vi.hoisted(() => ({
   getMySchedule: vi.fn(),
   getScheduleBoard: vi.fn(),
@@ -51,6 +59,7 @@ const api = vi.hoisted(() => ({
   updateScheduledEvent: vi.fn(),
   setScheduledEventStatus: vi.fn(),
   cancelScheduledEvent: vi.fn(),
+  deleteScheduledEvent: vi.fn(),
   getVenues: vi.fn(),
   getVenueAvailability: vi.fn(),
   createVenue: vi.fn(),
@@ -123,6 +132,7 @@ function booking(
     created_at: "2026-12-01T00:00:00.000Z",
     updated_at: "2026-12-01T00:00:00.000Z",
     can_edit: false,
+    can_delete: false,
     ...over,
   };
 }
@@ -171,6 +181,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   Object.values(api).forEach((fn) => fn.mockReset());
+  navigate.mockReset();
   Object.values(toast).forEach((fn) => fn.mockReset());
   api.getMySchedule.mockResolvedValue({
     items: [],
@@ -275,27 +286,31 @@ describe("SchedulingCenter", () => {
   it.each([
     ["student", [], false],
     ["parent", [], false],
-    ["teacher", ["My Schedule", "Schedule Board", "Room Availability"], true],
+    ["teacher", ["My Events", "Event Calendar", "Venue Availability"], true],
     [
       "exam_coordinator",
-      ["My Schedule", "Schedule Board", "Room Availability", "Campus Venues"],
+      ["My Events", "Event Calendar", "Venue Availability", "Manage Venues"],
       true,
     ],
     [
       "admin",
-      ["My Schedule", "Schedule Board", "Room Availability", "Campus Venues"],
+      ["My Events", "Event Calendar", "Venue Availability", "Manage Venues"],
       true,
     ],
   ] as const)(
     "gives %s the tabs %j (booking: %s)",
     async (role, tabs, books) => {
       renderAs(role);
-      expect(tabNames()).toEqual(tabs);
       expect(
-        screen.queryByRole("button", { name: /New booking/ }) !== null,
-      ).toBe(books);
+        screen.getByRole("heading", { name: "Campus Events & Venues" }),
+      ).toBeTruthy();
+      expect(tabNames()).toEqual(tabs);
+      expect(screen.queryByRole("button", { name: /New event/ }) !== null).toBe(
+        books,
+      );
       if (books) {
-        // Bookers land on the board, everyone else on their own schedule
+        // Those who browse land on the board, everyone else on their own
+        // schedule
         await waitFor(() => expect(api.getScheduleBoard).toHaveBeenCalled());
       } else {
         await waitFor(() => expect(api.getMySchedule).toHaveBeenCalled());
@@ -303,6 +318,34 @@ describe("SchedulingCenter", () => {
       }
     },
   );
+
+  it("lands an account that only views the calendar on it", async () => {
+    auth.permissions = new Set([
+      "scheduling.view",
+      "scheduling.self",
+    ]) as PermissionSet;
+    render(
+      <QueryClientProvider
+        client={
+          new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        }
+      >
+        <SchedulingCenter wardId={undefined} onWardChange={vi.fn()} />
+      </QueryClientProvider>,
+    );
+    expect(tabNames()).toEqual([
+      "My Events",
+      "Event Calendar",
+      "Venue Availability",
+    ]);
+    expect(
+      screen
+        .getByRole("tab", { name: /Event Calendar/ })
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+    expect(screen.queryByRole("button", { name: /New event/ })).toBeNull();
+    await waitFor(() => expect(api.getScheduleBoard).toHaveBeenCalled());
+  });
 
   it("shows a learner each booking's exact day, times, venue and status", async () => {
     const user = userEvent.setup();
@@ -426,7 +469,7 @@ describe("SchedulingCenter", () => {
       ],
     });
     renderAs("teacher");
-    await user.click(screen.getByRole("tab", { name: /Room Availability/ }));
+    await user.click(screen.getByRole("tab", { name: /Venue Availability/ }));
     const venues = await screen.findAllByTestId("venue-availability");
     expect(venues).toHaveLength(2);
     expect(venues[0].textContent).toContain("Physics paper");
@@ -434,6 +477,10 @@ describe("SchedulingCenter", () => {
 
     await user.click(screen.getByRole("button", { name: "Book Exam Hall" }));
     const dialog = await screen.findByRole("dialog");
+    // The events page books events only: no exam or test to choose
+    expect(
+      within(dialog).queryByRole("radiogroup", { name: "Type" }),
+    ).toBeNull();
     // A teacher books for their own sections and students only
     expect(
       within(within(dialog).getByRole("radiogroup", { name: "Audience" }))
@@ -495,7 +542,7 @@ describe("SchedulingCenter", () => {
       ),
     );
     renderAs("teacher");
-    await user.click(screen.getByRole("tab", { name: /Room Availability/ }));
+    await user.click(screen.getByRole("tab", { name: /Venue Availability/ }));
     await user.click(
       await screen.findByRole("button", { name: "Book Room 101" }),
     );
@@ -532,7 +579,7 @@ describe("SchedulingCenter", () => {
       ),
     );
     renderAs("admin");
-    await user.click(screen.getByRole("tab", { name: /Campus Venues/ }));
+    await user.click(screen.getByRole("tab", { name: /Manage Venues/ }));
     expect(await screen.findAllByTestId("venue-row")).toHaveLength(2);
     expect(api.getVenues).toHaveBeenCalledWith({ status: "all" });
 
@@ -584,6 +631,9 @@ describe("SchedulingCenter", () => {
       within(sheet).getByRole("button", { name: /Cancel event/ }),
     );
     const confirm = await screen.findByRole("alertdialog");
+    expect(confirm.textContent).toContain(
+      "Exam Hall is freed at once. It stays on schedules, marked cancelled.",
+    );
     await user.type(within(confirm).getByLabelText(/Reason/), "Exam postponed");
     await user.click(
       within(confirm).getByRole("button", { name: "Cancel event" }),
@@ -598,5 +648,110 @@ describe("SchedulingCenter", () => {
     expect((await screen.findByTestId("event-status")).textContent).toBe(
       "Cancelled",
     );
+  });
+
+  it("points to the exams page, worded for what the account can do there", async () => {
+    const user = userEvent.setup();
+    renderAs("teacher");
+    const callout = screen.getByTestId("exams-callout");
+    expect(callout.textContent).toContain(
+      "Looking to schedule a test or examination?",
+    );
+    await user.click(
+      within(callout).getByRole("button", { name: /Open Examinations/ }),
+    );
+    expect(navigate).toHaveBeenCalledWith({ to: "/exams" });
+    cleanup();
+    renderAs("student");
+    expect(screen.getByTestId("exams-callout").textContent).toContain(
+      "Tests and examinations have their own page.",
+    );
+    cleanup();
+    // An account with no exams at all is not pointed there
+    auth.permissions = new Set(["scheduling.self"]) as PermissionSet;
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <SchedulingCenter wardId={undefined} onWardChange={vi.fn()} />
+      </QueryClientProvider>,
+    );
+    expect(screen.queryByTestId("exams-callout")).toBeNull();
+  });
+
+  it("deletes an own event for good, once confirmed", async () => {
+    const user = userEvent.setup();
+    const own = booking(6, {
+      event_type: "event",
+      title: "Science fair",
+      can_edit: true,
+      can_delete: true,
+    });
+    api.getScheduleBoard.mockResolvedValue({ items: [own], has_more: false });
+    api.deleteScheduledEvent.mockResolvedValue(null);
+    renderAs("teacher");
+    await user.click(await screen.findByText("Science fair"));
+    const sheet = await screen.findByRole("dialog");
+    expect(within(sheet).getByTestId("event-duration").textContent).toBe("2h");
+    await user.click(
+      within(sheet).getByRole("button", { name: /Delete permanently/ }),
+    );
+    const confirm = await screen.findByRole("alertdialog");
+    expect(confirm.textContent).toContain("retracted");
+    await user.click(
+      within(confirm).getByRole("button", { name: "Delete permanently" }),
+    );
+    await waitFor(() =>
+      expect(api.deleteScheduledEvent).toHaveBeenCalledWith(6),
+    );
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(toast.success).toHaveBeenCalledWith("Event deleted", {
+      description: "Its notification has been retracted.",
+    });
+  });
+
+  it("offers no deletion where the API does not", async () => {
+    const user = userEvent.setup();
+    api.getScheduleBoard.mockResolvedValue({
+      items: [booking(7, { event_type: "event", title: "Book fair" })],
+      has_more: false,
+    });
+    renderAs("teacher");
+    await user.click(await screen.findByText("Book fair"));
+    const sheet = await screen.findByRole("dialog");
+    expect(
+      within(sheet).queryByRole("button", { name: /Delete permanently/ }),
+    ).toBeNull();
+    expect(within(sheet).queryByRole("button", { name: /Edit/ })).toBeNull();
+  });
+
+  it("shows a slot the other module holds as reserved, without its details", async () => {
+    const user = userEvent.setup();
+    api.getVenueAvailability.mockResolvedValue({
+      from: "2026-12-07T00:00:00.000Z",
+      to: "2026-12-08T00:00:00.000Z",
+      venues: [
+        {
+          venue: HALL,
+          bookings: [
+            {
+              id: 5,
+              event_type: "exam",
+              title: "Reserved (Examination)",
+              status: "scheduled",
+              starts_at: "2026-12-07T03:30:00.000Z",
+              ends_at: "2026-12-07T05:30:00.000Z",
+              redacted: true,
+            },
+          ],
+        },
+      ],
+      truncated: false,
+    });
+    renderAs("teacher");
+    await user.click(screen.getByRole("tab", { name: /Venue Availability/ }));
+    const [hall] = await screen.findAllByTestId("venue-availability");
+    const slot = hall.querySelector("[data-redacted]");
+    expect(slot?.textContent).toContain("Reserved (Examination)");
+    // Not labelled as an exam of the board: the type is withheld with it
+    expect(slot?.textContent).not.toContain("· Exam");
   });
 });

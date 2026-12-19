@@ -249,7 +249,7 @@ func exam(title string, venue int64, from, to string, targets []TargetRef) Sched
 
 func mustCreate(t *testing.T, svc *Service, actor Actor, in ScheduleInput) ScheduledEventItem {
 	t.Helper()
-	item, err := svc.Create(context.Background(), actor, in)
+	item, err := svc.Create(context.Background(), actor, DomainOf(in.EventType), in)
 	if err != nil {
 		t.Fatalf("create %q: %v", in.Title, err)
 	}
@@ -285,12 +285,12 @@ func titles(items []ScheduledEventItem) []string {
 	return out
 }
 
-func mine(t *testing.T, svc *Service, actor Actor, ward *int64) []ScheduledEventItem {
+func mine(t *testing.T, svc *Service, actor Actor, d Domain, ward *int64) []ScheduledEventItem {
 	t.Helper()
 	var all []ScheduledEventItem
 	f := MyScheduleFilter{WardID: ward, Limit: 2}
 	for {
-		page, err := svc.ListMy(context.Background(), actor, f)
+		page, err := svc.ListMy(context.Background(), actor, d, f)
 		if err != nil {
 			t.Fatalf("schedule of %d: %v", actor.UserID, err)
 		}
@@ -329,14 +329,14 @@ func TestVenueLifecycle(t *testing.T) {
 	// A held booking, and one to come
 	past := mustCreate(t, svc, manager, exam("Last week's practical", lab.ID,
 		time.Now().Add(-7*24*time.Hour).In(ist).Format(time.RFC3339), time.Now().Add(-7*24*time.Hour+time.Hour).In(ist).Format(time.RFC3339), sections(c.sa)))
-	if _, err := svc.SetStatus(ctx, manager, past.ID, StatusInput{Status: StatusCompleted}); err != nil {
+	if _, err := svc.SetStatus(ctx, manager, DomainExams, past.ID, StatusInput{Status: StatusCompleted}); err != nil {
 		t.Fatalf("complete: %v", err)
 	}
 	next := mustCreate(t, svc, manager, exam("Practical exam", lab.ID, c.at(0, 10, 0), c.at(0, 11, 0), sections(c.sa)))
 	if _, err := svc.SetVenueStatus(ctx, manager, lab.ID, VenueStatusInput{Status: VenueInactive}); !errors.Is(err, ErrVenueInUse) {
 		t.Fatalf("a venue with a booking to come was deactivated: %v", err)
 	}
-	if _, err := svc.Cancel(ctx, manager, next.ID, CancelInput{Reason: "Lab refit"}); err != nil {
+	if _, err := svc.Cancel(ctx, manager, DomainExams, next.ID, CancelInput{Reason: "Lab refit"}); err != nil {
 		t.Fatalf("cancel: %v", err)
 	}
 	off, err := svc.SetVenueStatus(ctx, manager, lab.ID, VenueStatusInput{Status: VenueInactive})
@@ -345,7 +345,7 @@ func TestVenueLifecycle(t *testing.T) {
 	}
 
 	// Not offered for new bookings, but kept in the history
-	active, err := svc.ListVenues(ctx, manager, VenueFilter{})
+	active, err := svc.ListVenues(ctx, manager, DomainExams, VenueFilter{})
 	if err != nil {
 		t.Fatalf("list venues: %v", err)
 	}
@@ -355,26 +355,26 @@ func TestVenueLifecycle(t *testing.T) {
 		}
 	}
 	for _, status := range []string{VenueInactive, "all"} {
-		vs, err := svc.ListVenues(ctx, c.teacher(c.teacherA), VenueFilter{Status: status})
+		vs, err := svc.ListVenues(ctx, c.teacher(c.teacherA), DomainExams, VenueFilter{Status: status})
 		if err != nil || !slices.ContainsFunc(vs, func(v Venue) bool { return v.ID == lab.ID }) {
 			t.Errorf("status=%s does not list the inactive venue: %v", status, err)
 		}
 	}
-	if _, err := svc.Create(ctx, manager, exam("Another practical", lab.ID, c.at(1, 10, 0), c.at(1, 11, 0), sections(c.sa))); !errors.Is(err, ErrVenueInactive) {
+	if _, err := svc.Create(ctx, manager, DomainExams, exam("Another practical", lab.ID, c.at(1, 10, 0), c.at(1, 11, 0), sections(c.sa))); !errors.Is(err, ErrVenueInactive) {
 		t.Errorf("an inactive venue was booked: %v", err)
 	}
-	held, err := svc.Get(ctx, manager, past.ID)
+	held, err := svc.Get(ctx, manager, DomainExams, past.ID)
 	if err != nil || held.Status != StatusCompleted || held.Venue.Status != VenueInactive || held.Venue.Name != "Chemistry Lab" {
 		t.Errorf("held booking = %+v, %v", held, err)
 	}
 	// A held booking never changes again
-	if _, err := svc.Update(ctx, manager, past.ID, exam("Renamed", lab.ID, c.at(0, 10, 0), c.at(0, 11, 0), sections(c.sa))); !errors.Is(err, ErrInvalidState) {
+	if _, err := svc.Update(ctx, manager, DomainExams, past.ID, exam("Renamed", lab.ID, c.at(0, 10, 0), c.at(0, 11, 0), sections(c.sa))); !errors.Is(err, ErrInvalidState) {
 		t.Errorf("a completed booking was edited: %v", err)
 	}
 	if _, err := svc.SetVenueStatus(ctx, manager, lab.ID, VenueStatusInput{Status: VenueActive}); err != nil {
 		t.Errorf("reactivate: %v", err)
 	}
-	if _, err := svc.Availability(ctx, manager, time.Now(), time.Now().Add(32*24*time.Hour)); !errors.Is(err, ErrValidation) {
+	if _, err := svc.Availability(ctx, manager, DomainExams, time.Now(), time.Now().Add(32*24*time.Hour)); !errors.Is(err, ErrValidation) {
 		t.Errorf("a 32-day window was accepted: %v", err)
 	}
 }
@@ -388,7 +388,7 @@ func TestDoubleBookingIsRefused(t *testing.T) {
 	first := mustCreate(t, svc, m, exam("First", c.room101, c.at(1, 9, 0), c.at(1, 10, 0), nil))
 	// Back to back: [09:00, 10:00) and [10:00, 11:00) do not overlap
 	second := mustCreate(t, svc, m, exam("Second", c.room101, c.at(1, 10, 0), c.at(1, 11, 0), nil))
-	_, err := svc.Create(ctx, m, exam("Overlapping", c.room101, c.at(1, 9, 30), c.at(1, 10, 30), nil))
+	_, err := svc.Create(ctx, m, DomainExams, exam("Overlapping", c.room101, c.at(1, 9, 30), c.at(1, 10, 30), nil))
 	ce := conflictOf(t, err, "overlapping booking")
 	if got := conflictIDs(ce); !slices.Equal(got, []int64{first.ID, second.ID}) || ce.Conflicts[0].Kind != ConflictVenue || !ce.Conflicts[0].Blocking {
 		t.Errorf("conflicts = %+v", ce.Conflicts)
@@ -400,14 +400,14 @@ func TestDoubleBookingIsRefused(t *testing.T) {
 	draft := mustCreate(t, svc, m, draftIn)
 	mustCreate(t, svc, m, exam("Draft's twin", c.hall, c.at(1, 12, 0), c.at(1, 13, 0), nil))
 	taken := mustCreate(t, svc, m, exam("Takes the draft's room", c.room101, c.at(1, 12, 0), c.at(1, 13, 0), nil))
-	_, err = svc.SetStatus(ctx, m, draft.ID, StatusInput{Status: StatusScheduled})
+	_, err = svc.SetStatus(ctx, m, DomainExams, draft.ID, StatusInput{Status: StatusScheduled})
 	if got := conflictIDs(conflictOf(t, err, "confirming into a taken room")); !slices.Equal(got, []int64{taken.ID}) {
 		t.Errorf("confirm conflicts = %v", got)
 	}
-	if _, err := svc.Cancel(ctx, m, taken.ID, CancelInput{}); err != nil {
+	if _, err := svc.Cancel(ctx, m, DomainExams, taken.ID, CancelInput{}); err != nil {
 		t.Fatalf("cancel: %v", err)
 	}
-	if confirmed, err := svc.SetStatus(ctx, m, draft.ID, StatusInput{Status: StatusScheduled}); err != nil || confirmed.Status != StatusScheduled {
+	if confirmed, err := svc.SetStatus(ctx, m, DomainExams, draft.ID, StatusInput{Status: StatusScheduled}); err != nil || confirmed.Status != StatusScheduled {
 		t.Fatalf("confirm into a freed room = %+v, %v", confirmed, err)
 	}
 
@@ -418,7 +418,7 @@ func TestDoubleBookingIsRefused(t *testing.T) {
 		return in
 	}
 	mustCreate(t, svc, m, duty("Invigilated", c.hall, c.at(1, 14, 0), c.at(1, 15, 0), c.teacherB))
-	_, err = svc.Create(ctx, m, duty("Same invigilator", c.room101, c.at(1, 14, 30), c.at(1, 15, 30), c.teacherB))
+	_, err = svc.Create(ctx, m, DomainExams, duty("Same invigilator", c.room101, c.at(1, 14, 30), c.at(1, 15, 30), c.teacherB))
 	ce = conflictOf(t, err, "supervisor double duty")
 	if ce.Conflicts[0].Kind != ConflictSupervisor || ce.Message != supervisorConflictMsg {
 		t.Errorf("supervisor conflict = %+v", ce)
@@ -426,12 +426,12 @@ func TestDoubleBookingIsRefused(t *testing.T) {
 	mustCreate(t, svc, m, duty("Another invigilator", c.room101, c.at(1, 14, 30), c.at(1, 15, 30), c.teacherA))
 
 	// Moving a booking onto another is refused; keeping its own time is not
-	if _, err := svc.Update(ctx, m, first.ID, exam("First", c.room101, c.at(1, 10, 0), c.at(1, 10, 30), nil)); err == nil {
+	if _, err := svc.Update(ctx, m, DomainExams, first.ID, exam("First", c.room101, c.at(1, 10, 0), c.at(1, 10, 30), nil)); err == nil {
 		t.Error("a booking was moved onto another")
 	} else {
 		conflictOf(t, err, "move onto another")
 	}
-	if _, err := svc.Update(ctx, m, first.ID, exam("First, renamed", c.room101, c.at(1, 9, 0), c.at(1, 10, 0), nil)); err != nil {
+	if _, err := svc.Update(ctx, m, DomainExams, first.ID, exam("First, renamed", c.room101, c.at(1, 9, 0), c.at(1, 10, 0), nil)); err != nil {
 		t.Errorf("an edit keeping its own slot was refused: %v", err)
 	}
 	// The database refuses what the service would: a confirmed overlap
@@ -460,7 +460,7 @@ func TestConcurrentBookingsOfOneVenue(t *testing.T) {
 			go func(i int) {
 				defer wg.Done()
 				<-start
-				_, errs[i] = svc.Create(ctx, m, exam(fmt.Sprintf("Round %d booker %d", round, i), c.hall,
+				_, errs[i] = svc.Create(ctx, m, DomainExams, exam(fmt.Sprintf("Round %d booker %d", round, i), c.hall,
 					c.at(2, 8+2*round, i*15), c.at(2, 9+2*round, i*15), nil))
 			}(i)
 		}
@@ -499,7 +499,7 @@ func TestConcurrentBookingsOfOneVenue(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := svc.Create(ctx, m, exam("Checked, then raced", c.hall, c.at(3, 16, 30), c.at(3, 17, 30), nil))
+		_, err := svc.Create(ctx, m, DomainExams, exam("Checked, then raced", c.hall, c.at(3, 16, 30), c.at(3, 17, 30), nil))
 		done <- err
 	}()
 	// Wait until the insert is blocked on the uncommitted winner
@@ -545,7 +545,7 @@ func TestTimetableAdvisoryUsesTheBookersLocalTime(t *testing.T) {
 
 	check := func(in ScheduleInput) *ConflictReport {
 		t.Helper()
-		r, err := svc.CheckConflicts(ctx, m, ConflictCheckRequest{ScheduleInput: in})
+		r, err := svc.CheckConflicts(ctx, m, DomainExams, ConflictCheckRequest{ScheduleInput: in})
 		if err != nil {
 			t.Fatalf("check %q: %v", in.Title, err)
 		}
@@ -629,23 +629,23 @@ func TestBookingsAreIsolatedByInstitution(t *testing.T) {
 	}
 
 	other := c2.manager()
-	page, err := svc.List(ctx, other, ScheduleFilter{})
+	page, err := svc.List(ctx, other, DomainExams, ScheduleFilter{})
 	if err != nil || len(page.Items) != 0 {
 		t.Errorf("another institution's board = %+v, %v", page, err)
 	}
-	if _, err := svc.Get(ctx, other, item.ID); !errors.Is(err, ErrNotFound) {
+	if _, err := svc.Get(ctx, other, DomainExams, item.ID); !errors.Is(err, ErrNotFound) {
 		t.Errorf("another institution read the booking: %v", err)
 	}
-	if _, err := svc.Update(ctx, other, item.ID, exam("Hijack", c2.hall, c2.at(0, 9, 0), c2.at(0, 10, 0), nil)); !errors.Is(err, ErrNotFound) {
+	if _, err := svc.Update(ctx, other, DomainExams, item.ID, exam("Hijack", c2.hall, c2.at(0, 9, 0), c2.at(0, 10, 0), nil)); !errors.Is(err, ErrNotFound) {
 		t.Errorf("another institution changed the booking: %v", err)
 	}
-	if _, err := svc.Cancel(ctx, other, item.ID, CancelInput{}); !errors.Is(err, ErrNotFound) {
+	if _, err := svc.Cancel(ctx, other, DomainExams, item.ID, CancelInput{}); !errors.Is(err, ErrNotFound) {
 		t.Errorf("another institution cancelled the booking: %v", err)
 	}
-	if _, err := svc.Create(ctx, other, exam("Borrowed hall", c1.hall, c2.at(0, 9, 0), c2.at(0, 10, 0), nil)); !errors.Is(err, ErrInvalidTarget) {
+	if _, err := svc.Create(ctx, other, DomainExams, exam("Borrowed hall", c1.hall, c2.at(0, 9, 0), c2.at(0, 10, 0), nil)); !errors.Is(err, ErrInvalidTarget) {
 		t.Errorf("another institution's venue was booked: %v", err)
 	}
-	venues, err := svc.ListVenues(ctx, other, VenueFilter{Status: "all"})
+	venues, err := svc.ListVenues(ctx, other, DomainExams, VenueFilter{Status: "all"})
 	if err != nil {
 		t.Fatalf("venues: %v", err)
 	}
@@ -654,7 +654,7 @@ func TestBookingsAreIsolatedByInstitution(t *testing.T) {
 			t.Errorf("another institution's venue is listed: %+v", v)
 		}
 	}
-	avail, err := svc.Availability(ctx, other, c1.monday, c1.monday.Add(24*time.Hour))
+	avail, err := svc.Availability(ctx, other, DomainExams, c1.monday, c1.monday.Add(24*time.Hour))
 	if err != nil {
 		t.Fatalf("availability: %v", err)
 	}
@@ -707,41 +707,41 @@ func TestBookersAreHeldToWhatTheyTeach(t *testing.T) {
 	assigned.SupervisorUserID = &c.teacherB
 	refused["another supervisor"] = assigned
 	for what, in := range refused {
-		if _, err := svc.Create(ctx, a, in); !errors.Is(err, ErrForbiddenScope) {
+		if _, err := svc.Create(ctx, a, DomainExams, in); !errors.Is(err, ErrForbiddenScope) {
 			t.Errorf("%s: err = %v, want ErrForbiddenScope", what, err)
 		}
 	}
-	if _, err := svc.CheckConflicts(ctx, a, ConflictCheckRequest{ScheduleInput: refused["a section not taught"]}); !errors.Is(err, ErrForbiddenScope) {
+	if _, err := svc.CheckConflicts(ctx, a, DomainExams, ConflictCheckRequest{ScheduleInput: refused["a section not taught"]}); !errors.Is(err, ErrForbiddenScope) {
 		t.Errorf("a preview for a section not taught: %v", err)
 	}
 
 	// Only the author changes their booking
-	if _, err := svc.Update(ctx, b, mine.ID, exam("Taken over", c.room101, c.at(0, 11, 0), c.at(0, 12, 0), sections(c.sb))); !errors.Is(err, ErrForbiddenScope) {
+	if _, err := svc.Update(ctx, b, DomainExams, mine.ID, exam("Taken over", c.room101, c.at(0, 11, 0), c.at(0, 12, 0), sections(c.sb))); !errors.Is(err, ErrForbiddenScope) {
 		t.Errorf("another teacher edited it: %v", err)
 	}
-	if _, err := svc.Cancel(ctx, b, mine.ID, CancelInput{}); !errors.Is(err, ErrForbiddenScope) {
+	if _, err := svc.Cancel(ctx, b, DomainExams, mine.ID, CancelInput{}); !errors.Is(err, ErrForbiddenScope) {
 		t.Errorf("another teacher cancelled it: %v", err)
 	}
-	if _, err := svc.SetStatus(ctx, b, mine.ID, StatusInput{Status: StatusCompleted}); !errors.Is(err, ErrForbiddenScope) {
+	if _, err := svc.SetStatus(ctx, b, DomainExams, mine.ID, StatusInput{Status: StatusCompleted}); !errors.Is(err, ErrForbiddenScope) {
 		t.Errorf("another teacher completed it: %v", err)
 	}
-	if got, err := svc.Get(ctx, b, mine.ID); err != nil || got.CanEdit {
+	if got, err := svc.Get(ctx, b, DomainExams, mine.ID); err != nil || got.CanEdit {
 		t.Errorf("another teacher's view = %+v, %v", got, err)
 	}
 	// Not yet started: cannot be completed
-	if _, err := svc.SetStatus(ctx, a, mine.ID, StatusInput{Status: StatusCompleted}); !errors.Is(err, ErrInvalidState) {
+	if _, err := svc.SetStatus(ctx, a, DomainExams, mine.ID, StatusInput{Status: StatusCompleted}); !errors.Is(err, ErrInvalidState) {
 		t.Errorf("completed before it started: %v", err)
 	}
 	// A manager may change anyone's, and assign any supervisor
 	edit := exam("10-A test (moved)", c.room101, c.at(0, 13, 0), c.at(0, 14, 0), sections(c.sa))
 	edit.SupervisorUserID = &c.teacherB
-	moved, err := svc.Update(ctx, c.manager(), mine.ID, edit)
+	moved, err := svc.Update(ctx, c.manager(), DomainExams, mine.ID, edit)
 	if err != nil || moved.SupervisorName != "Ben Teacher" {
 		t.Fatalf("manager's edit = %+v, %v", moved, err)
 	}
 	// The author keeps the supervisor a manager assigned when editing
 	edit.Title = "10-A test (final)"
-	if _, err := svc.Update(ctx, a, mine.ID, edit); err != nil {
+	if _, err := svc.Update(ctx, a, DomainExams, mine.ID, edit); err != nil {
 		t.Errorf("the author's edit keeping the assigned supervisor: %v", err)
 	}
 
@@ -749,26 +749,31 @@ func TestBookersAreHeldToWhatTheyTeach(t *testing.T) {
 	draftIn := exam("Unannounced", c.hall, c.at(2, 9, 0), c.at(2, 10, 0), sections(c.sa))
 	draftIn.Status = StatusDraft
 	draft := mustCreate(t, svc, a, draftIn)
-	if _, err := svc.Get(ctx, b, draft.ID); !errors.Is(err, ErrNotFound) {
+	if _, err := svc.Get(ctx, b, DomainExams, draft.ID); !errors.Is(err, ErrNotFound) {
 		t.Errorf("another teacher read a draft: %v", err)
 	}
-	if _, err := svc.Cancel(ctx, b, draft.ID, CancelInput{}); !errors.Is(err, ErrNotFound) {
+	if _, err := svc.Cancel(ctx, b, DomainExams, draft.ID, CancelInput{}); !errors.Is(err, ErrNotFound) {
 		t.Errorf("another teacher cancelled a draft: %v", err)
 	}
-	board, err := svc.List(ctx, b, ScheduleFilter{Limit: MaxPageSize})
+	board, err := svc.List(ctx, b, DomainExams, ScheduleFilter{Limit: MaxPageSize})
 	if err != nil {
 		t.Fatalf("board: %v", err)
 	}
 	if slices.Contains(titles(board.Items), "Unannounced") || !slices.Contains(titles(board.Items), "10-A test (final)") {
 		t.Errorf("another teacher's board = %v", titles(board.Items))
 	}
-	if board, _ := svc.List(ctx, c.manager(), ScheduleFilter{Status: StatusDraft}); !slices.Equal(titles(board.Items), []string{"Unannounced"}) {
+	if board, _ := svc.List(ctx, c.manager(), DomainExams, ScheduleFilter{Status: StatusDraft}); !slices.Equal(titles(board.Items), []string{"Unannounced"}) {
 		t.Errorf("manager's drafts = %v", titles(board.Items))
 	}
 	// Booking without viewing: the board is the account's own bookings
-	bookOnly := Actor{InstitutionID: c.id, UserID: c.teacherB, Permissions: rbac.Of(rbac.SchedulingBook)}
-	if board, err := svc.List(ctx, bookOnly, ScheduleFilter{}); err != nil || len(board.Items) != 0 {
-		t.Errorf("a booker's own board = %v, %v", titles(board.Items), err)
+	bookOnly := Actor{InstitutionID: c.id, UserID: c.teacherB, Permissions: rbac.Of(rbac.ExamsBook)}
+	if board, err := svc.List(ctx, bookOnly, DomainExams, ScheduleFilter{}); err != nil || len(board.Items) != 0 {
+		t.Errorf("a booker's own board = %v, %v", board, err)
+	}
+	// Booking events is not booking exams
+	eventsOnly := Actor{InstitutionID: c.id, UserID: c.teacherB, Permissions: rbac.Of(rbac.SchedulingBook, rbac.SchedulingView)}
+	if _, err := svc.List(ctx, eventsOnly, DomainExams, ScheduleFilter{}); !errors.Is(err, ErrForbiddenScope) {
+		t.Errorf("scheduling.* read the exam board: %v", err)
 	}
 }
 
@@ -787,7 +792,7 @@ func TestPersonalSchedules(t *testing.T) {
 	duty.SupervisorUserID = &c.teacherA
 	mustCreate(t, svc, m, duty)
 	called := mustCreate(t, svc, m, exam("10-A called off", c.hall, c.at(3, 9, 0), c.at(3, 10, 0), sections(c.sa)))
-	if _, err := svc.Cancel(ctx, m, called.ID, CancelInput{Reason: "Holiday"}); err != nil {
+	if _, err := svc.Cancel(ctx, m, DomainExams, called.ID, CancelInput{Reason: "Holiday"}); err != nil {
 		t.Fatalf("cancel: %v", err)
 	}
 	draftIn := exam("10-A draft", c.hall, c.at(4, 9, 0), c.at(4, 10, 0), sections(c.sa))
@@ -795,7 +800,7 @@ func TestPersonalSchedules(t *testing.T) {
 	mustCreate(t, svc, m, draftIn)
 	held := mustCreate(t, svc, m, exam("10-A held",
 		c.room101, time.Now().Add(-2*time.Hour).In(ist).Format(time.RFC3339), time.Now().Add(-time.Hour).In(ist).Format(time.RFC3339), sections(c.sa)))
-	if _, err := svc.SetStatus(ctx, m, held.ID, StatusInput{Status: StatusCompleted}); err != nil {
+	if _, err := svc.SetStatus(ctx, m, DomainExams, held.ID, StatusInput{Status: StatusCompleted}); err != nil {
 		t.Fatalf("complete: %v", err)
 	}
 
@@ -816,7 +821,16 @@ func TestPersonalSchedules(t *testing.T) {
 		"manager": {m, nil, []string{"10-A called off", "10-A exam", "10-A held", "10-B exam", "Grade 9 exam", "Sports day"}},
 	}
 	for who, w := range want {
-		items := mine(t, svc, w.actor, w.ward)
+		// Each module lists its own: the exams, then the events
+		var items []ScheduledEventItem
+		for _, d := range []Domain{DomainExams, DomainEvents} {
+			for _, it := range mine(t, svc, w.actor, d, w.ward) {
+				if !d.Allows(it.EventType) {
+					t.Errorf("%s: the %s schedule lists the %s %q", who, d, it.EventType, it.Title)
+				}
+				items = append(items, it)
+			}
+		}
 		if got := titles(items); !slices.Equal(got, w.items) {
 			t.Errorf("%s: %v, want %v", who, got, w.items)
 		}
@@ -837,42 +851,50 @@ func TestPersonalSchedules(t *testing.T) {
 		}
 	}
 	// In time order, filtered by a window
-	items := mine(t, svc, c.student(c.stuA1User), nil)
+	items := mine(t, svc, c.student(c.stuA1User), DomainExams, nil)
 	for i := 1; i < len(items); i++ {
 		if items[i-1].StartsAt > items[i].StartsAt {
 			t.Errorf("out of order: %s before %s", items[i-1].StartsAt, items[i].StartsAt)
 		}
 	}
 	from := c.monday.AddDate(0, 0, 1)
-	page, err := svc.ListMy(ctx, c.student(c.stuA1User), MyScheduleFilter{From: &from})
-	if err != nil || !slices.Equal(titles(page.Items), []string{"10-A called off", "Sports day"}) {
+	page, err := svc.ListMy(ctx, c.student(c.stuA1User), DomainExams, MyScheduleFilter{From: &from})
+	if err != nil || !slices.Equal(titles(page.Items), []string{"10-A called off"}) {
 		t.Errorf("from Tuesday: %v, %v", titles(page.Items), err)
 	}
+	page, err = svc.ListMy(ctx, c.student(c.stuA1User), DomainEvents, MyScheduleFilter{From: &from})
+	if err != nil || !slices.Equal(titles(page.Items), []string{"Sports day"}) {
+		t.Errorf("events from Tuesday: %v, %v", titles(page.Items), err)
+	}
+	// A module's type filter takes its own types only
+	if _, err := svc.ListMy(ctx, c.student(c.stuA1User), DomainExams, MyScheduleFilter{EventType: TypeEvent}); !errors.Is(err, ErrValidation) {
+		t.Errorf("events asked of the exams schedule: %v", err)
+	}
 	// A guardian's wards are listed; another child is refused
-	page, err = svc.ListMy(ctx, c.parent(c.parentMulti), MyScheduleFilter{})
+	page, err = svc.ListMy(ctx, c.parent(c.parentMulti), DomainExams, MyScheduleFilter{})
 	if err != nil || len(page.Wards) != 2 {
 		t.Errorf("wards = %+v, %v", page.Wards, err)
 	}
-	if _, err := svc.ListMy(ctx, c.parent(c.parentMulti), MyScheduleFilter{WardID: &c.stu9}); !errors.Is(err, ErrValidation) {
+	if _, err := svc.ListMy(ctx, c.parent(c.parentMulti), DomainExams, MyScheduleFilter{WardID: &c.stu9}); !errors.Is(err, ErrValidation) {
 		t.Errorf("another child's schedule: %v", err)
 	}
-	if _, err := svc.ListMy(ctx, c.student(c.stuA1User), MyScheduleFilter{Status: StatusDraft}); !errors.Is(err, ErrValidation) {
+	if _, err := svc.ListMy(ctx, c.student(c.stuA1User), DomainExams, MyScheduleFilter{Status: StatusDraft}); !errors.Is(err, ErrValidation) {
 		t.Errorf("drafts asked for: %v", err)
 	}
 	// One booking, opened: only one on the account's own schedule
 	var bExam int64
-	for _, it := range mine(t, svc, m, nil) {
+	for _, it := range mine(t, svc, m, DomainExams, nil) {
 		if it.Title == "10-B exam" {
 			bExam = it.ID
 		}
 	}
-	if _, err := svc.Get(ctx, c.student(c.stuA1User), bExam); !errors.Is(err, ErrNotFound) {
+	if _, err := svc.Get(ctx, c.student(c.stuA1User), DomainExams, bExam); !errors.Is(err, ErrNotFound) {
 		t.Errorf("a student opened another section's exam: %v", err)
 	}
-	if got, err := svc.Get(ctx, c.student(c.stuB1User), bExam); err != nil || got.Title != "10-B exam" {
+	if got, err := svc.Get(ctx, c.student(c.stuB1User), DomainExams, bExam); err != nil || got.Title != "10-B exam" {
 		t.Errorf("a student's own exam = %+v, %v", got, err)
 	}
-	if _, err := svc.List(ctx, c.student(c.stuA1User), ScheduleFilter{}); !errors.Is(err, ErrForbiddenScope) {
+	if _, err := svc.List(ctx, c.student(c.stuA1User), DomainExams, ScheduleFilter{}); !errors.Is(err, ErrForbiddenScope) {
 		t.Errorf("a student read the board: %v", err)
 	}
 }
@@ -911,23 +933,23 @@ func TestScheduleHooksRunInTheBookingsTransaction(t *testing.T) {
 	}
 	// A new title is not a new plan; a new time is
 	renamed := exam("Physics paper 1", c.hall, c.at(0, 9, 0), c.at(0, 11, 0), sections(c.sa))
-	if _, err := svc.Update(ctx, m, item.ID, renamed); err != nil {
+	if _, err := svc.Update(ctx, m, DomainExams, item.ID, renamed); err != nil {
 		t.Fatalf("rename: %v", err)
 	}
 	moved := exam("Physics paper 1", c.hall, c.at(0, 13, 0), c.at(0, 15, 0), sections(c.sa))
-	if _, err := svc.Update(ctx, m, item.ID, moved); err != nil {
+	if _, err := svc.Update(ctx, m, DomainExams, item.ID, moved); err != nil {
 		t.Fatalf("move: %v", err)
 	}
 	if len(published) != 3 || published[1].Rescheduled || !published[2].Rescheduled {
 		t.Errorf("edits notified = %+v", published[1:])
 	}
-	if _, err := svc.SetStatus(ctx, m, draft.ID, StatusInput{Status: StatusScheduled}); err != nil {
+	if _, err := svc.SetStatus(ctx, m, DomainExams, draft.ID, StatusInput{Status: StatusScheduled}); err != nil {
 		t.Fatalf("confirm: %v", err)
 	}
 	if len(published) != 4 || published[3].EventID != draft.ID || published[3].Rescheduled {
 		t.Errorf("confirmation notified = %+v", published[3:])
 	}
-	if _, err := svc.Cancel(ctx, m, item.ID, CancelInput{Reason: "Clash with the fair"}); err != nil {
+	if _, err := svc.Cancel(ctx, m, DomainExams, item.ID, CancelInput{Reason: "Clash with the fair"}); err != nil {
 		t.Fatalf("cancel: %v", err)
 	}
 	if len(cancelled) != 1 || cancelled[0].Reason != "Clash with the fair" || cancelled[0].EventID != item.ID {
@@ -935,13 +957,13 @@ func TestScheduleHooksRunInTheBookingsTransaction(t *testing.T) {
 	}
 	draftIn.Title = "Dropped draft"
 	dropped := mustCreate(t, svc, m, draftIn)
-	if _, err := svc.Cancel(ctx, m, dropped.ID, CancelInput{}); err != nil || len(cancelled) != 1 {
+	if _, err := svc.Cancel(ctx, m, DomainExams, dropped.ID, CancelInput{}); err != nil || len(cancelled) != 1 {
 		t.Errorf("a draft's cancellation notified (%v): %+v", err, cancelled)
 	}
 
 	// A failing hook rolls the booking back
 	fail = errors.New("notifications are down")
-	if _, err := svc.Create(ctx, m, exam("Never booked", c.hall, c.at(5, 9, 0), c.at(5, 10, 0), sections(c.sa))); !errors.Is(err, fail) {
+	if _, err := svc.Create(ctx, m, DomainExams, exam("Never booked", c.hall, c.at(5, 9, 0), c.at(5, 10, 0), sections(c.sa))); !errors.Is(err, fail) {
 		t.Fatalf("create with a failing hook: %v", err)
 	}
 	var n int

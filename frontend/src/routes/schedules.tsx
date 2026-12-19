@@ -15,11 +15,11 @@ export const Route = createFileRoute("/schedules")({
   search: { middlewares: [retainSearchParams(["ward_id"])] },
   head: () => ({
     meta: [
-      { title: "Exams & Events — Classroom Suite" },
+      { title: "Campus Events & Venues — Classroom Suite" },
       {
         name: "description",
         content:
-          "Tests, exams and events booked into classrooms, exam halls and campus areas, with clash-free scheduling.",
+          "Campus events, classrooms, exam halls and campus areas, with clash-free venue scheduling.",
       },
     ],
   }),

@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -19,12 +20,14 @@ import (
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/dashboard"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/db"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/gradebook"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/homework"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/httpx"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/institution"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/rbac"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/role"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/scheduling"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/staff"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/storage"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/student"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/syllabus"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/timetable"
@@ -83,13 +86,44 @@ type app struct {
 	announcementsService *announcements.Service
 	// Tests, exams and events booked into venues
 	schedulingService *scheduling.Service
+	// Homework, submissions and learning resources, their files in store
+	homeworkService *homework.Service
+	store           storage.Store
 	// Writes sign-ins and refused requests to the audit trail in the
 	// background; closed on shutdown, before the pool
 	auditWriter *audit.AsyncWriter
 }
 
-func newApp(cfg config.Config, pool *pgxpool.Pool, logger *slog.Logger) *app {
+// appOption adjusts a new app.
+type appOption func(*app)
+
+// withStore keeps uploaded files in store.
+func withStore(store storage.Store) appOption { return func(a *app) { a.store = store } }
+
+// openStore is where uploaded files are kept: cfg.StorageDir, or in memory
+// when none is set (tests). A directory that cannot be opened leaves a store
+// that refuses every call, so uploads and downloads fail and the rest of the
+// API still serves.
+func openStore(cfg config.Config, logger *slog.Logger) storage.Store {
+	if strings.TrimSpace(cfg.StorageDir) == "" {
+		return storage.NewMemoryStore()
+	}
+	store, err := storage.NewLocalStore(cfg.StorageDir)
+	if err != nil {
+		logger.Error("file storage is unavailable", "dir", cfg.StorageDir, "error", err)
+		return storage.Unavailable(err)
+	}
+	return store
+}
+
+func newApp(cfg config.Config, pool *pgxpool.Pool, logger *slog.Logger, opts ...appOption) *app {
 	a := &app{cfg: cfg, pool: pool, logger: logger}
+	for _, opt := range opts {
+		opt(a)
+	}
+	if a.store == nil {
+		a.store = openStore(cfg, logger)
+	}
 	a.authService = auth.NewService(pool, cfg.JWTSecret)
 	a.roleService = role.NewService(pool)
 	a.academicService = academic.NewService(pool)
@@ -103,6 +137,10 @@ func newApp(cfg config.Config, pool *pgxpool.Pool, logger *slog.Logger) *app {
 	a.auditService = audit.NewService(pool)
 	a.announcementsService = announcements.NewService(pool)
 	a.schedulingService = scheduling.NewService(pool)
+	a.homeworkService = homework.NewService(pool, a.store, homework.Limits{
+		MaxUploadBytes:      cfg.MaxUploadBytes,
+		MaxInstitutionBytes: cfg.MaxInstitutionStorageBytes,
+	})
 	a.wireNotifications()
 	a.auditWriter = audit.NewAsyncWriter(pool, logger)
 	// A role edit reaches every session of the role on its next request, and a
@@ -123,8 +161,8 @@ func newApp(cfg config.Config, pool *pgxpool.Pool, logger *slog.Logger) *app {
 
 // wireNotifications has gradebook, attendance and scheduling raise their
 // alerts inside the transactions that release results, save registers and
-// confirm or cancel bookings, so an alert commits with its change, and a
-// rolled-back change leaves none.
+// confirm, cancel or delete bookings, so an alert commits with its change,
+// and a rolled-back change leaves none.
 func (a *app) wireNotifications() {
 	n := a.announcementsService
 	a.gradebookService.SetOnResultsPublished(func(ctx context.Context, q *db.Queries, ev gradebook.ResultsReleased) error {
@@ -157,6 +195,70 @@ func (a *app) wireNotifications() {
 	a.schedulingService.SetOnScheduleCancelled(func(ctx context.Context, q *db.Queries, sn scheduling.ScheduleNotice) error {
 		return n.NotifyScheduleCancelled(ctx, q, scheduleNotice(sn))
 	})
+	a.schedulingService.SetOnScheduleDeleted(n.WithdrawScheduleEvent)
+	a.homeworkService.SetOnAssignmentPublished(func(ctx context.Context, q *db.Queries, hn homework.AssignmentNotice) error {
+		return n.NotifyHomeworkAssignment(ctx, q, announcements.HomeworkAssignmentNotice{
+			InstitutionID: hn.InstitutionID, AssignmentID: hn.AssignmentID, AssignmentType: hn.AssignmentType,
+			Title: hn.Title, CourseName: hn.CourseName, DueAt: hn.DueAt, UTCOffsetMinutes: hn.UTCOffsetMinutes,
+			AudienceType: hn.AudienceType, Targets: homeworkTargets(hn.Targets), DueChanged: hn.DueChanged, SyncOnly: hn.SyncOnly, By: hn.By,
+		})
+	})
+	a.homeworkService.SetOnAssignmentWithdrawn(n.WithdrawHomeworkAssignment)
+	a.homeworkService.SetOnFeedback(func(ctx context.Context, q *db.Queries, fn homework.FeedbackNotice) error {
+		return n.NotifyHomeworkFeedback(ctx, q, announcements.HomeworkFeedbackNotice{
+			InstitutionID: fn.InstitutionID, AssignmentID: fn.AssignmentID, SubmissionID: fn.SubmissionID,
+			StudentID: fn.StudentID, AssignmentTitle: fn.AssignmentTitle, CourseName: fn.CourseName,
+			Returned: fn.Returned, Marks: fn.Marks, MaxMarks: fn.MaxMarks, By: fn.By,
+		})
+	})
+	a.homeworkService.SetOnResourcePublished(func(ctx context.Context, q *db.Queries, rn homework.ResourceNotice) error {
+		return n.NotifyLearningResource(ctx, q, announcements.LearningResourceNotice{
+			InstitutionID: rn.InstitutionID, ResourceID: rn.ResourceID, ResourceType: rn.ResourceType,
+			Title: rn.Title, CourseName: rn.CourseName, AudienceType: rn.AudienceType,
+			Targets: homeworkTargets(rn.Targets), SyncOnly: rn.SyncOnly, By: rn.By,
+		})
+	})
+	a.homeworkService.SetOnResourceWithdrawn(n.WithdrawLearningResource)
+}
+
+// homeworkTargets is homework's selectors as announcements addresses them.
+func homeworkTargets(in []homework.TargetRef) []announcements.TargetRef {
+	out := make([]announcements.TargetRef, len(in))
+	for i, t := range in {
+		out[i] = announcements.TargetRef{Type: t.Type, ID: t.ID}
+	}
+	return out
+}
+
+// fileTransfer reports whether a request moves a file: an upload, or a
+// download. Those run under FileTransferTimeout rather than RequestTimeout,
+// and are sent uncompressed (with their Content-Length).
+func fileTransfer(r *http.Request) bool {
+	const files = "/api/v1/homework/files"
+	p := r.URL.Path
+	return p == files || p == files+"/" || strings.HasPrefix(p, files+"/") && strings.HasSuffix(p, "/download")
+}
+
+// byRoute is normal for every request but a file transfer, which gets transfer.
+func byRoute(normal, transfer func(http.Handler) http.Handler) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		n, t := normal(next), transfer(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if fileTransfer(r) {
+				t.ServeHTTP(w, r)
+				return
+			}
+			n.ServeHTTP(w, r)
+		})
+	}
+}
+
+// transferTimeout is how long a file transfer may take.
+func (a *app) transferTimeout() time.Duration {
+	if a.cfg.FileTransferTimeout > a.cfg.RequestTimeout {
+		return a.cfg.FileTransferTimeout
+	}
+	return a.cfg.RequestTimeout
 }
 
 // scheduleNotice is a booking's notice as announcements words it.
@@ -205,6 +307,9 @@ func (a *app) router() http.Handler {
 	auditHandler := audit.NewHandler(a.auditService)
 	announcementsHandler := announcements.NewHandler(a.announcementsService)
 	schedulingHandler := scheduling.NewHandler(a.schedulingService)
+	eventsHandler := schedulingHandler.ForDomain(scheduling.DomainEvents)
+	examsHandler := schedulingHandler.ForDomain(scheduling.DomainExams)
+	homeworkHandler := homework.NewHandler(a.homeworkService, a.transferTimeout())
 
 	requireAuth := auth.AuthMiddleware(a.cfg.JWTSecret, auth.WithSessionValidator(a.authService))
 	// Every protected route declares the permissions it needs (see routePolicies
@@ -226,8 +331,9 @@ func (a *app) router() http.Handler {
 	r.Use(middleware.Recoverer)
 	r.Use(httpx.SecurityHeaders(a.cfg.IsProduction()))
 	r.Use(httpx.CORS(a.cfg.AllowedOrigins, !a.cfg.IsProduction()))
-	r.Use(middleware.Timeout(a.cfg.RequestTimeout))
-	r.Use(middleware.Compress(5))
+	// File transfers get longer, and are sent as they are
+	r.Use(byRoute(middleware.Timeout(a.cfg.RequestTimeout), middleware.Timeout(a.transferTimeout())))
+	r.Use(byRoute(middleware.Compress(5), func(next http.Handler) http.Handler { return next }))
 
 	// Liveness: the process is up
 	r.Get("/health", func(w http.ResponseWriter, r *http.Request) {
@@ -486,36 +592,109 @@ func (a *app) router() http.Handler {
 			r.Put("/{id}", announcementsHandler.UpdateBroadcast)
 			r.Post("/{id}/archive", announcementsHandler.ArchiveBroadcast)
 		})
-		// Tests, exams and events booked into classrooms and campus areas.
-		// Without scheduling.manage, an account books only for the sections
-		// and students it teaches, supervised by itself, and changes only its
-		// own bookings; without scheduling.view or scheduling.manage, the
-		// board holds it to its own (checked by the service)
+		// Campus events, and the classrooms, halls and areas every booking
+		// (event or exam) is made in. Without scheduling.manage, an account
+		// books events only for the sections and students it teaches,
+		// supervised by itself, and changes only its own; without
+		// scheduling.view or scheduling.manage, the board holds it to its own
+		// (checked by the service). Tests and exams are not reachable here.
 		r.Route("/schedules", func(r chi.Router) {
 			r.Use(requireAuth)
-			// The account's own schedule: its classes', its wards', its duties
+			// The account's own events: its classes', its wards', its duties
 			r.With(anyOf(rbac.SchedulingSelf, rbac.SchedulingView, rbac.SchedulingBook, rbac.SchedulingManage)).
-				Get("/my", schedulingHandler.MySchedule)
+				Get("/my", eventsHandler.MySchedule)
 			browse := anyOf(rbac.SchedulingView, rbac.SchedulingBook, rbac.SchedulingManage)
-			r.With(browse).Get("/venues", schedulingHandler.ListVenues)
-			r.With(browse).Get("/venues/availability", schedulingHandler.Availability)
+			r.With(browse).Get("/venues", eventsHandler.ListVenues)
+			r.With(browse).Get("/venues/availability", eventsHandler.Availability)
 			r.Group(func(r chi.Router) {
 				r.Use(perm(rbac.SchedulingManage))
 				r.Post("/venues", schedulingHandler.CreateVenue)
 				r.Put("/venues/{id}", schedulingHandler.UpdateVenue)
 				r.Patch("/venues/{id}/status", schedulingHandler.SetVenueStatus)
 			})
-			r.With(browse).Get("/", schedulingHandler.List)
+			r.With(browse).Get("/", eventsHandler.List)
 			r.Group(func(r chi.Router) {
 				r.Use(anyOf(rbac.SchedulingBook, rbac.SchedulingManage))
-				r.Get("/target-options", schedulingHandler.TargetOptions)
-				r.Post("/check-conflicts", schedulingHandler.CheckConflicts)
-				r.Post("/", schedulingHandler.Create)
-				r.Put("/{id}", schedulingHandler.Update)
-				r.Post("/{id}/cancel", schedulingHandler.Cancel)
-				r.Patch("/{id}/status", schedulingHandler.SetStatus)
+				r.Get("/target-options", eventsHandler.TargetOptions)
+				r.Post("/check-conflicts", eventsHandler.CheckConflicts)
+				r.Post("/", eventsHandler.Create)
+				r.Put("/{id}", eventsHandler.Update)
+				r.Post("/{id}/cancel", eventsHandler.Cancel)
+				r.Patch("/{id}/status", eventsHandler.SetStatus)
+				r.Delete("/{id}", eventsHandler.Delete)
 			})
-			r.With(browse).Get("/{id}", schedulingHandler.Get)
+			r.With(browse).Get("/{id}", eventsHandler.Get)
+		})
+		// Tests and examinations, booked into the same venues as events (an
+		// exam and an event never hold one room at once). Learners and
+		// guardians (exams.self) reach only their own exams and the summary;
+		// the board, venues, availability and every write need exams.view,
+		// exams.book or exams.manage. Without exams.manage, an account books
+		// only for what it teaches and changes or deletes only its own
+		// (checked by the service). Events are not reachable here.
+		r.Route("/exams", func(r chi.Router) {
+			r.Use(requireAuth)
+			own := anyOf(rbac.ExamsSelf, rbac.ExamsView, rbac.ExamsBook, rbac.ExamsManage)
+			browse := anyOf(rbac.ExamsView, rbac.ExamsBook, rbac.ExamsManage)
+			r.With(own).Get("/my", examsHandler.MySchedule)
+			r.With(own).Get("/summary", examsHandler.ExamSummary)
+			// The venue picker and hall availability, read-only: venues are
+			// managed under /schedules (scheduling.manage)
+			r.With(browse).Get("/venues", examsHandler.ListVenues)
+			r.With(browse).Get("/venues/availability", examsHandler.Availability)
+			r.With(browse).Get("/", examsHandler.List)
+			r.Group(func(r chi.Router) {
+				r.Use(anyOf(rbac.ExamsBook, rbac.ExamsManage))
+				r.Get("/target-options", examsHandler.TargetOptions)
+				r.Post("/check-conflicts", examsHandler.CheckConflicts)
+				r.Post("/", examsHandler.Create)
+				r.Put("/{id}", examsHandler.Update)
+				r.Post("/{id}/cancel", examsHandler.Cancel)
+				r.Patch("/{id}/status", examsHandler.SetStatus)
+				r.Delete("/{id}", examsHandler.Delete)
+			})
+			// One exam: its learners' and guardians' too, when it is theirs
+			r.With(own).Get("/{id}", examsHandler.Get)
+		})
+		// Homework, the work learners hand in, and learning resources.
+		// Learners and guardians (homework.self) read their own (a
+		// guardian, a ward's); only homework.submit hands work in, and only
+		// an enrolled learner's own. The board and library need
+		// homework.view, teach or manage; setting homework, sharing
+		// resources and grading need homework.teach (the sections and
+		// students the account teaches, its own assignments) or
+		// homework.manage. Files are downloaded by what they are attached
+		// to (checked by the service): ids reveal nothing.
+		r.Route("/homework", func(r chi.Router) {
+			r.Use(requireAuth)
+			own := anyOf(rbac.HomeworkSelf, rbac.HomeworkSubmit, rbac.HomeworkView, rbac.HomeworkTeach, rbac.HomeworkManage)
+			browse := anyOf(rbac.HomeworkView, rbac.HomeworkTeach, rbac.HomeworkManage)
+			teach := anyOf(rbac.HomeworkTeach, rbac.HomeworkManage)
+			r.With(own).Get("/summary", homeworkHandler.Summary)
+			r.With(own).Get("/my", homeworkHandler.My)
+			r.With(own).Get("/resources/my", homeworkHandler.MyResources)
+			r.With(own).Get("/files/{id}/download", homeworkHandler.Download)
+			r.With(anyOf(rbac.HomeworkSubmit, rbac.HomeworkTeach, rbac.HomeworkManage)).Post("/files", homeworkHandler.Upload)
+			r.With(browse).Get("/", homeworkHandler.List)
+			r.With(browse).Get("/resources", homeworkHandler.ListResources)
+			r.With(perm(rbac.HomeworkSubmit)).Put("/{id}/submission", homeworkHandler.SaveSubmission)
+			r.Group(func(r chi.Router) {
+				r.Use(teach)
+				r.Get("/options", homeworkHandler.Options)
+				r.Post("/", homeworkHandler.Create)
+				r.Put("/{id}", homeworkHandler.Update)
+				r.Patch("/{id}/status", homeworkHandler.SetStatus)
+				r.Delete("/{id}", homeworkHandler.Delete)
+				r.Get("/{id}/submissions", homeworkHandler.Submissions)
+				r.Get("/{id}/submissions/{submission_id}", homeworkHandler.Submission)
+				r.Post("/{id}/submissions/{submission_id}/grade", homeworkHandler.Grade)
+				r.Post("/resources", homeworkHandler.CreateResource)
+				r.Put("/resources/{id}", homeworkHandler.UpdateResource)
+				r.Patch("/resources/{id}/status", homeworkHandler.SetResourceStatus)
+				r.Delete("/resources/{id}", homeworkHandler.DeleteResource)
+			})
+			r.With(own).Get("/resources/{id}", homeworkHandler.GetResource)
+			r.With(own).Get("/{id}", homeworkHandler.Get)
 		})
 		// The institution's audit trail: who did what, and every refused request
 		r.Route("/audit-logs", func(r chi.Router) {

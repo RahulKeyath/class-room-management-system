@@ -1872,6 +1872,78 @@ func (q *Queries) SearchTargetUsers(ctx context.Context, arg SearchTargetUsersPa
 	return items, nil
 }
 
+const syncExistingDedupedAnnouncement = `-- name: SyncExistingDedupedAnnouncement :one
+WITH prior AS (
+    SELECT p.status
+    FROM announcements p
+    WHERE p.institution_id = $10::INT
+      AND p.dedupe_key = $11::TEXT
+      AND p.dedupe_key <> ''
+)
+UPDATE announcements a
+SET author_user_id = $1::BIGINT,
+    kind = $2::TEXT,
+    category = $3::TEXT,
+    priority = $4::TEXT,
+    title = $5::TEXT,
+    body = $6::TEXT,
+    audience_type = $7::TEXT,
+    recipient_group = $8::TEXT,
+    link_path = $9::TEXT,
+    publish_at = CASE WHEN a.status = 'archived' THEN date_trunc('milliseconds', NOW()) ELSE a.publish_at END,
+    status = 'published',
+    archived_at = NULL,
+    expires_at = NULL,
+    pinned = FALSE,
+    updated_at = NOW()
+WHERE a.institution_id = $10::INT
+  AND a.dedupe_key = $11::TEXT
+  AND a.dedupe_key <> ''
+RETURNING a.id, COALESCE((SELECT prior.status FROM prior), '')::TEXT AS prior_status
+`
+
+type SyncExistingDedupedAnnouncementParams struct {
+	AuthorUserID   pgtype.Int8 `json:"author_user_id"`
+	Kind           string      `json:"kind"`
+	Category       string      `json:"category"`
+	Priority       string      `json:"priority"`
+	Title          string      `json:"title"`
+	Body           string      `json:"body"`
+	AudienceType   string      `json:"audience_type"`
+	RecipientGroup string      `json:"recipient_group"`
+	LinkPath       string      `json:"link_path"`
+	InstitutionID  int32       `json:"institution_id"`
+	DedupeKey      string      `json:"dedupe_key"`
+}
+
+type SyncExistingDedupedAnnouncementRow struct {
+	ID          int64  `json:"id"`
+	PriorStatus string `json:"prior_status"`
+}
+
+// UpsertDedupedAnnouncement for an alert that must exist already: it takes
+// the new wording (an archived one comes back as new, as the upsert brings
+// it back), but a key never raised inserts nothing and returns no row, so a
+// change its recipients were never told of stays silent.
+func (q *Queries) SyncExistingDedupedAnnouncement(ctx context.Context, arg SyncExistingDedupedAnnouncementParams) (SyncExistingDedupedAnnouncementRow, error) {
+	row := q.db.QueryRow(ctx, syncExistingDedupedAnnouncement,
+		arg.AuthorUserID,
+		arg.Kind,
+		arg.Category,
+		arg.Priority,
+		arg.Title,
+		arg.Body,
+		arg.AudienceType,
+		arg.RecipientGroup,
+		arg.LinkPath,
+		arg.InstitutionID,
+		arg.DedupeKey,
+	)
+	var i SyncExistingDedupedAnnouncementRow
+	err := row.Scan(&i.ID, &i.PriorStatus)
+	return i, err
+}
+
 const updateAnnouncement = `-- name: UpdateAnnouncement :one
 UPDATE announcements
 SET category = $1::TEXT,

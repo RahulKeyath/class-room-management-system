@@ -14,9 +14,7 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
-  EVENT_TYPES,
   SCHEDULE_STATUSES,
-  api,
   apiErrorMessage,
   type EventType,
   type ScheduleBoardParams,
@@ -33,6 +31,7 @@ import { cn } from "@/lib/utils";
 import { sameInstitutionPlaceholder } from "@/modules/announcements/lib";
 import { SearchField } from "@/modules/announcements/components/search-field";
 import { useDebouncedValue } from "@/modules/students/lib";
+import { useSchedulingDomain } from "../domain";
 import {
   EVENT_TYPE_LABELS,
   STATUS_LABELS,
@@ -46,10 +45,10 @@ const PAGE_SIZE = 25;
 const ALL = "all";
 
 /**
- * The institution's bookings in time order (an account that only books sees
- * its own): from today on unless a range of days is chosen, narrowed by
- * search, type, status and venue. A change of filter keeps the last results
- * on screen until the new ones arrive.
+ * The module's bookings in time order (an account that only books sees its
+ * own): from today on unless a range of days is chosen, narrowed by search,
+ * type (where the module books more than one), status and venue. A change of
+ * filter keeps the last results on screen until the new ones arrive.
  */
 export function ScheduleBoard({
   onOpen,
@@ -57,6 +56,7 @@ export function ScheduleBoard({
   onOpen: (item: ScheduledEventItem) => void;
 }) {
   const { user } = useAuth();
+  const domain = useSchedulingDomain();
   const [search, setSearch] = useState("");
   const q = useDebouncedValue(search.trim(), 300);
   const [fromDate, setFromDate] = useState("");
@@ -66,8 +66,8 @@ export function ScheduleBoard({
   const [venueId, setVenueId] = useState(ALL);
 
   const venues = useQuery({
-    queryKey: scheduleKeys.venues(user.institution_id, "all"),
-    queryFn: () => api.getVenues({ status: "all" }),
+    queryKey: scheduleKeys.venues(user.institution_id, domain.key, "all"),
+    queryFn: () => domain.client.venues({ status: "all" }),
     staleTime: 60_000,
   });
 
@@ -94,9 +94,9 @@ export function ScheduleBoard({
     venue_id: venueId === ALL ? undefined : Number(venueId),
   };
   const list = useInfiniteQuery({
-    queryKey: scheduleKeys.board(user.institution_id, params),
+    queryKey: scheduleKeys.board(user.institution_id, domain.key, params),
     queryFn: async ({ pageParam }) => ({
-      ...(await api.getScheduleBoard({
+      ...(await domain.client.board({
         ...params,
         limit: PAGE_SIZE,
         cursor: pageParam,
@@ -125,19 +125,21 @@ export function ScheduleBoard({
           className="lg:w-72"
         />
         <div className="flex flex-wrap gap-2">
-          <Select value={type} onValueChange={(v) => setType(v as EventType)}>
-            <SelectTrigger aria-label="Type" className="h-9 w-32">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value={ALL}>Every type</SelectItem>
-              {EVENT_TYPES.map((t) => (
-                <SelectItem key={t} value={t}>
-                  {EVENT_TYPE_LABELS[t]}s
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          {domain.types.length > 1 && (
+            <Select value={type} onValueChange={(v) => setType(v as EventType)}>
+              <SelectTrigger aria-label="Type" className="h-9 w-32">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={ALL}>Every type</SelectItem>
+                {domain.types.map((t) => (
+                  <SelectItem key={t} value={t}>
+                    {EVENT_TYPE_LABELS[t]}s
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
           <Select
             value={status}
             onValueChange={(v) => setStatus(v as ScheduleStatus)}
@@ -203,7 +205,7 @@ export function ScheduleBoard({
           <p className="mt-1 max-w-sm text-sm text-muted-foreground">
             {shownFiltered
               ? "Try another search, range of days, type or venue."
-              : "Booked tests, exams and events will be listed here."}
+              : `Booked ${domain.copy.plural} will be listed here.`}
           </p>
         </div>
       ) : (

@@ -128,13 +128,64 @@ export async function fetchFile(
   if (!response.ok) {
     await failed(response, endpoint, token);
   }
-  const disposition = response.headers.get("Content-Disposition") ?? "";
-  const name = disposition.match(/filename="?([^";]+)"?/i)?.[1];
   return {
     blob: await response.blob(),
-    filename: name || fallbackName,
+    filename:
+      dispositionFilename(response.headers.get("Content-Disposition")) ||
+      fallbackName,
     headers: response.headers,
   };
+}
+
+/**
+ * The file name a Content-Disposition header gives: its RFC 5987 form
+ * (filename*=UTF-8''…, for a name beyond ASCII) when present, else its
+ * plain one. Path separators are never kept.
+ */
+export function dispositionFilename(header: string | null): string {
+  if (!header) return "";
+  let name = "";
+  const extended = header.match(/filename\*\s*=\s*([\w-]+)'[^']*'([^;]+)/i);
+  if (extended) {
+    try {
+      name = decodeURIComponent(extended[2].trim());
+    } catch {
+      name = "";
+    }
+  }
+  if (!name) {
+    name =
+      header
+        .match(/filename\s*=\s*"((?:[^"\\]|\\.)*)"/i)?.[1]
+        ?.replace(/\\(.)/g, "$1") ??
+      header.match(/filename\s*=\s*([^;"\s]+)/i)?.[1] ??
+      "";
+  }
+  return name.replace(/[\\/]/g, "_").trim();
+}
+
+/**
+ * Uploads a multipart form (a file) as the signed-in account. The browser
+ * sets the Content-Type, with the form's boundary: none is given here.
+ * Failures are handled as fetchAPI handles them.
+ */
+export async function uploadFile<T>(
+  endpoint: string,
+  formData: FormData,
+  init?: { signal?: AbortSignal },
+): Promise<T> {
+  const token = getAuthToken();
+  const response = await fetch(`${API_BASE_URL}${endpoint}`, {
+    method: "POST",
+    body: formData,
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+    signal: init?.signal,
+  });
+  if (!response.ok) {
+    await failed(response, endpoint, token);
+  }
+  const text = await response.text();
+  return (text ? JSON.parse(text) : null) as T;
 }
 
 // Extracts the `error` field of a failed API call, falling back to the raw message

@@ -13,8 +13,6 @@ import {
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
-  EVENT_TYPES,
-  api,
   apiErrorMessage,
   type EventType,
   type MyScheduleParams,
@@ -23,10 +21,11 @@ import {
 import { useAuth } from "@/lib/auth-context";
 import { cn } from "@/lib/utils";
 import { sameInstitutionPlaceholder } from "@/modules/announcements/lib";
+import { useSchedulingDomain } from "../domain";
 import {
   EVENT_TYPE_LABELS,
   dayStartISO,
-  formatDay,
+  groupByDay,
   localYmd,
   scheduleKeys,
 } from "../lib";
@@ -36,7 +35,7 @@ const PAGE_SIZE = 25;
 const ALL_WARDS = "all";
 
 /**
- * The account's own tests, exams and events, in time order and grouped by
+ * The account's own bookings of the module, in time order and grouped by
  * day: its classes', its wards' (one at a time, or all of them) and the
  * duties assigned to it. Upcoming by default; cancelled and completed ones
  * stay, marked as such.
@@ -52,6 +51,7 @@ export function MySchedule({
   onOpen: (item: ScheduledEventItem) => void;
 }) {
   const { user } = useAuth();
+  const domain = useSchedulingDomain();
   const [upcoming, setUpcoming] = useState(true);
   const [type, setType] = useState<EventType | "all">("all");
   // From the start of today, so what is under way still shows
@@ -62,9 +62,9 @@ export function MySchedule({
     ward_id: wardId,
   };
   const list = useInfiniteQuery({
-    queryKey: scheduleKeys.my(user.institution_id, params),
+    queryKey: scheduleKeys.my(user.institution_id, domain.key, params),
     queryFn: ({ pageParam }) =>
-      api.getMySchedule({ ...params, limit: PAGE_SIZE, cursor: pageParam }),
+      domain.client.my({ ...params, limit: PAGE_SIZE, cursor: pageParam }),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => (last.has_more ? last.next_cursor : undefined),
     staleTime: 30_000,
@@ -78,17 +78,7 @@ export function MySchedule({
   const stale = list.isPlaceholderData;
 
   // Grouped by the viewer's local day, in order
-  const days = useMemo(() => {
-    const out: { day: string; label: string; items: ScheduledEventItem[] }[] =
-      [];
-    for (const it of items) {
-      const day = localYmd(new Date(it.starts_at));
-      if (out.at(-1)?.day !== day)
-        out.push({ day, label: formatDay(it.starts_at), items: [] });
-      out.at(-1)!.items.push(it);
-    }
-    return out;
-  }, [items]);
+  const days = useMemo(() => groupByDay(items), [items]);
 
   return (
     <div className="space-y-4">
@@ -120,22 +110,24 @@ export function MySchedule({
               </button>
             ))}
           </div>
-          <Select
-            value={type}
-            onValueChange={(v) => setType(v as EventType | "all")}
-          >
-            <SelectTrigger aria-label="Type" className="h-9 w-36">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">Every type</SelectItem>
-              {EVENT_TYPES.map((t) => (
-                <SelectItem key={t} value={t}>
-                  {EVENT_TYPE_LABELS[t]}s
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          {domain.types.length > 1 && (
+            <Select
+              value={type}
+              onValueChange={(v) => setType(v as EventType | "all")}
+            >
+              <SelectTrigger aria-label="Type" className="h-9 w-36">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">Every type</SelectItem>
+                {domain.types.map((t) => (
+                  <SelectItem key={t} value={t}>
+                    {EVENT_TYPE_LABELS[t]}s
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
         </div>
         {/* One child needs no choosing; their schedule is the account's */}
         {wards.length > 1 && (
@@ -195,9 +187,10 @@ export function MySchedule({
             {upcoming ? "Nothing coming up" : "Nothing scheduled"}
           </p>
           <p className="mt-1 max-w-sm text-sm text-muted-foreground">
-            Tests, exams and events for{" "}
-            {wards.length > 0 ? "your children" : "you"} will be listed here,
-            with where and when.
+            {domain.copy.plural.charAt(0).toUpperCase() +
+              domain.copy.plural.slice(1)}{" "}
+            for {wards.length > 0 ? "your children" : "you"} will be listed
+            here, with where and when.
           </p>
         </div>
       ) : (

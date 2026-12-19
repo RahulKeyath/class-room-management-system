@@ -28,10 +28,10 @@ func TestSharedScheduleSQLBlocksAreIdentical(t *testing.T) {
 	}
 	src := string(raw)
 	copies := map[string]int{
-		// ListMyScheduledEventsCursor, CheckScheduledEventVisible
-		"schedule_actor_scope": 2,
-		"schedule_candidates":  2,
-		"schedule_eligibility": 2,
+		// ListMyScheduledEventsCursor, CheckScheduledEventVisible, GetMyExamSummary
+		"schedule_actor_scope": 3,
+		"schedule_candidates":  3,
+		"schedule_eligibility": 3,
 		// GetScheduledEventByID, ListScheduledEventsCursor, ListMyScheduledEventsCursor
 		"schedule_event_columns": 3,
 	}
@@ -235,17 +235,84 @@ func TestCheckBookerScope(t *testing.T) {
 
 func TestMayChange(t *testing.T) {
 	author := pgtype.Int8{Int64: 2, Valid: true}
-	if !mayChange(actorWith(1, rbac.SchedulingManage), author) {
-		t.Error("a manager may not change another's booking")
+	for _, d := range []Domain{DomainExams, DomainEvents} {
+		g := d.grants()
+		if !mayChange(actorWith(1, g.manage), d, author) {
+			t.Errorf("%s: a manager may not change another's booking", d)
+		}
+		if !mayChange(actorWith(2, g.book), d, author) {
+			t.Errorf("%s: an author may not change their own booking", d)
+		}
+		if mayChange(actorWith(3, g.book), d, author) || mayChange(actorWith(2, g.view), d, author) {
+			t.Errorf("%s: another booker, or a viewer, may change it", d)
+		}
+		if mayChange(actorWith(2, g.book), d, pgtype.Int8{}) {
+			t.Errorf("%s: a booking whose author is gone is anyone's", d)
+		}
 	}
-	if !mayChange(actorWith(2, rbac.SchedulingBook), author) {
-		t.Error("an author may not change their own booking")
+	// One domain's grants reach nothing of the other's
+	if mayChange(actorWith(1, rbac.SchedulingManage), DomainExams, author) || mayChange(actorWith(2, rbac.SchedulingBook), DomainExams, author) {
+		t.Error("scheduling.* changes exams")
 	}
-	if mayChange(actorWith(3, rbac.SchedulingBook), author) || mayChange(actorWith(2, rbac.SchedulingView), author) {
-		t.Error("another booker, or a viewer, may change it")
+	if mayChange(actorWith(1, rbac.ExamsManage), DomainEvents, author) || mayChange(actorWith(2, rbac.ExamsBook), DomainEvents, author) {
+		t.Error("exams.* changes events")
 	}
-	if mayChange(actorWith(2, rbac.SchedulingBook), pgtype.Int8{}) {
-		t.Error("a booking whose author is gone is anyone's")
+	if mayChange(actorWith(1, rbac.ExamsManage, rbac.SchedulingManage), Domain("all"), author) {
+		t.Error("an unknown domain grants something")
+	}
+}
+
+func TestDomains(t *testing.T) {
+	cases := []struct {
+		eventType string
+		domain    Domain
+	}{{TypeTest, DomainExams}, {TypeExam, DomainExams}, {TypeEvent, DomainEvents}}
+	for _, c := range cases {
+		if got := DomainOf(c.eventType); got != c.domain {
+			t.Errorf("DomainOf(%s) = %s, want %s", c.eventType, got, c.domain)
+		}
+		if !c.domain.Allows(c.eventType) {
+			t.Errorf("%s does not allow %s", c.domain, c.eventType)
+		}
+		other := DomainExams
+		if c.domain == DomainExams {
+			other = DomainEvents
+		}
+		if other.Allows(c.eventType) {
+			t.Errorf("%s allows %s", other, c.eventType)
+		}
+		if err := checkType(other, c.eventType); !errors.Is(err, ErrValidation) {
+			t.Errorf("checkType(%s, %s) = %v", other, c.eventType, err)
+		}
+	}
+	if err := checkDomain(""); !errors.Is(err, ErrValidation) {
+		t.Errorf("the empty domain was accepted: %v", err)
+	}
+	// Types is a copy: a caller cannot widen a domain
+	types := DomainExams.Types()
+	types[0] = TypeEvent
+	if DomainExams.Allows(TypeEvent) {
+		t.Error("DomainExams.Types() shares its slice")
+	}
+
+	student := actorWith(5, rbac.ExamsSelf, rbac.SchedulingSelf)
+	if !hasSchedule(student, DomainExams) || canBrowse(student, DomainExams) || canBook(student, DomainExams) {
+		t.Error("exams.self reaches more than the account's own exams")
+	}
+	coordinator := actorWith(6, rbac.ExamsView, rbac.ExamsManage)
+	if !canManage(coordinator, DomainExams) || canBrowse(coordinator, DomainEvents) || canManage(coordinator, DomainEvents) {
+		t.Error("an exam coordinator reaches events")
+	}
+	booker := actorWith(7, rbac.ExamsBook)
+	if !canBrowse(booker, DomainExams) || seesWholeBoard(booker, DomainExams) {
+		t.Error("a booker without exams.view sees the whole exam board")
+	}
+	reveal := revealFor(coordinator)
+	if !reveal(TypeExam) || !reveal(TypeTest) || reveal(TypeEvent) {
+		t.Error("an exam coordinator is shown events in full")
+	}
+	if reservedTitle(TypeEvent) != ReservedCampusEvent || reservedTitle(TypeTest) != ReservedExamination {
+		t.Error("reserved titles")
 	}
 }
 
@@ -327,5 +394,27 @@ func TestWriteServiceError(t *testing.T) {
 	}
 	if !errors.Is(cases[0].err, ErrConflict) {
 		t.Error("a ConflictError is not ErrConflict")
+	}
+}
+
+// "Today" is the viewer's own day, whatever the server's zone
+func TestDayWindow(t *testing.T) {
+	// 20:00 UTC on 7 Dec is already 8 Dec at UTC+05:30, and still 7 Dec at UTC-05:00
+	now := time.Date(2026, 12, 7, 20, 0, 0, 0, time.UTC)
+	start, end, week := dayWindow(now, 330)
+	if want := time.Date(2026, 12, 7, 18, 30, 0, 0, time.UTC); !start.Equal(want) || !end.Equal(want.Add(24*time.Hour)) {
+		t.Errorf("UTC+05:30 day = [%v, %v)", start, end)
+	}
+	// The week is seven whole local days from the start of today, as the
+	// board's "This week" window: not seven days from now
+	if want := time.Date(2026, 12, 14, 18, 30, 0, 0, time.UTC); !week.Equal(want) {
+		t.Errorf("week end = %v, want %v", week, want)
+	}
+	start, end, _ = dayWindow(now, -300)
+	if want := time.Date(2026, 12, 7, 5, 0, 0, 0, time.UTC); !start.Equal(want) || !end.Equal(want.Add(24*time.Hour)) {
+		t.Errorf("UTC-05:00 day = [%v, %v)", start, end)
+	}
+	if start.Location() != time.UTC {
+		t.Errorf("the window is not in UTC: %v", start.Location())
 	}
 }

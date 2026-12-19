@@ -259,3 +259,69 @@ func TestCursors(t *testing.T) {
 		t.Error("clip")
 	}
 }
+
+// A booking's alert opens the page of its own module, and says so: a test
+// or exam opens itself there
+func TestScheduleAlertLinks(t *testing.T) {
+	for _, c := range []struct {
+		eventType  string
+		id         int64
+		path, page string
+	}{
+		{"test", 42, "/exams?event=42", "Exams"},
+		{"exam", 9007199254740991, "/exams?event=9007199254740991", "Exams"},
+		{"exam", 0, "/exams", "Exams"},
+		{"test", -1, "/exams", "Exams"},
+		{"event", 7, "/schedules", "Events"},
+		{"event", 0, "/schedules", "Events"},
+	} {
+		if path, page := scheduleLink(c.eventType, c.id); path != c.path || page != c.page {
+			t.Errorf("scheduleLink(%s, %d) = %s, %s; want %s, %s", c.eventType, c.id, path, page, c.path, c.page)
+		}
+	}
+}
+
+// Homework alerts open the homework page on what they are about, in the
+// query forms the portal's deep links accept
+func TestHomeworkAlertLinks(t *testing.T) {
+	for _, c := range []struct {
+		got, want string
+	}{
+		{HomeworkAssignmentLink(42), "/homework?assignment=42"},
+		{HomeworkAssignmentLink(9007199254740991), "/homework?assignment=9007199254740991"},
+		{HomeworkAssignmentLink(0), "/homework"},
+		{LearningResourceLink(7), "/homework?resource=7"},
+		{LearningResourceLink(-3), "/homework"},
+	} {
+		if c.got != c.want {
+			t.Errorf("link %s, want %s", c.got, c.want)
+		}
+	}
+	if key := homeworkFeedbackKey(5); key != "homework_feedback:5" {
+		t.Errorf("feedback key %s", key)
+	}
+	if key := homeworkAssignmentKey(5); key != "homework_assignment:5" {
+		t.Errorf("assignment key %s", key)
+	}
+	if key := learningResourceKey(5); key != "learning_resource:5" {
+		t.Errorf("resource key %s", key)
+	}
+}
+
+func TestHomeworkAlertWording(t *testing.T) {
+	due := time.Date(2027, 1, 8, 11, 30, 0, 0, time.UTC)
+	if got, want := homeworkDue(due, 330), "Friday, 8 January 2027, 17:00 (UTC+05:30)"; got != want {
+		t.Errorf("due %q, want %q", got, want)
+	}
+	if got, want := homeworkDue(due, -300), "Friday, 8 January 2027, 06:30 (UTC-05:00)"; got != want {
+		t.Errorf("due %q, want %q", got, want)
+	}
+	if got := homeworkDue(due, 0); got != "Friday, 8 January 2027, 11:30 (UTC)" {
+		t.Errorf("due %q", got)
+	}
+	for v, want := range map[float64]string{8: "8", 7.5: "7.5", 7.25: "7.25", 0: "0", 100: "100"} {
+		if got := formatMarks(v); got != want {
+			t.Errorf("formatMarks(%v) = %q, want %q", v, got, want)
+		}
+	}
+}

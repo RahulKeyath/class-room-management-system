@@ -1,6 +1,13 @@
 import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, Loader2, Pencil, Send, XCircle } from "lucide-react";
+import {
+  CheckCircle2,
+  Loader2,
+  Pencil,
+  Send,
+  Trash2,
+  XCircle,
+} from "lucide-react";
 import { toast } from "sonner";
 
 import {
@@ -25,9 +32,10 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet";
 import { Textarea } from "@/components/ui/textarea";
-import { api, apiErrorMessage, type ScheduledEventItem } from "@/lib/api";
+import { apiErrorMessage, type ScheduledEventItem } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { NOTIFICATIONS_KEY } from "@/modules/announcements/lib";
+import { useSchedulingDomain } from "../domain";
 import {
   EVENT_TYPE_CLASSES,
   EVENT_TYPE_LABELS,
@@ -35,11 +43,21 @@ import {
   STATUS_CLASSES,
   STATUS_LABELS,
   VENUE_TYPE_LABELS,
+  formatDuration,
   formatRange,
   hasStarted,
   targetSummary,
   venuePlace,
 } from "../lib";
+
+// The viewer's own zone, which every time on the sheet is shown in
+const VIEWER_ZONE = (() => {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone;
+  } catch {
+    return "";
+  }
+})();
 
 const MAX_REASON = 255;
 
@@ -59,9 +77,11 @@ function Row({
 }
 
 /**
- * One booking in full: its exact day and times, venue, course, supervisor
- * and audience. An account that may change it (can_edit) edits, confirms a
- * draft, marks a held booking completed, or cancels it with a reason.
+ * One booking in full: its exact day, times and length, venue, course,
+ * supervisor and audience. An account that may change it (can_edit) edits,
+ * confirms a draft, marks a held booking completed, or cancels it with a
+ * reason; one that may delete it (can_delete) removes it for good, which
+ * retracts its notification.
  */
 export function EventDetailSheet({
   item,
@@ -73,12 +93,44 @@ export function EventDetailSheet({
   onEdit: (item: ScheduledEventItem) => void;
 }) {
   const client = useQueryClient();
+  const domain = useSchedulingDomain();
+  const { noun, Noun } = domain.copy;
   // What the last action returned, while the lists refresh
   const [updated, setUpdated] = useState<ScheduledEventItem | null>(null);
-  const shown = updated && updated.id === item?.id ? updated : item;
   const [cancelling, setCancelling] = useState(false);
   const [reason, setReason] = useState("");
   const [notify, setNotify] = useState(true);
+  const [deleting, setDeleting] = useState(false);
+  const reset = () => {
+    setUpdated(null);
+    setCancelling(false);
+    setReason("");
+    setNotify(true);
+    setDeleting(false);
+  };
+
+  // The sheet stays mounted: whatever it held is forgotten as soon as it is
+  // given another booking, a newer copy of it, or none (closed), so neither
+  // a result nor a half-written cancellation outlives the booking it was for
+  const itemKey = item ? `${item.id}:${item.updated_at}` : null;
+  const [trackedKey, setTrackedKey] = useState(itemKey);
+  if (trackedKey !== itemKey) {
+    setTrackedKey(itemKey);
+    reset();
+  }
+  // The last result stands for the booking only while it is the same one
+  // and at least as fresh as what the page holds
+  const shown =
+    updated &&
+    item &&
+    updated.id === item.id &&
+    Date.parse(updated.updated_at) >= Date.parse(item.updated_at)
+      ? updated
+      : item;
+  const close = () => {
+    reset();
+    onClose();
+  };
 
   const refresh = (next: ScheduledEventItem) => {
     setUpdated(next);
@@ -87,10 +139,14 @@ export function EventDetailSheet({
   };
   const status = useMutation({
     mutationFn: (to: "scheduled" | "completed") =>
-      api.setScheduledEventStatus(shown!.id, to),
+      domain.client.setStatus(shown!.id, to),
     onSuccess: (next) => {
       toast.success(
-        next.status === "completed" ? "Marked completed" : "Booking confirmed",
+        next.status === "completed"
+          ? "Marked completed"
+          : domain.key === "exams"
+            ? `${Noun} published`
+            : "Booking confirmed",
       );
       refresh(next);
     },
@@ -100,8 +156,7 @@ export function EventDetailSheet({
       }),
   });
   const cancel = useMutation({
-    mutationFn: () =>
-      api.cancelScheduledEvent(shown!.id, reason.trim(), notify),
+    mutationFn: () => domain.client.cancel(shown!.id, reason.trim(), notify),
     onSuccess: (next) => {
       toast.success("Cancelled", {
         description:
@@ -119,11 +174,28 @@ export function EventDetailSheet({
       }),
   });
 
+  const remove = useMutation({
+    mutationFn: () => domain.client.remove(shown!.id),
+    onSuccess: () => {
+      toast.success(`${Noun} deleted`, {
+        description: "Its notification has been retracted.",
+      });
+      void client.invalidateQueries({ queryKey: SCHEDULES_KEY });
+      void client.invalidateQueries({ queryKey: NOTIFICATIONS_KEY });
+      close();
+    },
+    onError: (err) =>
+      toast.error("Could not delete it", {
+        description: apiErrorMessage(err),
+      }),
+  });
+
   const open = shown?.status === "draft" || shown?.status === "scheduled";
-  const busy = status.isPending || cancel.isPending;
+  const busy = status.isPending || cancel.isPending || remove.isPending;
+  const editable = Boolean(shown?.can_edit && open);
 
   return (
-    <Sheet open={item !== null} onOpenChange={(o) => !o && onClose()}>
+    <Sheet open={item !== null} onOpenChange={(o) => !o && close()}>
       <SheetContent className="w-full overflow-y-auto sm:max-w-lg">
         {shown && (
           <>
@@ -181,6 +253,16 @@ export function EventDetailSheet({
                   })}
                 </time>
               </Row>
+              <Row label="Duration">
+                <span className="tabular-nums" data-testid="event-duration">
+                  {formatDuration(shown.starts_at, shown.ends_at)}
+                </span>
+                {VIEWER_ZONE && (
+                  <span className="block text-xs text-muted-foreground">
+                    Times in {VIEWER_ZONE.replace(/_/g, " ")}
+                  </span>
+                )}
+              </Row>
               <Row label="Venue">
                 {shown.venue.name}
                 <span className="block text-xs text-muted-foreground">
@@ -201,7 +283,9 @@ export function EventDetailSheet({
                 <Row label="Assessment">{shown.assessment_title}</Row>
               )}
               {shown.supervisor_name && (
-                <Row label="Supervisor">{shown.supervisor_name}</Row>
+                <Row label={domain.copy.supervisor}>
+                  {shown.supervisor_name}
+                </Row>
               )}
               {shown.created_by_name && (
                 <Row label="Booked by">{shown.created_by_name}</Row>
@@ -225,17 +309,22 @@ export function EventDetailSheet({
               )}
             </dl>
 
-            {shown.can_edit && open && (
+            {(editable || shown.can_delete) && (
               <div className="mt-6 flex flex-wrap gap-2">
-                <Button
-                  variant="outline"
-                  className="gap-1.5"
-                  disabled={busy}
-                  onClick={() => onEdit(shown)}
-                >
-                  <Pencil className="h-4 w-4" /> Edit
-                </Button>
-                {shown.status === "draft" && (
+                {editable && (
+                  <Button
+                    variant="outline"
+                    className="gap-1.5"
+                    disabled={busy}
+                    onClick={() => {
+                      reset();
+                      onEdit(shown);
+                    }}
+                  >
+                    <Pencil className="h-4 w-4" /> Edit
+                  </Button>
+                )}
+                {editable && shown.status === "draft" && (
                   <Button
                     className="gap-1.5"
                     disabled={busy}
@@ -246,29 +335,79 @@ export function EventDetailSheet({
                     ) : (
                       <Send className="h-4 w-4" />
                     )}
-                    Confirm booking
+                    {domain.copy.confirm}
                   </Button>
                 )}
-                {shown.status === "scheduled" && hasStarted(shown) && (
+                {editable &&
+                  shown.status === "scheduled" &&
+                  hasStarted(shown) && (
+                    <Button
+                      variant="outline"
+                      className="gap-1.5"
+                      disabled={busy}
+                      onClick={() => status.mutate("completed")}
+                    >
+                      <CheckCircle2 className="h-4 w-4" /> Mark completed
+                    </Button>
+                  )}
+                {editable && (
                   <Button
                     variant="outline"
-                    className="gap-1.5"
+                    className="gap-1.5 text-destructive hover:text-destructive"
                     disabled={busy}
-                    onClick={() => status.mutate("completed")}
+                    onClick={() => setCancelling(true)}
                   >
-                    <CheckCircle2 className="h-4 w-4" /> Mark completed
+                    <XCircle className="h-4 w-4" /> Cancel {noun}
                   </Button>
                 )}
-                <Button
-                  variant="outline"
-                  className="gap-1.5 text-destructive hover:text-destructive"
-                  disabled={busy}
-                  onClick={() => setCancelling(true)}
-                >
-                  <XCircle className="h-4 w-4" /> Cancel event
-                </Button>
+                {shown.can_delete && (
+                  <Button
+                    variant="ghost"
+                    className="gap-1.5 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                    disabled={busy}
+                    onClick={() => setDeleting(true)}
+                  >
+                    <Trash2 className="h-4 w-4" /> Delete permanently
+                  </Button>
+                )}
               </div>
             )}
+
+            <AlertDialog
+              open={deleting}
+              onOpenChange={(o) =>
+                !o && !remove.isPending && setDeleting(false)
+              }
+            >
+              <AlertDialogContent>
+                <AlertDialogHeader>
+                  <AlertDialogTitle>
+                    Permanently delete “{shown.title}”?
+                  </AlertDialogTitle>
+                  <AlertDialogDescription>
+                    {domain.copy.deleteWarning}
+                  </AlertDialogDescription>
+                </AlertDialogHeader>
+                <AlertDialogFooter>
+                  <AlertDialogCancel disabled={remove.isPending}>
+                    Keep it
+                  </AlertDialogCancel>
+                  <AlertDialogAction
+                    className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+                    disabled={remove.isPending}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      remove.mutate();
+                    }}
+                  >
+                    {remove.isPending && (
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                    )}
+                    Delete permanently
+                  </AlertDialogAction>
+                </AlertDialogFooter>
+              </AlertDialogContent>
+            </AlertDialog>
 
             <AlertDialog
               open={cancelling}
@@ -281,7 +420,7 @@ export function EventDetailSheet({
                   <AlertDialogTitle>Cancel “{shown.title}”?</AlertDialogTitle>
                   <AlertDialogDescription>
                     {shown.status === "scheduled"
-                      ? `${shown.venue.name} is freed at once. It stays on schedules, marked cancelled.`
+                      ? `${shown.venue.name} is freed at once. It stays on ${domain.copy.listedOn}, marked cancelled.`
                       : "The draft will be cancelled and can no longer be edited."}
                   </AlertDialogDescription>
                 </AlertDialogHeader>
@@ -325,7 +464,7 @@ export function EventDetailSheet({
                     {cancel.isPending && (
                       <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                     )}
-                    Cancel event
+                    Cancel {noun}
                   </AlertDialogAction>
                 </AlertDialogFooter>
               </AlertDialogContent>

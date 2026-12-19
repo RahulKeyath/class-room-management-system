@@ -16,6 +16,8 @@ func validProduction() Config {
 		DBMaxConns:           25,
 		DBMinConns:           2,
 		RequestTimeout:       30 * time.Second,
+		StorageDir:           "/var/lib/crm/storage",
+		MaxUploadBytes:       MaxUploadCeiling,
 	}
 }
 
@@ -34,6 +36,11 @@ func TestValidateProduction(t *testing.T) {
 		"origin with path": func(c *Config) { c.AllowedOrigins = []string{"https://portal.example.edu/app"} },
 		"pool sizes":       func(c *Config) { c.DBMinConns = 30 },
 		"audit retention":  func(c *Config) { c.AuditRetentionMonths = -1 },
+		"no storage dir":   func(c *Config) { c.StorageDir = " " },
+		"no upload size":   func(c *Config) { c.MaxUploadBytes = 0 },
+		"upload too large": func(c *Config) { c.MaxUploadBytes = MaxUploadCeiling + 1 },
+		"storage quota":    func(c *Config) { c.MaxInstitutionStorageBytes = -1 },
+		"transfer timeout": func(c *Config) { c.FileTransferTimeout = -time.Second },
 	}
 	for name, mutate := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -55,7 +62,10 @@ func TestValidateProduction(t *testing.T) {
 }
 
 func TestValidateDevelopmentIsLenient(t *testing.T) {
-	c := Config{Env: "development", JWTSecret: DevJWTSecret, DatabaseURL: "postgres://x?sslmode=disable", DBMaxConns: 5, RequestTimeout: time.Second}
+	c := Config{
+		Env: "development", JWTSecret: DevJWTSecret, DatabaseURL: "postgres://x?sslmode=disable", DBMaxConns: 5, RequestTimeout: time.Second,
+		StorageDir: "./data/storage", MaxUploadBytes: 1 << 20,
+	}
 	if err := c.Validate(); err != nil {
 		t.Errorf("development config rejected: %v", err)
 	}
@@ -78,6 +88,14 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if c.AuditRetentionMonths != 24 {
 		t.Errorf("audit retention defaults to %d months, want 24", c.AuditRetentionMonths)
+	}
+	if c.StorageDir != "./data/storage" || c.MaxUploadBytes != 20<<20 || c.MaxInstitutionStorageBytes != 5120<<20 || c.FileTransferTimeout != 5*time.Minute {
+		t.Errorf("storage defaults: dir %q, upload %d, quota %d, transfer %s", c.StorageDir, c.MaxUploadBytes, c.MaxInstitutionStorageBytes, c.FileTransferTimeout)
+	}
+	t.Setenv("MAX_INSTITUTION_STORAGE_MB", "0")
+	t.Setenv("MAX_UPLOAD_BYTES", "1048576")
+	if c := Load(); c.MaxInstitutionStorageBytes != 0 || c.MaxUploadBytes != 1<<20 {
+		t.Errorf("storage overrides: quota %d, upload %d", c.MaxInstitutionStorageBytes, c.MaxUploadBytes)
 	}
 	t.Setenv("AUDIT_RETENTION_MONTHS", "0")
 	if got := Load().AuditRetentionMonths; got != 0 {

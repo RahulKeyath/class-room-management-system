@@ -40,6 +40,8 @@ var DefaultInitialRoles = []DefaultRoleDefinition{
 			rbac.StaffView, rbac.StaffEdit,
 			rbac.AnnouncementsRead, rbac.AnnouncementsManage,
 			rbac.SchedulingSelf, rbac.SchedulingView, rbac.SchedulingManage,
+			rbac.ExamsSelf, rbac.ExamsView, rbac.ExamsManage,
+			rbac.HomeworkSelf, rbac.HomeworkView, rbac.HomeworkManage,
 			rbac.SystemRoles, rbac.SystemUsers, rbac.SystemAudit,
 		),
 	},
@@ -61,6 +63,8 @@ var DefaultInitialRoles = []DefaultRoleDefinition{
 			rbac.StudentsView,
 			rbac.AnnouncementsRead, rbac.AnnouncementsSend,
 			rbac.SchedulingSelf, rbac.SchedulingView, rbac.SchedulingBook,
+			rbac.ExamsSelf, rbac.ExamsView, rbac.ExamsBook,
+			rbac.HomeworkSelf, rbac.HomeworkView, rbac.HomeworkTeach,
 		),
 	},
 	{
@@ -74,7 +78,8 @@ var DefaultInitialRoles = []DefaultRoleDefinition{
 		IconName:    "GraduationCap",
 		Permissions: rbac.Strings(
 			rbac.AttendanceSelf, rbac.GradebookSelf, rbac.AcademicsTimetableSelf, rbac.SyllabusSelf,
-			rbac.AnnouncementsRead, rbac.SchedulingSelf,
+			rbac.AnnouncementsRead, rbac.SchedulingSelf, rbac.ExamsSelf,
+			rbac.HomeworkSelf, rbac.HomeworkSubmit,
 		),
 	},
 	{
@@ -96,6 +101,8 @@ var DefaultInitialRoles = []DefaultRoleDefinition{
 			rbac.StaffView, rbac.StaffEdit,
 			rbac.AnnouncementsRead, rbac.AnnouncementsManage,
 			rbac.SchedulingView, rbac.SchedulingManage,
+			rbac.ExamsView, rbac.ExamsManage,
+			rbac.HomeworkView, rbac.HomeworkManage,
 		),
 	},
 	{
@@ -107,10 +114,12 @@ var DefaultInitialRoles = []DefaultRoleDefinition{
 		IsSystem:    true,
 		Color:       "amber",
 		IconName:    "HeartHandshake",
-		// The same self-service grants as a student's: the account's linked wards decide whose
+		// The same self-service grants as a student's: the account's linked
+		// wards decide whose. Guardians read their wards' homework, never hand it in.
 		Permissions: rbac.Strings(
 			rbac.AttendanceSelf, rbac.GradebookSelf, rbac.AcademicsTimetableSelf, rbac.SyllabusSelf,
-			rbac.AnnouncementsRead, rbac.SchedulingSelf,
+			rbac.AnnouncementsRead, rbac.SchedulingSelf, rbac.ExamsSelf,
+			rbac.HomeworkSelf,
 		),
 	},
 	{
@@ -127,6 +136,8 @@ var DefaultInitialRoles = []DefaultRoleDefinition{
 			rbac.AcademicsTimetableSelf, rbac.AcademicsTimetable, rbac.StudentsView,
 			rbac.AnnouncementsRead, rbac.AnnouncementsManage,
 			rbac.SchedulingView, rbac.SchedulingManage,
+			rbac.ExamsView, rbac.ExamsManage,
+			rbac.HomeworkView,
 		),
 	},
 }

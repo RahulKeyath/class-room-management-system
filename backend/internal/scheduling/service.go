@@ -18,7 +18,6 @@ import (
 
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/db"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/httpx"
-	"github.com/RahulKeyath/class-room-management-system/backend/internal/rbac"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/tenant"
 )
 
@@ -58,15 +57,21 @@ type ScheduleNotice struct {
 // the hook writes commits with it or not at all.
 type ScheduleHook func(ctx context.Context, q *db.Queries, n ScheduleNotice) error
 
+// DeleteHook is told of a booking about to be deleted for good, as
+// ScheduleHook is, inside the transaction deleting it.
+type DeleteHook func(ctx context.Context, q *db.Queries, institutionID int32, eventID int64) error
+
 // Service books tests, exams and events into venues. Each method is scoped to
 // the actor's institution, taken from its token.
 type Service struct {
 	pool *pgxpool.Pool
 	q    *db.Queries
 	now  func() time.Time
-	// Told of bookings confirmed and cancelled, inside the transaction that
-	// does it (SetOnSchedulePublished, SetOnScheduleCancelled)
+	// Told of bookings confirmed, cancelled and deleted, inside the
+	// transaction that does it (SetOnSchedulePublished,
+	// SetOnScheduleCancelled, SetOnScheduleDeleted)
 	onPublished, onCancelled ScheduleHook
+	onDeleted                DeleteHook
 }
 
 // NewService creates the scheduling service backed by the given pool.
@@ -84,32 +89,15 @@ func (s *Service) SetOnSchedulePublished(fn ScheduleHook) { s.onPublished = fn }
 // service is used.
 func (s *Service) SetOnScheduleCancelled(fn ScheduleHook) { s.onCancelled = fn }
 
+// SetOnScheduleDeleted sets the hook told of every booking deleted for good,
+// whatever its status, so whatever was raised for it can be retracted. It is
+// set once, before the service is used.
+func (s *Service) SetOnScheduleDeleted(fn DeleteHook) { s.onDeleted = fn }
+
 // scoped is ctx bound to the actor's institution, so every connection it
 // takes reads (under row-level security) that institution's rows alone.
 func scoped(ctx context.Context, actor Actor) context.Context {
 	return tenant.WithInstitution(ctx, actor.InstitutionID)
-}
-
-// canManage reports whether the actor books for anyone and changes anyone's bookings.
-func canManage(actor Actor) bool { return actor.Has(rbac.SchedulingManage) }
-
-// canBook reports whether the actor books at all.
-func canBook(actor Actor) bool { return actor.HasAny(rbac.SchedulingBook, rbac.SchedulingManage) }
-
-// canBrowse reports whether the actor reads the schedule board and availability.
-func canBrowse(actor Actor) bool {
-	return actor.HasAny(rbac.SchedulingView, rbac.SchedulingBook, rbac.SchedulingManage)
-}
-
-// seesWholeBoard reports whether the actor reads every booking of the board,
-// not only its own.
-func seesWholeBoard(actor Actor) bool {
-	return actor.HasAny(rbac.SchedulingView, rbac.SchedulingManage)
-}
-
-// hasSchedule reports whether the actor has a schedule of its own.
-func hasSchedule(actor Actor) bool {
-	return actor.HasAny(rbac.SchedulingSelf, rbac.SchedulingView, rbac.SchedulingBook, rbac.SchedulingManage)
 }
 
 // stamp is an instant as bookings keep it: UTC, to the millisecond, so it
@@ -428,15 +416,18 @@ func normalizeTargets(audience string, refs []TargetRef) ([]TargetRef, error) {
 	return out, nil
 }
 
-// checkBookerScope holds an account without scheduling.manage to what
-// scheduling.book reaches: the sections and students it teaches, supervised
-// by itself or by no one (or, editing, by whoever was assigned already).
+// checkBookerScope holds an account without the manage permission of the
+// booking's domain to what its book permission reaches: the sections and
+// students it teaches, supervised by itself or by no one (or, editing, by
+// whoever was assigned already).
 func checkBookerScope(actor Actor, b booking, keptSupervisor pgtype.Int8) error {
-	if canManage(actor) {
+	d := DomainOf(b.eventType)
+	g := d.grants()
+	if canManage(actor, d) {
 		return nil
 	}
-	if !actor.Has(rbac.SchedulingBook) {
-		return forbidden("scheduling needs the %s permission", rbac.SchedulingBook)
+	if !actor.Has(g.book) {
+		return forbidden("scheduling a %s needs the %s permission", d.noun(), g.book)
 	}
 	switch b.audience {
 	case AudienceSections:
@@ -448,10 +439,10 @@ func checkBookerScope(actor Actor, b booking, keptSupervisor pgtype.Int8) error 
 		}
 	default:
 		return forbidden("you can schedule for the sections and students you teach; %s bookings need the %s permission",
-			b.audience, rbac.SchedulingManage)
+			b.audience, g.manage)
 	}
 	if b.supervisorID != nil && *b.supervisorID != actor.UserID && !sameInt8(b.supervisorID, keptSupervisor) {
-		return forbidden("assigning another supervisor needs the %s permission", rbac.SchedulingManage)
+		return forbidden("assigning another supervisor needs the %s permission", g.manage)
 	}
 	return nil
 }
@@ -461,15 +452,6 @@ func checkBookerScope(actor Actor, b booking, keptSupervisor pgtype.Int8) error 
 // eventRow is a booking as every list and detail reads it (the
 // schedule_event_columns block); the lists' rows convert to it.
 type eventRow = db.GetScheduledEventByIDRow
-
-// mayChange reports whether the actor may edit, complete or cancel a booking
-// written by author.
-func mayChange(actor Actor, author pgtype.Int8) bool {
-	if canManage(actor) {
-		return true
-	}
-	return actor.Has(rbac.SchedulingBook) && author.Valid && author.Int64 == actor.UserID
-}
 
 // isOpen reports whether a booking's status lets it still change.
 func isOpen(status string) bool { return status == StatusDraft || status == StatusScheduled }
@@ -490,11 +472,13 @@ func labelsFor(ctx context.Context, q *db.Queries, inst int32, ids []int64) (map
 	return out, nil
 }
 
-// buildItem is a booking as the actor sees it.
+// buildItem is a booking as the actor sees it. What it may do with it is
+// decided by the domain of the booking's own type.
 func buildItem(r eventRow, targets []TargetRef, actor Actor) ScheduledEventItem {
 	if targets == nil {
 		targets = []TargetRef{}
 	}
+	changes := mayChange(actor, DomainOf(r.EventType), r.CreatedByUserID)
 	return ScheduledEventItem{
 		ID:               r.ID,
 		EventType:        r.EventType,
@@ -524,7 +508,8 @@ func buildItem(r eventRow, targets []TargetRef, actor Actor) ScheduledEventItem 
 		CancellationReason: r.CancellationReason,
 		CreatedAt:          formatTime(r.CreatedAt),
 		UpdatedAt:          formatTime(r.UpdatedAt),
-		CanEdit:            isOpen(r.Status) && mayChange(actor, r.CreatedByUserID),
+		CanEdit:            isOpen(r.Status) && changes,
+		CanDelete:          r.Status != StatusCompleted && changes,
 	}
 }
 
@@ -592,25 +577,32 @@ func onMySchedule(ctx context.Context, q *db.Queries, actor Actor, id int64) (bo
 	return true, nil
 }
 
-// Get is one booking: any of the institution's with scheduling.view or
-// scheduling.manage (drafts their author's or a manager's), else one the
-// actor booked or has on its own schedule.
-func (s *Service) Get(ctx context.Context, actor Actor, id int64) (*ScheduledEventItem, error) {
-	if !hasSchedule(actor) {
-		return nil, forbidden("reading bookings needs a scheduling permission")
+// Get is one booking of the domain: any of the institution's with its view
+// or manage permission (drafts their author's or a manager's), else one the
+// actor booked or has on its own schedule. A booking of the other domain is
+// not found.
+func (s *Service) Get(ctx context.Context, actor Actor, d Domain, id int64) (*ScheduledEventItem, error) {
+	if err := checkDomain(d); err != nil {
+		return nil, err
+	}
+	if !hasSchedule(actor, d) {
+		return nil, forbidden("reading %ss needs the %s permission", d.noun(), d.grants().self)
 	}
 	ctx = scoped(ctx, actor)
 	item, err := loadItem(ctx, s.q, actor, id)
 	if err != nil {
 		return nil, err
 	}
+	if !d.Allows(item.EventType) {
+		return nil, ErrNotFound
+	}
 	own := item.CreatedByUserID != nil && *item.CreatedByUserID == actor.UserID
 	switch {
 	case item.Status == StatusDraft:
-		if !own && !canManage(actor) {
+		if !own && !canManage(actor, d) {
 			return nil, ErrNotFound
 		}
-	case seesWholeBoard(actor), own:
+	case seesWholeBoard(actor, d), own:
 	default:
 		visible, err := onMySchedule(ctx, s.q, actor, id)
 		if err != nil {
@@ -623,10 +615,11 @@ func (s *Service) Get(ctx context.Context, actor Actor, id int64) (*ScheduledEve
 	return item, nil
 }
 
-// checkStatusFilter refuses an unknown type or status filter.
-func checkStatusFilter(eventType, status string) error {
-	if eventType != "" && !slices.Contains(EventTypes, eventType) {
-		return invalid("event_type must be %s", oneOf(EventTypes))
+// checkStatusFilter refuses a type filter outside the domain, or an unknown
+// status filter.
+func checkStatusFilter(d Domain, eventType, status string) error {
+	if eventType != "" && !d.Allows(eventType) {
+		return invalid("event_type must be %s", oneOf(d.Types()))
 	}
 	if status != "" && !slices.Contains(Statuses, status) {
 		return invalid("status must be %s", oneOf(Statuses))
@@ -642,14 +635,17 @@ func window(from, to *time.Time) (pgtype.Timestamptz, pgtype.Timestamptz, error)
 	return pgOptTime(from), pgOptTime(to), nil
 }
 
-// List is a page of the schedule board, in time order: every booking with
-// scheduling.view or scheduling.manage (drafts the author's own, unless
+// List is a page of the domain's board, in time order: every booking of its
+// types with its view or manage permission (drafts the author's own, unless
 // managing), else the actor's own bookings.
-func (s *Service) List(ctx context.Context, actor Actor, f ScheduleFilter) (*ScheduledEventPage, error) {
-	if !canBrowse(actor) {
-		return nil, forbidden("the schedule board needs the %s permission", rbac.SchedulingView)
+func (s *Service) List(ctx context.Context, actor Actor, d Domain, f ScheduleFilter) (*ScheduledEventPage, error) {
+	if err := checkDomain(d); err != nil {
+		return nil, err
 	}
-	if err := checkStatusFilter(f.EventType, f.Status); err != nil {
+	if !canBrowse(actor, d) {
+		return nil, forbidden("the %s board needs the %s permission", d.noun(), d.grants().view)
+	}
+	if err := checkStatusFilter(d, f.EventType, f.Status); err != nil {
 		return nil, err
 	}
 	search, err := likePattern(f.Search)
@@ -665,16 +661,17 @@ func (s *Service) List(ctx context.Context, actor Actor, f ScheduleFilter) (*Sch
 		InstitutionID: actor.InstitutionID,
 		FromAt:        from,
 		ToAt:          to,
+		EventTypes:    d.Types(),
 		EventType:     f.EventType,
 		Status:        f.Status,
 		VenueID:       pgOptInt8(f.VenueID),
 		CourseID:      pgOptInt4(f.CourseID),
-		AllDrafts:     canManage(actor),
+		AllDrafts:     canManage(actor, d),
 		ActorUserID:   actor.UserID,
 		Search:        search,
 		PageLimit:     int32(limit + 1),
 	}
-	if !seesWholeBoard(actor) {
+	if !seesWholeBoard(actor, d) {
 		params.CreatedByUserID = pgtype.Int8{Int64: actor.UserID, Valid: true}
 	}
 	if f.Cursor != "" {
@@ -696,15 +693,37 @@ func (s *Service) List(ctx context.Context, actor Actor, f ScheduleFilter) (*Sch
 	return buildPage(ctx, s.q, actor, converted, limit)
 }
 
-// ListMy is a page of the actor's own schedule, in time order: the bookings
-// for it, its classes or its wards (one ward alone with WardID, which must be
-// one of its own), the duties it is assigned and the bookings it made.
-// Never a draft.
-func (s *Service) ListMy(ctx context.Context, actor Actor, f MyScheduleFilter) (*MySchedulePage, error) {
-	if !hasSchedule(actor) {
-		return nil, forbidden("a schedule needs the %s permission", rbac.SchedulingSelf)
+// wardsOf is a guardian's wards for the schedule's picker, refusing a ward
+// that is not one of them.
+func (s *Service) wardsOf(ctx context.Context, actor Actor, wardID *int64) ([]WardItem, error) {
+	wardRows, err := s.q.ListGuardianWards(ctx, db.ListGuardianWardsParams{UserID: actor.UserID, InstitutionID: actor.InstitutionID})
+	if err != nil {
+		return nil, fmt.Errorf("failed to list wards: %w", err)
 	}
-	if err := checkStatusFilter(f.EventType, f.Status); err != nil {
+	wards := make([]WardItem, 0, len(wardRows))
+	known := false
+	for _, w := range wardRows {
+		wards = append(wards, WardItem{StudentID: w.StudentID, FullName: w.FullName, ClassName: w.ClassName.String})
+		known = known || (wardID != nil && w.StudentID == *wardID)
+	}
+	if wardID != nil && !known {
+		return nil, invalid("ward_id is not one of your wards")
+	}
+	return wards, nil
+}
+
+// ListMy is a page of the actor's own schedule in the domain, in time order:
+// the bookings for it, its classes or its wards (one ward alone with WardID,
+// which must be one of its own), the duties it is assigned and the bookings
+// it made. Never a draft.
+func (s *Service) ListMy(ctx context.Context, actor Actor, d Domain, f MyScheduleFilter) (*MySchedulePage, error) {
+	if err := checkDomain(d); err != nil {
+		return nil, err
+	}
+	if !hasSchedule(actor, d) {
+		return nil, forbidden("a schedule of %ss needs the %s permission", d.noun(), d.grants().self)
+	}
+	if err := checkStatusFilter(d, f.EventType, f.Status); err != nil {
 		return nil, err
 	}
 	if f.Status == StatusDraft {
@@ -715,18 +734,9 @@ func (s *Service) ListMy(ctx context.Context, actor Actor, f MyScheduleFilter) (
 		return nil, err
 	}
 	ctx = scoped(ctx, actor)
-	wardRows, err := s.q.ListGuardianWards(ctx, db.ListGuardianWardsParams{UserID: actor.UserID, InstitutionID: actor.InstitutionID})
+	wards, err := s.wardsOf(ctx, actor, f.WardID)
 	if err != nil {
-		return nil, fmt.Errorf("failed to list wards: %w", err)
-	}
-	wards := make([]WardItem, 0, len(wardRows))
-	known := false
-	for _, w := range wardRows {
-		wards = append(wards, WardItem{StudentID: w.StudentID, FullName: w.FullName, ClassName: w.ClassName.String})
-		known = known || (f.WardID != nil && w.StudentID == *f.WardID)
-	}
-	if f.WardID != nil && !known {
-		return nil, invalid("ward_id is not one of your wards")
+		return nil, err
 	}
 	limit := clampLimit(f.Limit)
 	params := db.ListMyScheduledEventsCursorParams{
@@ -735,6 +745,7 @@ func (s *Service) ListMy(ctx context.Context, actor Actor, f MyScheduleFilter) (
 		WardID:        pgOptInt8(f.WardID),
 		FromAt:        from,
 		ToAt:          to,
+		EventTypes:    d.Types(),
 		EventType:     f.EventType,
 		Status:        f.Status,
 		PageLimit:     int32(limit + 1),

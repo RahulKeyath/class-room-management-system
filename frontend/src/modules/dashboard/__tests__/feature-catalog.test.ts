@@ -86,7 +86,9 @@ describe("FEATURE_REGISTRY", () => {
       "/attendance": DEFAULT_ROLES,
       "/timetable": DEFAULT_ROLES,
       "/schedules": DEFAULT_ROLES,
+      "/exams": DEFAULT_ROLES,
       "/announcements": DEFAULT_ROLES,
+      "/homework": DEFAULT_ROLES,
       "/results": DEFAULT_ROLES,
       "/performance": DEFAULT_ROLES,
       "/syllabus": ["admin", "teacher", "student", "staff", "parent"],
@@ -180,7 +182,7 @@ describe("announcements", () => {
   });
 });
 
-describe("schedules", () => {
+describe("campus events (/schedules)", () => {
   const tile = (perms: PermissionSet) =>
     featuresFor(perms).modules.find((f) => f.to === "/schedules");
   const workflows = (perms: PermissionSet) =>
@@ -191,22 +193,22 @@ describe("schedules", () => {
   it.each([
     [
       "admin",
-      "Exams, Events & Venues",
-      ["workflow-book-exam", "workflow-manage-venues"],
+      "Campus Events & Venues",
+      ["workflow-book-event", "workflow-manage-venues"],
     ],
     [
       "staff",
-      "Exams, Events & Venues",
-      ["workflow-book-exam", "workflow-manage-venues"],
+      "Campus Events & Venues",
+      ["workflow-book-event", "workflow-manage-venues"],
     ],
     [
       "exam_coordinator",
-      "Exams, Events & Venues",
-      ["workflow-book-exam", "workflow-manage-venues"],
+      "Campus Events & Venues",
+      ["workflow-book-event", "workflow-manage-venues"],
     ],
-    ["teacher", "Tests & Exams", ["workflow-book-exam"]],
-    ["student", "My Exams & Events", []],
-    ["parent", "My Exams & Events", []],
+    ["teacher", "Campus Events", ["workflow-book-event"]],
+    ["student", "My Campus Events", []],
+    ["parent", "My Campus Events", []],
   ] as const)("gives %s the tile %j and the tasks %j", (role, title, tasks) => {
     expect(tile(grantsOf(role))?.title).toBe(title);
     expect(workflows(grantsOf(role))).toEqual(tasks);
@@ -223,10 +225,11 @@ describe("schedules", () => {
     // Viewing is not booking, and booking is not managing venues
     expect(workflows(customRole(P.SchedulingView))).toEqual([]);
     expect(workflows(customRole(P.SchedulingBook))).toEqual([
-      "workflow-book-exam",
+      "workflow-book-event",
     ]);
     for (const perms of [
       customRole(P.AcademicsTimetableManage, P.AnnouncementsManage),
+      customRole(P.ExamsSelf, P.ExamsView, P.ExamsBook, P.ExamsManage),
       customRole(P.SystemRoles),
     ])
       expect(canOpen(perms, "/schedules")).toBe(false);
@@ -234,19 +237,157 @@ describe("schedules", () => {
 
   it("is in the classroom group, and found by search", () => {
     expect(FEATURE_REGISTRY["/schedules"].nav).toMatchObject({
-      label: "Schedules",
+      label: "Events",
       group: "Classroom",
     });
-    const titles = searchFeatures(everything(grantsOf("teacher")), "exam").map(
+    const titles = searchFeatures(everything(grantsOf("teacher")), "event").map(
       (f) => f.title,
     );
-    expect(titles).toContain("Tests & Exams");
-    expect(titles).toContain("Book an Exam or Event");
+    expect(titles).toContain("Campus Events");
+    expect(titles).toContain("Book a Campus Event");
     expect(
       searchFeatures(everything(grantsOf("admin")), "venues").map(
         (f) => f.title,
       ),
     ).toContain("Classrooms & Campus Venues");
+  });
+});
+
+describe("examinations (/exams)", () => {
+  const tile = (perms: PermissionSet) =>
+    featuresFor(perms).modules.find((f) => f.to === "/exams");
+  const workflows = (perms: PermissionSet) =>
+    featuresFor(perms)
+      .workflows.filter((f) => f.to === "/exams")
+      .map((f) => f.id);
+
+  it.each([
+    [
+      "admin",
+      "Examination Management",
+      ["workflow-book-exam", "workflow-view-exams"],
+    ],
+    [
+      "staff",
+      "Examination Management",
+      ["workflow-book-exam", "workflow-view-exams"],
+    ],
+    [
+      "exam_coordinator",
+      "Examination Management",
+      ["workflow-book-exam", "workflow-view-exams"],
+    ],
+    ["teacher", "Tests & Exams", ["workflow-book-exam", "workflow-view-exams"]],
+    ["student", "My Exams", ["workflow-view-exams"]],
+    ["parent", "My Exams", ["workflow-view-exams"]],
+  ] as const)("gives %s the tile %j and the tasks %j", (role, title, tasks) => {
+    expect(tile(grantsOf(role))?.title).toBe(title);
+    expect(workflows(grantsOf(role))).toEqual(tasks);
+  });
+
+  it("opens to any one of its grants, and to nothing else", () => {
+    for (const p of [P.ExamsSelf, P.ExamsView, P.ExamsBook, P.ExamsManage])
+      expect(canOpen(customRole(p), "/exams")).toBe(true);
+    // Viewing the board is not scheduling
+    expect(workflows(customRole(P.ExamsView))).toEqual(["workflow-view-exams"]);
+    expect(tile(customRole(P.ExamsView))?.title).toBe("Examination Board");
+    // Campus events and venues reach no exam
+    for (const perms of [
+      customRole(
+        P.SchedulingSelf,
+        P.SchedulingView,
+        P.SchedulingBook,
+        P.SchedulingManage,
+      ),
+      customRole(P.GradebookOversight),
+    ])
+      expect(canOpen(perms, "/exams")).toBe(false);
+  });
+
+  it("is in the academics group, and found by search", () => {
+    expect(FEATURE_REGISTRY["/exams"].nav).toMatchObject({
+      label: "Exams",
+      group: "Academics",
+    });
+    const titles = searchFeatures(everything(grantsOf("teacher")), "exam").map(
+      (f) => f.title,
+    );
+    expect(titles).toContain("Tests & Exams");
+    expect(titles).toContain("Schedule a Test or Exam");
+    expect(
+      searchFeatures(everything(grantsOf("student")), "date sheet").map(
+        (f) => f.title,
+      ),
+    ).toContain("Exam Date Sheet");
+  });
+});
+
+describe("homework and resources (/homework)", () => {
+  const tile = (perms: PermissionSet) =>
+    featuresFor(perms).modules.find((f) => f.to === "/homework");
+  const workflows = (perms: PermissionSet) =>
+    featuresFor(perms)
+      .workflows.filter((f) => f.to === "/homework")
+      .map((f) => f.id);
+  const teaching = [
+    "workflow-view-homework",
+    "workflow-create-homework",
+    "workflow-share-resource",
+  ];
+
+  it.each([
+    ["admin", "Homework & Resources", teaching],
+    ["staff", "Homework & Resources", teaching],
+    ["teacher", "Homework & Resources", teaching],
+    ["exam_coordinator", "Homework Board", ["workflow-view-homework"]],
+    ["student", "My Homework", ["workflow-view-homework"]],
+    ["parent", "My Homework", ["workflow-view-homework"]],
+  ] as const)("gives %s the tile %j and the tasks %j", (role, title, tasks) => {
+    expect(tile(grantsOf(role))?.title).toBe(title);
+    expect(workflows(grantsOf(role))).toEqual(tasks);
+  });
+
+  it("opens to any one of its grants, and to nothing else", () => {
+    for (const p of [
+      P.HomeworkSelf,
+      P.HomeworkSubmit,
+      P.HomeworkView,
+      P.HomeworkTeach,
+      P.HomeworkManage,
+    ])
+      expect(canOpen(customRole(p), "/homework")).toBe(true);
+    // Reading the board is not setting homework
+    expect(workflows(customRole(P.HomeworkView))).toEqual([
+      "workflow-view-homework",
+    ]);
+    for (const perms of [
+      customRole(P.SyllabusManage, P.GradebookOversight),
+      customRole(P.ExamsManage, P.SchedulingManage),
+    ])
+      expect(canOpen(perms, "/homework")).toBe(false);
+  });
+
+  it("is in the classroom group, and found by search", () => {
+    expect(FEATURE_REGISTRY["/homework"]).toMatchObject({
+      title: "Homework & Resources",
+      nav: { label: "Homework", group: "Classroom" },
+    });
+    const titles = searchFeatures(
+      everything(grantsOf("teacher")),
+      "homework",
+    ).map((f) => f.title);
+    expect(titles[0]).toBe("Homework & Resources");
+    expect(titles).toContain("Set Homework");
+    expect(
+      searchFeatures(everything(grantsOf("teacher")), "notes").map(
+        (f) => f.title,
+      ),
+    ).toContain("Share a Learning Resource");
+    expect(
+      searchFeatures(everything(grantsOf("student")), "homework").map(
+        (f) => f.title,
+      ),
+    ).toContain("My Homework");
   });
 });
 
@@ -364,8 +505,10 @@ describe("navFor", () => {
     expect(student.flatMap((g) => g.items.map((i) => i.nav.label))).toEqual([
       "Attendance",
       "Timetable",
-      "Schedules",
+      "Events",
       "Announcements",
+      "Homework",
+      "Exams",
       "Results",
       "Performance",
       "Syllabus",

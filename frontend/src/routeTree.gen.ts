@@ -18,6 +18,8 @@ import { Route as RolesRouteImport } from './routes/roles'
 import { Route as ResultsRouteImport } from './routes/results'
 import { Route as PerformanceRouteImport } from './routes/performance'
 import { Route as LoginRouteImport } from './routes/login'
+import { Route as HomeworkRouteImport } from './routes/homework'
+import { Route as ExamsRouteImport } from './routes/exams'
 import { Route as AuditLogsRouteImport } from './routes/audit-logs'
 import { Route as AttendanceRouteImport } from './routes/attendance'
 import { Route as AnnouncementsRouteImport } from './routes/announcements'
@@ -69,6 +71,16 @@ const LoginRoute = LoginRouteImport.update({
   path: '/login',
   getParentRoute: () => rootRouteImport,
 } as any)
+const HomeworkRoute = HomeworkRouteImport.update({
+  id: '/homework',
+  path: '/homework',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ExamsRoute = ExamsRouteImport.update({
+  id: '/exams',
+  path: '/exams',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AuditLogsRoute = AuditLogsRouteImport.update({
   id: '/audit-logs',
   path: '/audit-logs',
@@ -101,6 +113,8 @@ export interface FileRoutesByFullPath {
   '/announcements': typeof AnnouncementsRoute
   '/attendance': typeof AttendanceRoute
   '/audit-logs': typeof AuditLogsRoute
+  '/exams': typeof ExamsRoute
+  '/homework': typeof HomeworkRoute
   '/login': typeof LoginRoute
   '/performance': typeof PerformanceRoute
   '/results': typeof ResultsRoute
@@ -117,6 +131,8 @@ export interface FileRoutesByTo {
   '/announcements': typeof AnnouncementsRoute
   '/attendance': typeof AttendanceRoute
   '/audit-logs': typeof AuditLogsRoute
+  '/exams': typeof ExamsRoute
+  '/homework': typeof HomeworkRoute
   '/login': typeof LoginRoute
   '/performance': typeof PerformanceRoute
   '/results': typeof ResultsRoute
@@ -134,6 +150,8 @@ export interface FileRoutesById {
   '/announcements': typeof AnnouncementsRoute
   '/attendance': typeof AttendanceRoute
   '/audit-logs': typeof AuditLogsRoute
+  '/exams': typeof ExamsRoute
+  '/homework': typeof HomeworkRoute
   '/login': typeof LoginRoute
   '/performance': typeof PerformanceRoute
   '/results': typeof ResultsRoute
@@ -152,6 +170,8 @@ export interface FileRouteTypes {
     | '/announcements'
     | '/attendance'
     | '/audit-logs'
+    | '/exams'
+    | '/homework'
     | '/login'
     | '/performance'
     | '/results'
@@ -168,6 +188,8 @@ export interface FileRouteTypes {
     | '/announcements'
     | '/attendance'
     | '/audit-logs'
+    | '/exams'
+    | '/homework'
     | '/login'
     | '/performance'
     | '/results'
@@ -184,6 +206,8 @@ export interface FileRouteTypes {
     | '/announcements'
     | '/attendance'
     | '/audit-logs'
+    | '/exams'
+    | '/homework'
     | '/login'
     | '/performance'
     | '/results'
@@ -201,6 +225,8 @@ export interface RootRouteChildren {
   AnnouncementsRoute: typeof AnnouncementsRoute
   AttendanceRoute: typeof AttendanceRoute
   AuditLogsRoute: typeof AuditLogsRoute
+  ExamsRoute: typeof ExamsRoute
+  HomeworkRoute: typeof HomeworkRoute
   LoginRoute: typeof LoginRoute
   PerformanceRoute: typeof PerformanceRoute
   ResultsRoute: typeof ResultsRoute
@@ -277,6 +303,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LoginRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/homework': {
+      id: '/homework'
+      path: '/homework'
+      fullPath: '/homework'
+      preLoaderRoute: typeof HomeworkRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/exams': {
+      id: '/exams'
+      path: '/exams'
+      fullPath: '/exams'
+      preLoaderRoute: typeof ExamsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/audit-logs': {
       id: '/audit-logs'
       path: '/audit-logs'
@@ -321,6 +361,8 @@ const rootRouteChildren: RootRouteChildren = {
   AnnouncementsRoute: AnnouncementsRoute,
   AttendanceRoute: AttendanceRoute,
   AuditLogsRoute: AuditLogsRoute,
+  ExamsRoute: ExamsRoute,
+  HomeworkRoute: HomeworkRoute,
   LoginRoute: LoginRoute,
   PerformanceRoute: PerformanceRoute,
   ResultsRoute: ResultsRoute,

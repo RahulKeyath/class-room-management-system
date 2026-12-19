@@ -1,7 +1,14 @@
 import { fetchAPI, queryString } from "./client";
 import type { AudienceType, RecipientGroup, TargetType } from "./announcements";
 
-/* ── Tests, exams, events and venues (matching backend/internal/scheduling) ── */
+/*
+ * ── Tests, exams, events and venues (matching backend/internal/scheduling) ──
+ *
+ * Two modules share one bookings table and its venues: examinations (tests
+ * and exams, /api/v1/exams) and campus events (/api/v1/schedules, which
+ * also manages the venues). Their routes are alike; each serves its own
+ * types only.
+ */
 
 export const EVENT_TYPES = ["test", "exam", "event"] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
@@ -54,7 +61,10 @@ export interface VenueInput {
   notes: string;
 }
 
-/** One confirmed booking of a venue. */
+/**
+ * One confirmed booking of a venue. One of the module the account does not
+ * browse is redacted: its title only says it is reserved.
+ */
 export interface VenueBooking {
   id: number;
   event_type: EventType;
@@ -62,6 +72,7 @@ export interface VenueBooking {
   status: ScheduleStatus;
   starts_at: string;
   ends_at: string;
+  redacted?: boolean;
 }
 
 /** Every active venue with its confirmed bookings in [from, to). */
@@ -123,6 +134,8 @@ export interface ScheduledEventItem {
   updated_at: string;
   /** Whether the signed-in account may edit, complete or cancel it */
   can_edit: boolean;
+  /** Whether it may delete it for good (never once completed) */
+  can_delete: boolean;
 }
 
 export interface ScheduledEventPage {
@@ -185,6 +198,8 @@ export interface ConflictItem {
   starts_at?: string;
   ends_at?: string;
   venue_name?: string;
+  /** The booking run into is of the other module: its title only says reserved */
+  redacted?: boolean;
   section_name?: string;
   course_name?: string;
   period_name?: string;
@@ -206,6 +221,10 @@ export interface ScheduleOption {
   id: number;
   label: string;
   detail: string;
+  /** An assessment's course, grade and section (if one section's) */
+  course_id?: number;
+  grade_id?: number;
+  section_id?: number;
 }
 
 /**
@@ -249,6 +268,25 @@ export interface MyScheduleParams {
   limit?: number;
 }
 
+/**
+ * GET /api/v1/exams/summary: the exams page's figures. "board" for accounts
+ * that browse the examination board (the institution's, or a booker's own);
+ * "self" for learners and guardians.
+ */
+export interface ExamSummary {
+  role_scope: "board" | "self";
+  upcoming_count: number;
+  today_count: number;
+  this_week_count: number;
+  /** The board's drafts (the account's own unless managing); 0 for "self" */
+  draft_count: number;
+  completed_count: number;
+  /** Venues today's sessions hold; 0 for "self" */
+  halls_booked_today: number;
+  /** The account's own next exam, under way or the next to start */
+  next_exam?: ScheduledEventItem | null;
+}
+
 const withQuery = (path: string, params: object) => {
   const qs = queryString(params as Record<string, string | number | undefined>);
   return qs ? `${path}?${qs}` : path;
@@ -259,55 +297,73 @@ const json = (method: string, body?: unknown): RequestInit => ({
   body: body === undefined ? undefined : JSON.stringify(body),
 });
 
-export const schedulingApi = {
-  getMySchedule: (p: MyScheduleParams = {}) =>
-    fetchAPI<MySchedulePage>(withQuery("/api/v1/schedules/my", p)),
-  getScheduleBoard: (p: ScheduleBoardParams = {}) =>
-    fetchAPI<ScheduledEventPage>(withQuery("/api/v1/schedules", p)),
-  getScheduledEvent: (id: number) =>
-    fetchAPI<ScheduledEventItem>(`/api/v1/schedules/${id}`),
-  getScheduleOptions: (q = "", courseId?: number) =>
-    fetchAPI<ScheduleOptionsResponse>(
-      withQuery("/api/v1/schedules/target-options", {
-        q,
-        course_id: courseId,
-      }),
-    ),
-  checkScheduleConflicts: (
-    input: ScheduleInput & { exclude_event_id?: number },
-  ) =>
-    fetchAPI<ConflictReport>(
-      "/api/v1/schedules/check-conflicts",
-      json("POST", input),
-    ),
-  createScheduledEvent: (input: ScheduleInput) =>
-    fetchAPI<ScheduledEventItem>("/api/v1/schedules", json("POST", input)),
-  updateScheduledEvent: (id: number, input: ScheduleInput) =>
-    fetchAPI<ScheduledEventItem>(`/api/v1/schedules/${id}`, json("PUT", input)),
-  /** Confirms a draft ("scheduled") or marks a held booking "completed" */
-  setScheduledEventStatus: (
-    id: number,
-    status: "scheduled" | "completed",
-    notifyRecipients = true,
-  ) =>
-    fetchAPI<ScheduledEventItem>(
-      `/api/v1/schedules/${id}/status`,
-      json("PATCH", { status, notify_recipients: notifyRecipients }),
-    ),
-  cancelScheduledEvent: (id: number, reason: string, notifyRecipients = true) =>
-    fetchAPI<ScheduledEventItem>(
-      `/api/v1/schedules/${id}/cancel`,
-      json("POST", { reason, notify_recipients: notifyRecipients }),
-    ),
+/**
+ * One module's booking endpoints, under its base path: the same calls for
+ * exams and events, so neither duplicates the other's.
+ */
+function bookingEndpoints(base: "/api/v1/schedules" | "/api/v1/exams") {
+  return {
+    my: (p: MyScheduleParams = {}) =>
+      fetchAPI<MySchedulePage>(withQuery(`${base}/my`, p)),
+    board: (p: ScheduleBoardParams = {}) =>
+      fetchAPI<ScheduledEventPage>(withQuery(base, p)),
+    get: (id: number) => fetchAPI<ScheduledEventItem>(`${base}/${id}`),
+    options: (q = "", courseId?: number) =>
+      fetchAPI<ScheduleOptionsResponse>(
+        withQuery(`${base}/target-options`, { q, course_id: courseId }),
+      ),
+    checkConflicts: (input: ScheduleInput & { exclude_event_id?: number }) =>
+      fetchAPI<ConflictReport>(`${base}/check-conflicts`, json("POST", input)),
+    create: (input: ScheduleInput) =>
+      fetchAPI<ScheduledEventItem>(base, json("POST", input)),
+    update: (id: number, input: ScheduleInput) =>
+      fetchAPI<ScheduledEventItem>(`${base}/${id}`, json("PUT", input)),
+    /** Confirms a draft ("scheduled") or marks a held booking "completed" */
+    setStatus: (
+      id: number,
+      status: "scheduled" | "completed",
+      notifyRecipients = true,
+    ) =>
+      fetchAPI<ScheduledEventItem>(
+        `${base}/${id}/status`,
+        json("PATCH", { status, notify_recipients: notifyRecipients }),
+      ),
+    cancel: (id: number, reason: string, notifyRecipients = true) =>
+      fetchAPI<ScheduledEventItem>(
+        `${base}/${id}/cancel`,
+        json("POST", { reason, notify_recipients: notifyRecipients }),
+      ),
+    /** Deletes it for good (204); its alert is retracted */
+    remove: (id: number) => fetchAPI<void>(`${base}/${id}`, json("DELETE")),
+    venues: (
+      p: { status?: VenueStatus | "all"; venue_type?: VenueType } = {},
+    ) => fetchAPI<{ venues: Venue[] }>(withQuery(`${base}/venues`, p)),
+    availability: (from: string, to: string) =>
+      fetchAPI<VenueAvailability>(
+        withQuery(`${base}/venues/availability`, { from, to }),
+      ),
+  };
+}
 
-  // Venues
-  getVenues: (
-    p: { status?: VenueStatus | "all"; venue_type?: VenueType } = {},
-  ) => fetchAPI<{ venues: Venue[] }>(withQuery("/api/v1/schedules/venues", p)),
-  getVenueAvailability: (from: string, to: string) =>
-    fetchAPI<VenueAvailability>(
-      withQuery("/api/v1/schedules/venues/availability", { from, to }),
-    ),
+const events = bookingEndpoints("/api/v1/schedules");
+const exams = bookingEndpoints("/api/v1/exams");
+
+export const schedulingApi = {
+  // Campus events (/api/v1/schedules)
+  getMySchedule: events.my,
+  getScheduleBoard: events.board,
+  getScheduledEvent: events.get,
+  getScheduleOptions: events.options,
+  checkScheduleConflicts: events.checkConflicts,
+  createScheduledEvent: events.create,
+  updateScheduledEvent: events.update,
+  setScheduledEventStatus: events.setStatus,
+  cancelScheduledEvent: events.cancel,
+  deleteScheduledEvent: events.remove,
+
+  // Venues: listed by either module, managed under /schedules
+  getVenues: events.venues,
+  getVenueAvailability: events.availability,
   createVenue: (input: VenueInput) =>
     fetchAPI<Venue>("/api/v1/schedules/venues", json("POST", input)),
   updateVenue: (id: number, input: VenueInput) =>
@@ -316,5 +372,30 @@ export const schedulingApi = {
     fetchAPI<Venue>(
       `/api/v1/schedules/venues/${id}/status`,
       json("PATCH", { status }),
+    ),
+
+  // Tests and examinations (/api/v1/exams)
+  getMyExams: exams.my,
+  getExamBoard: exams.board,
+  getExam: exams.get,
+  getExamOptions: exams.options,
+  checkExamConflicts: exams.checkConflicts,
+  createExam: exams.create,
+  updateExam: exams.update,
+  setExamStatus: exams.setStatus,
+  cancelExam: exams.cancel,
+  deleteExam: exams.remove,
+  getExamVenues: exams.venues,
+  getExamVenueAvailability: exams.availability,
+  /**
+   * The exams page's figures, "today" being the viewer's day: its UTC
+   * offset in minutes east (the negated Date.getTimezoneOffset()).
+   */
+  getExamSummary: (offsetMinutes: number, wardId?: number) =>
+    fetchAPI<ExamSummary>(
+      withQuery("/api/v1/exams/summary", {
+        offset: offsetMinutes,
+        ward_id: wardId,
+      }),
     ),
 };

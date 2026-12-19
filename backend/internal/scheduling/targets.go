@@ -12,13 +12,12 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/db"
-	"github.com/RahulKeyath/class-room-management-system/backend/internal/rbac"
 )
 
 // validateTargets checks every selector names a record of the actor's
 // institution, active unless it was already a selector (existing), and, for
-// an account without scheduling.manage, one it teaches.
-func validateTargets(ctx context.Context, q *db.Queries, actor Actor, targets []TargetRef, existing map[string]bool) error {
+// an account without the domain's manage permission, one it teaches.
+func validateTargets(ctx context.Context, q *db.Queries, actor Actor, d Domain, targets []TargetRef, existing map[string]bool) error {
 	byType := map[string][]int64{}
 	for _, t := range targets {
 		byType[t.Type] = append(byType[t.Type], t.ID)
@@ -39,7 +38,7 @@ func validateTargets(ctx context.Context, q *db.Queries, actor Actor, targets []
 			}
 		}
 	}
-	if canManage(actor) {
+	if canManage(actor, d) {
 		return nil
 	}
 	if ids := byType[TargetSection]; len(ids) > 0 {
@@ -140,8 +139,9 @@ func insertTargets(ctx context.Context, q *db.Queries, inst int32, id int64, tar
 // validateLinks checks a booking's term, course, assessment and supervisor,
 // completing them: an assessment's course stands for an absent one, and the
 // term covering the booking's local start date for an absent term. What a
-// booking already links to (old) is kept even if no longer active.
-func validateLinks(ctx context.Context, q *db.Queries, actor Actor, b *booking, old *db.ScheduledEvent) error {
+// booking already links to (old) is kept even if no longer active. Without
+// the domain's manage permission, an assessment the actor set or teaches.
+func validateLinks(ctx context.Context, q *db.Queries, actor Actor, d Domain, b *booking, old *db.ScheduledEvent) error {
 	inst := actor.InstitutionID
 	var keptCourse pgtype.Int4
 	var keptAssessment, keptSupervisor pgtype.Int8
@@ -164,7 +164,7 @@ func validateLinks(ctx context.Context, q *db.Queries, actor Actor, b *booking, 
 			course := a.CourseID
 			b.courseID = &course
 		}
-		if !canManage(actor) && !sameInt8(b.assessmentID, keptAssessment) && a.CreatedByUserID != actor.UserID {
+		if !canManage(actor, d) && !sameInt8(b.assessmentID, keptAssessment) && a.CreatedByUserID != actor.UserID {
 			taught := false
 			if a.SectionID.Valid {
 				ids, err := q.FilterTeacherSectionIDs(ctx, db.FilterTeacherSectionIDsParams{
@@ -232,18 +232,21 @@ func validateLinks(ctx context.Context, q *db.Queries, actor Actor, b *booking, 
 	return nil
 }
 
-// TargetOptions is what the actor may book for, link and assign: with
-// scheduling.manage the institution's grades, sections and roles, its
-// students and accounts matching search, and any supervisor; with
-// scheduling.book alone the sections it teaches and their students matching
-// search, supervised by itself. Courses are the active ones; assessments a
-// course's (courseID), those the account set or teaches without managing.
-// People are only listed for a search of at least two characters, except
-// supervisors, of whom a manager gets the first page without one.
-func (s *Service) TargetOptions(ctx context.Context, actor Actor, search string, courseID *int32) (*TargetCatalogResponse, error) {
-	if !canBook(actor) {
-		return nil, forbidden("scheduling needs the %s permission", rbac.SchedulingBook)
+// TargetOptions is what the actor may book the domain's types for, link and
+// assign: with the domain's manage permission the institution's grades,
+// sections and roles, its students and accounts matching search, and any
+// supervisor; with its book permission alone the sections it teaches and
+// their students matching search, supervised by itself. Courses are the
+// active ones; assessments a course's (courseID), or for exams without one
+// those of every active course (so one can be picked first), and those the
+// account set or teaches without managing. People are only listed for a
+// search of at least two characters, except supervisors, of whom a manager
+// gets the first page without one.
+func (s *Service) TargetOptions(ctx context.Context, actor Actor, d Domain, search string, courseID *int32) (*TargetCatalogResponse, error) {
+	if err := mayWrite(actor, d); err != nil {
+		return nil, err
 	}
+	manage := canManage(actor, d)
 	ctx = scoped(ctx, actor)
 	inst := actor.InstitutionID
 	resp := &TargetCatalogResponse{
@@ -252,7 +255,7 @@ func (s *Service) TargetOptions(ctx context.Context, actor Actor, search string,
 		Assessments: []TargetOption{}, Supervisors: []TargetOption{},
 	}
 	var teacher pgtype.Int8
-	if !canManage(actor) {
+	if !manage {
 		resp.Scope = "teaching"
 		teacher = pgtype.Int8{Int64: actor.UserID, Valid: true}
 	}
@@ -270,19 +273,27 @@ func (s *Service) TargetOptions(ctx context.Context, actor Actor, search string,
 	for _, r := range courses {
 		resp.Courses = append(resp.Courses, TargetOption{Type: "course", ID: int64(r.ID), Label: r.Name, Detail: r.Code})
 	}
-	if courseID != nil {
+	if courseID != nil || d == DomainExams {
 		rows, err := s.q.ListLinkableAssessments(ctx, db.ListLinkableAssessmentsParams{
-			InstitutionID: inst, CourseID: *courseID, TeacherUserID: teacher,
+			InstitutionID: inst, CourseID: pgOptInt4(courseID), TeacherUserID: teacher,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("failed to list assessments: %w", err)
 		}
 		for _, r := range rows {
 			detail := r.ScopeName + " · " + r.AssessmentType
+			if courseID == nil {
+				// Across courses, which one it is of
+				detail = r.CourseName + " · " + detail
+			}
 			if r.AssessmentDate.Valid {
 				detail += " · " + r.AssessmentDate.Time.Format(time.DateOnly)
 			}
-			resp.Assessments = append(resp.Assessments, TargetOption{Type: "assessment", ID: r.ID, Label: r.Title, Detail: detail})
+			opt := TargetOption{Type: "assessment", ID: r.ID, Label: r.Title, Detail: detail, CourseID: &r.CourseID, GradeID: &r.GradeID}
+			if r.SectionID.Valid {
+				opt.SectionID = &r.SectionID.Int64
+			}
+			resp.Assessments = append(resp.Assessments, opt)
 		}
 	}
 
@@ -291,7 +302,7 @@ func (s *Service) TargetOptions(ctx context.Context, actor Actor, search string,
 	if err != nil {
 		return nil, err
 	}
-	if canManage(actor) {
+	if manage {
 		grades, err := s.q.ListTargetGrades(ctx, inst)
 		if err != nil {
 			return nil, fmt.Errorf("failed to list grades: %w", err)
@@ -345,7 +356,7 @@ func (s *Service) TargetOptions(ctx context.Context, actor Actor, search string,
 		}
 		resp.Students = append(resp.Students, TargetOption{Type: TargetStudent, ID: r.ID, Label: r.FullName, Detail: detail})
 	}
-	if canManage(actor) {
+	if manage {
 		users, err := s.q.SearchTargetUsers(ctx, db.SearchTargetUsersParams{InstitutionID: inst, Search: pattern, PageLimit: pickerLimit})
 		if err != nil {
 			return nil, fmt.Errorf("failed to search accounts: %w", err)
