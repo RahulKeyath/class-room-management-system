@@ -137,6 +137,25 @@ const (
 	HomeworkManage Permission = "homework.manage"
 )
 
+// Staff attendance, leave and substitute coverage
+const (
+	// StaffAttendanceSelf is the account's own staff attendance and leave:
+	// its log, checking in and out when the institution allows it, applying
+	// for and cancelling its own leave, and the substitute duties given to it.
+	StaffAttendanceSelf Permission = "staff_attendance.self"
+	// StaffAttendanceView is the institution's daily staff registers, trends,
+	// leave requests and substitute coverage rosters.
+	StaffAttendanceView Permission = "staff_attendance.view"
+	// StaffAttendanceMark is marking the daily staff register and assigning
+	// substitutes to the classes of absent teachers.
+	StaffAttendanceMark Permission = "staff_attendance.mark"
+	// StaffAttendanceManage is deciding leave requests, the attendance policy
+	// and leave types, and overriding any register or coverage entry.
+	StaffAttendanceManage Permission = "staff_attendance.manage"
+	// StaffAttendanceExport is downloading staff attendance reports.
+	StaffAttendanceExport Permission = "staff_attendance.export"
+)
+
 // System
 const (
 	// SystemRoles is managing roles, their grants and departments.
@@ -218,6 +237,13 @@ var Catalog = []Definition{
 	{HomeworkView, "View Homework & Submissions", "Browse the institution's homework board and learning resource library.", "Homework & Resources"},
 	{HomeworkTeach, "Manage Course Homework & Resources", "Set homework and share resources with the sections and students you teach, and review and grade their submissions.", "Homework & Resources"},
 	{HomeworkManage, "Manage All Homework & Resources", "Set homework and share resources with any grade, section or student, and change, grade or delete anyone's.", "Homework & Resources"},
+
+	// Staff Attendance
+	{StaffAttendanceSelf, "My Staff Attendance & Leave", "View your own staff attendance log, check in and out when the institution allows it, apply for and cancel your own leave, and see the substitute duties assigned to you.", "Staff Attendance"},
+	{StaffAttendanceView, "View Staff Attendance", "Inspect daily staff registers, attendance trends, leave requests and substitute coverage rosters.", "Staff Attendance"},
+	{StaffAttendanceMark, "Mark Staff Attendance & Coverages", "Mark and update the daily staff attendance register, and assign substitute teachers to uncovered classes.", "Staff Attendance"},
+	{StaffAttendanceManage, "Manage Staff Leaves & Policies", "Approve and reject leave requests, configure work hours, grace periods and self check-in, manage leave types, and override any register or coverage entry.", "Staff Attendance"},
+	{StaffAttendanceExport, "Export Staff Attendance Reports", "Download CSV staff attendance summaries.", "Staff Attendance"},
 
 	// System
 	{SystemRoles, "Roles & Access Control", "Create and edit institutional roles, their permissions and departments.", "System"},

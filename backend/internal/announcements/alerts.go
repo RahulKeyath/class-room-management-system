@@ -672,3 +672,254 @@ func (s *Service) WithdrawLearningResource(ctx context.Context, q *db.Queries, i
 	}
 	return nil
 }
+
+// ── Staff attendance ───────────────────────────────────────────────
+
+// StaffLeaveNotice is a leave application (package staffattendance) its
+// deciders are to be told of.
+type StaffLeaveNotice struct {
+	InstitutionID  int32
+	LeaveID        int64
+	StaffName      string
+	LeaveTypeName  string
+	StartDate      time.Time
+	EndDate        time.Time
+	IsHalfDay      bool
+	HalfDaySession string
+	DaysCount      float64
+	Reason         string
+	// RecipientUserIDs are the accounts that may decide it (the applicant
+	// is never among them)
+	RecipientUserIDs []int64
+	By               int64
+}
+
+// StaffLeaveDecisionNotice is a leave approved, rejected, or cancelled by
+// someone else, which its applicant is to be told of.
+type StaffLeaveDecisionNotice struct {
+	InstitutionID  int32
+	LeaveID        int64
+	StaffUserID    int64
+	LeaveTypeName  string
+	StartDate      time.Time
+	EndDate        time.Time
+	IsHalfDay      bool
+	HalfDaySession string
+	DaysCount      float64
+	// Decision is approved, rejected or cancelled
+	Decision string
+	Note     string
+	By       int64
+}
+
+// StaffSubstituteNotice is a class period a substitute is to be told they cover.
+type StaffSubstituteNotice struct {
+	InstitutionID    int32
+	CoverageID       int64
+	SubstituteUserID int64
+	Date             time.Time
+	PeriodName       string
+	StartTime        string
+	EndTime          string
+	SectionName      string
+	CourseName       string
+	RoomNumber       string
+	AbsentName       string
+	// Reassigned: given anew (another substitute, or reinstated)
+	Reassigned bool
+	By         int64
+}
+
+// Staff attendance alerts a change may take back.
+const (
+	// StaffAlertLeaveSubmitted is a leave's request alert to its deciders
+	StaffAlertLeaveSubmitted = "leave_submitted"
+	// StaffAlertLeaveDecision is a leave's decision alert to its applicant
+	StaffAlertLeaveDecision = "leave_decision"
+	// StaffAlertSubstituteAssigned is a cover's alert to its substitute
+	StaffAlertSubstituteAssigned = "substitute_assigned"
+)
+
+// StaffAlertRef names one staff attendance alert: its kind and its leave's
+// or cover's id.
+type StaffAlertRef struct {
+	Kind string
+	ID   int64
+}
+
+func staffLeaveSubmittedKey(id int64) string { return fmt.Sprintf("staff_leave_submitted:%d", id) }
+func staffLeaveDecisionKey(id int64) string  { return fmt.Sprintf("staff_leave_decision:%d", id) }
+func staffSubAssignedKey(id int64) string    { return fmt.Sprintf("staff_sub_assigned:%d", id) }
+
+// StaffLeaveLink is where a leave's alerts lead: the staff attendance page,
+// opened on the leave.
+func StaffLeaveLink(id int64) string {
+	if id <= 0 {
+		return "/staff-attendance"
+	}
+	return fmt.Sprintf("/staff-attendance?leave=%d", id)
+}
+
+// StaffCoveragesLink is where a substitute's alert leads.
+const StaffCoveragesLink = "/staff-attendance?tab=coverages"
+
+// staffLeaveSpan is "Mon 2 Mar 2026", "Mon 2 Mar 2026 (morning)" or
+// "Mon 2 Mar – Fri 6 Mar 2026", with its working days.
+func staffLeaveSpan(start, end time.Time, halfDay bool, session string, days float64) string {
+	const dayFmt = "Mon 2 Jan 2006"
+	var span string
+	switch {
+	case halfDay:
+		span = fmt.Sprintf("%s (%s half day)", start.Format(dayFmt), session)
+	case start.Equal(end):
+		span = start.Format(dayFmt)
+	case start.Year() == end.Year():
+		span = fmt.Sprintf("%s – %s", start.Format("Mon 2 Jan"), end.Format(dayFmt))
+	default:
+		span = fmt.Sprintf("%s – %s", start.Format(dayFmt), end.Format(dayFmt))
+	}
+	if halfDay {
+		return span
+	}
+	unit := "working days"
+	if days == 1 {
+		unit = "working day"
+	}
+	return fmt.Sprintf("%s, %s %s", span, formatMarks(days), unit)
+}
+
+// raiseStaffAlert publishes one deduped staff attendance alert to the
+// accounts named (none: it is archived, being for no one). news makes it
+// unread again for whoever read it before, and republishes it.
+func raiseStaffAlert(ctx context.Context, q *db.Queries, inst int32, by int64, key, link, priority, title, body string,
+	userIDs []int64, news bool) error {
+	targets := make([]TargetRef, 0, len(userIDs))
+	seen := make(map[int64]bool, len(userIDs))
+	for _, id := range userIDs {
+		if id > 0 && !seen[id] {
+			seen[id] = true
+			targets = append(targets, TargetRef{Type: TargetUser, ID: id})
+		}
+	}
+	if len(targets) == 0 {
+		if err := q.ArchiveDedupedAnnouncements(ctx, db.ArchiveDedupedAnnouncementsParams{InstitutionID: inst, DedupeKeys: []string{key}}); err != nil {
+			return fmt.Errorf("failed to retract the staff attendance alert: %w", err)
+		}
+		return nil
+	}
+	row, err := q.UpsertDedupedAnnouncement(ctx, db.UpsertDedupedAnnouncementParams{
+		InstitutionID:  inst,
+		AuthorUserID:   optionalUser(by),
+		Kind:           KindSystem,
+		Category:       CategoryAttendance,
+		Priority:       priority,
+		Title:          clip(title, MaxTitleLen),
+		Body:           clip(body, MaxBodyLen),
+		AudienceType:   AudienceIndividuals,
+		RecipientGroup: RecipientsAll,
+		LinkPath:       link,
+		DedupeKey:      key,
+	})
+	if err != nil {
+		return fmt.Errorf("failed to raise the staff attendance alert: %w", err)
+	}
+	if err := replaceTargets(ctx, q, inst, row.ID, targets); err != nil {
+		return err
+	}
+	if news && row.PriorStatus != "" {
+		if err := q.ClearNotificationReceipts(ctx, db.ClearNotificationReceiptsParams{InstitutionID: inst, AnnouncementIds: []int64{row.ID}}); err != nil {
+			return fmt.Errorf("failed to reset alert receipts: %w", err)
+		}
+		if err := q.RepublishAnnouncement(ctx, db.RepublishAnnouncementParams{InstitutionID: inst, ID: row.ID}); err != nil {
+			return fmt.Errorf("failed to republish the staff attendance alert: %w", err)
+		}
+		return nil
+	}
+	return clearIfRevived(ctx, q, inst, []int64{row.ID}, []string{row.PriorStatus})
+}
+
+// NotifyStaffLeaveSubmitted tells the institution's leave managers (the
+// applicant left out) that leave awaits their decision.
+func (s *Service) NotifyStaffLeaveSubmitted(ctx context.Context, q *db.Queries, ev StaffLeaveNotice) error {
+	title := fmt.Sprintf("Leave request: %s", ev.StaffName)
+	body := fmt.Sprintf("%s has applied for %s: %s.", ev.StaffName, ev.LeaveTypeName,
+		staffLeaveSpan(ev.StartDate, ev.EndDate, ev.IsHalfDay, ev.HalfDaySession, ev.DaysCount))
+	if r := strings.TrimSpace(ev.Reason); r != "" {
+		body += " Reason: " + clip(strings.Join(strings.Fields(r), " "), 300)
+	}
+	body += " Open Staff Attendance to approve or reject it."
+	return raiseStaffAlert(ctx, q, ev.InstitutionID, ev.By, staffLeaveSubmittedKey(ev.LeaveID), StaffLeaveLink(ev.LeaveID),
+		PriorityNormal, title, body, ev.RecipientUserIDs, false)
+}
+
+// NotifyStaffLeaveDecision tells an applicant their leave was approved
+// (normal), rejected (important), or cancelled by a manager (important):
+// unread news each time.
+func (s *Service) NotifyStaffLeaveDecision(ctx context.Context, q *db.Queries, ev StaffLeaveDecisionNotice) error {
+	span := staffLeaveSpan(ev.StartDate, ev.EndDate, ev.IsHalfDay, ev.HalfDaySession, ev.DaysCount)
+	priority := PriorityImportant
+	var title, body string
+	switch ev.Decision {
+	case "approved":
+		priority = PriorityNormal
+		title = "Leave approved: " + ev.LeaveTypeName
+		body = fmt.Sprintf("Your %s for %s has been approved.", ev.LeaveTypeName, span)
+	case "rejected":
+		title = "Leave rejected: " + ev.LeaveTypeName
+		body = fmt.Sprintf("Your %s for %s has been rejected.", ev.LeaveTypeName, span)
+	default:
+		title = "Leave cancelled: " + ev.LeaveTypeName
+		body = fmt.Sprintf("Your %s for %s has been cancelled by a leave manager.", ev.LeaveTypeName, span)
+	}
+	if n := strings.TrimSpace(ev.Note); n != "" {
+		body += " Note: " + clip(strings.Join(strings.Fields(n), " "), 300)
+	}
+	return raiseStaffAlert(ctx, q, ev.InstitutionID, ev.By, staffLeaveDecisionKey(ev.LeaveID), StaffLeaveLink(ev.LeaveID),
+		priority, title, body, []int64{ev.StaffUserID}, true)
+}
+
+// NotifyStaffSubstituteAssigned tells a substitute which class they cover:
+// its course, section, period and time, and room. Given anew, it is unread
+// news again.
+func (s *Service) NotifyStaffSubstituteAssigned(ctx context.Context, q *db.Queries, ev StaffSubstituteNotice) error {
+	title := fmt.Sprintf("Substitute duty: %s, %s", ev.SectionName, ev.Date.Format("Mon 2 Jan"))
+	when := ev.PeriodName
+	if ev.StartTime != "" && ev.EndTime != "" {
+		when = fmt.Sprintf("%s (%s–%s)", ev.PeriodName, ev.StartTime, ev.EndTime)
+	}
+	body := fmt.Sprintf("You are covering %s for %s on %s, %s", ev.CourseName, ev.SectionName, ev.Date.Format("Monday, 2 January 2006"), when)
+	if ev.RoomNumber != "" {
+		body += ", room " + ev.RoomNumber
+	}
+	if ev.AbsentName != "" {
+		body += ", in place of " + ev.AbsentName
+	}
+	body += ". Open Staff Attendance for your duties."
+	return raiseStaffAlert(ctx, q, ev.InstitutionID, ev.By, staffSubAssignedKey(ev.CoverageID), StaffCoveragesLink,
+		PriorityImportant, title, body, []int64{ev.SubstituteUserID}, true)
+}
+
+// WithdrawStaffAttendanceAlert retracts staff attendance alerts that no
+// longer hold: a leave request decided or cancelled, a cover cancelled.
+func (s *Service) WithdrawStaffAttendanceAlert(ctx context.Context, q *db.Queries, institutionID int32, refs ...StaffAlertRef) error {
+	keys := make([]string, 0, len(refs))
+	for _, r := range refs {
+		switch r.Kind {
+		case StaffAlertLeaveSubmitted:
+			keys = append(keys, staffLeaveSubmittedKey(r.ID))
+		case StaffAlertLeaveDecision:
+			keys = append(keys, staffLeaveDecisionKey(r.ID))
+		case StaffAlertSubstituteAssigned:
+			keys = append(keys, staffSubAssignedKey(r.ID))
+		default:
+			return fmt.Errorf("unknown staff attendance alert %q", r.Kind)
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	if err := q.ArchiveDedupedAnnouncements(ctx, db.ArchiveDedupedAnnouncementsParams{InstitutionID: institutionID, DedupeKeys: keys}); err != nil {
+		return fmt.Errorf("failed to retract the staff attendance alert: %w", err)
+	}
+	return nil
+}

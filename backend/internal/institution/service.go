@@ -51,7 +51,19 @@ type Service struct {
 	q              *db.Queries
 	roleSeeder     RoleSeeder
 	academicSeeder AcademicSeeder
+	// seeders give a new institution other modules' defaults (staff leave
+	// types), after its roles and academic structure, in the same transaction
+	seeders []DefaultsSeeder
 }
+
+// DefaultsSeeder gives a newly registered institution a module's defaults.
+type DefaultsSeeder interface {
+	SeedInstitutionDefaults(ctx context.Context, tx pgx.Tx, institutionID int32) error
+}
+
+// AddSeeder adds a module's defaults to every institution registered from
+// now on. It is called before the service is used.
+func (s *Service) AddSeeder(seeder DefaultsSeeder) { s.seeders = append(s.seeders, seeder) }
 
 // NewService creates a new institution service.
 func NewService(pool *pgxpool.Pool, roleSeeder RoleSeeder, academicSeeder AcademicSeeder) *Service {
@@ -185,6 +197,11 @@ func (s *Service) Register(ctx context.Context, req CreateInstitutionRequest) (*
 	}
 	if err := s.academicSeeder.SeedInstitutionDefaults(ctx, tx, created.ID); err != nil {
 		return nil, fmt.Errorf("failed to seed academic structure for institution %d: %w", created.ID, err)
+	}
+	for _, seeder := range s.seeders {
+		if err := seeder.SeedInstitutionDefaults(ctx, tx, created.ID); err != nil {
+			return nil, fmt.Errorf("failed to seed defaults for institution %d: %w", created.ID, err)
+		}
 	}
 
 	q := s.q.WithTx(tx)

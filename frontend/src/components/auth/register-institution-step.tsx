@@ -14,6 +14,7 @@ import { toast } from "sonner";
 import { api, apiErrorMessage } from "@/lib/api";
 import { useAuth } from "@/lib/auth-context";
 import { type Institution, saveLastInstitution } from "@/lib/institutions";
+import { InstitutionAvatar } from "./institution-avatar";
 
 const INSTITUTION_TYPES: Institution["type"][] = [
   "K-12 Campus",
@@ -127,12 +128,12 @@ function SectionHeading({
   hint: string;
 }) {
   return (
-    <div className="flex items-center gap-2.5 mb-3">
-      <div className="h-7 w-7 rounded-lg bg-accent/10 text-accent flex items-center justify-center shrink-0">
-        <Icon className="h-3.5 w-3.5" />
+    <div className="mb-4 flex items-center gap-3">
+      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[#1E447A]/15 bg-[#162749]/[0.06] text-[#1D3E73] dark:border-white/10 dark:bg-white/[0.06] dark:text-[#C8D8F2]">
+        <Icon className="h-4 w-4" />
       </div>
       <div className="min-w-0">
-        <p className="text-xs font-bold uppercase tracking-wider text-foreground">
+        <p className="text-[11px] font-bold uppercase tracking-[0.14em] text-foreground">
           {title}
         </p>
         <p className="text-[11px] text-muted-foreground">{hint}</p>
@@ -153,12 +154,15 @@ function Field({
 } & React.ComponentProps<typeof Input>) {
   return (
     <div className={`space-y-1.5 ${className ?? ""}`}>
-      <Label htmlFor={id} className="text-xs font-semibold text-foreground">
+      <Label
+        htmlFor={id}
+        className="text-[12px] font-semibold tracking-[0.01em] text-foreground/90"
+      >
         {label}
       </Label>
       <Input
         id={id}
-        className="h-10 rounded-xl bg-card border-border/80 focus-visible:ring-accent text-sm"
+        className="h-11 rounded-xl border-slate-900/[0.11] bg-[#F8FAFD] text-sm shadow-[inset_0_1px_2px_rgba(15,23,42,0.03)] transition-all duration-150 hover:border-slate-900/20 focus-visible:border-[#1E447A] focus-visible:bg-background focus-visible:ring-4 focus-visible:ring-[#1E447A]/10 dark:border-white/[0.12] dark:bg-white/[0.03] dark:focus-visible:border-[#6B96D6] dark:focus-visible:ring-[#6B96D6]/15"
         {...inputProps}
       />
     </div>
@@ -249,36 +253,57 @@ export const RegisterInstitutionStep = memo(function RegisterInstitutionStep({
   return (
     <div className="animate-in fade-in slide-in-from-right-4 duration-300">
       {/* Header */}
-      <div className="mb-5 text-left">
-        <button
-          type="button"
-          onClick={onCancel}
-          className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors mb-3 cursor-pointer group"
+      <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+        <div className="text-left">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="group mb-4 inline-flex items-center gap-1.5 rounded-lg px-1 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground cursor-pointer"
+          >
+            <ArrowLeft className="h-3.5 w-3.5 transition-transform group-hover:-translate-x-0.5" />
+            Back to sign in
+          </button>
+          <p className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.2em] text-[#1E447A] dark:text-[#9BB8E8]">
+            <span
+              aria-hidden="true"
+              className="h-px w-5 bg-[#B89B63]/70 dark:bg-[#C9AD74]/70"
+            />
+            Self-service onboarding
+          </p>
+          <h1 className="login-font-serif mt-2 text-3xl sm:text-[2.25rem] font-normal tracking-[-0.02em] text-foreground leading-[1.1]">
+            Register your institution
+          </h1>
+          <p className="mt-1.5 max-w-lg text-sm text-muted-foreground">
+            Set up your campus workspace, domain access, and administrative
+            credentials in minutes.
+          </p>
+        </div>
+
+        <div
+          aria-hidden="true"
+          className="hidden shrink-0 items-center gap-3 rounded-2xl border border-slate-900/[0.08] bg-card/90 px-3.5 py-2.5 shadow-[0_10px_30px_-15px_rgba(15,23,42,0.16)] backdrop-blur-md sm:flex dark:border-white/[0.1]"
         >
-          <ArrowLeft className="h-3.5 w-3.5 transition-transform group-hover:-translate-x-0.5" />
-          Back to sign in
-        </button>
-        <p className="text-[11px] font-medium uppercase tracking-[0.2em] text-muted-foreground">
-          Self-service onboarding
-        </p>
-        <h1 className="mt-2 font-serif text-3xl tracking-tight text-foreground">
-          Register your institution
-        </h1>
-        <p className="text-sm text-muted-foreground mt-1.5">
-          Set up your campus workspace, domain access, and administrative
-          credentials in minutes.
-        </p>
+          <InstitutionAvatar institution={preview} size="sm" />
+          <div className="min-w-0 max-w-[165px]">
+            <p className="truncate text-xs font-semibold text-foreground">
+              {preview.shortName}
+            </p>
+            <p className="login-font-mono truncate text-[10px] text-muted-foreground">
+              {preview.code} · {preview.domain}
+            </p>
+          </div>
+        </div>
       </div>
 
       <form onSubmit={handleSubmit} noValidate className="space-y-4">
         {/* Campus Details */}
-        <section className="rounded-2xl border border-border/80 bg-card/60 p-4 sm:p-5 shadow-xs">
+        <section className="rounded-[22px] border border-slate-900/[0.08] bg-card/95 p-5 shadow-[0_14px_40px_-24px_rgba(15,23,42,0.16),0_2px_8px_-2px_rgba(15,23,42,0.04)] backdrop-blur-xl sm:p-6 dark:border-white/[0.09]">
           <SectionHeading
             icon={Building2}
             title="Campus Details"
             hint="How your institution appears across the platform"
           />
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <Field
               id="reg-name"
               label="Institution Full Name"
@@ -312,8 +337,8 @@ export const RegisterInstitutionStep = memo(function RegisterInstitutionStep({
               className="sm:col-span-2"
             />
           </div>
-          <div className="mt-3 space-y-1.5">
-            <span className="text-xs font-semibold text-foreground">
+          <div className="mt-4 space-y-2">
+            <span className="text-[12px] font-semibold tracking-[0.01em] text-foreground/90">
               Institution Type
             </span>
             <div
@@ -330,10 +355,10 @@ export const RegisterInstitutionStep = memo(function RegisterInstitutionStep({
                     role="radio"
                     aria-checked={active}
                     onClick={() => update("type", type)}
-                    className={`h-9 px-2 rounded-xl border text-xs font-semibold transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                    className={`h-10 rounded-xl border px-2 text-xs font-semibold transition-all duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#1E447A]/15 ${
                       active
-                        ? "border-accent bg-accent/10 text-accent shadow-xs"
-                        : "border-border/80 bg-card text-muted-foreground hover:text-foreground hover:border-accent/40"
+                        ? "border-[#1E447A] bg-[#162749] text-white shadow-[0_6px_16px_-6px_rgba(22,39,73,0.45)] dark:border-[#9BB8E8] dark:bg-[#E7EEF9] dark:text-[#0D1A33]"
+                        : "border-slate-900/[0.1] bg-[#F8FAFD] text-muted-foreground hover:border-[#1E447A]/35 hover:text-foreground dark:border-white/[0.1] dark:bg-white/[0.03]"
                     }`}
                   >
                     {type}
@@ -345,13 +370,13 @@ export const RegisterInstitutionStep = memo(function RegisterInstitutionStep({
         </section>
 
         {/* Access & Domain */}
-        <section className="rounded-2xl border border-border/80 bg-card/60 p-4 sm:p-5 shadow-xs">
+        <section className="rounded-[22px] border border-slate-900/[0.08] bg-card/95 p-5 shadow-[0_14px_40px_-24px_rgba(15,23,42,0.16),0_2px_8px_-2px_rgba(15,23,42,0.04)] backdrop-blur-xl sm:p-6 dark:border-white/[0.09]">
           <SectionHeading
             icon={ShieldCheck}
             title="Access & Domain"
             hint="Used for code lookup and institutional email sign-in"
           />
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
             <Field
               id="reg-code"
               label="Campus Code"
@@ -363,6 +388,7 @@ export const RegisterInstitutionStep = memo(function RegisterInstitutionStep({
               }}
               maxLength={12}
               autoComplete="off"
+              className="[&_input]:login-font-mono"
             />
             <Field
               id="reg-domain"
@@ -372,6 +398,7 @@ export const RegisterInstitutionStep = memo(function RegisterInstitutionStep({
               onChange={(e) => update("domain", e.target.value)}
               inputMode="url"
               autoComplete="off"
+              className="[&_input]:login-font-mono"
             />
             <Field
               id="reg-year"
@@ -383,18 +410,19 @@ export const RegisterInstitutionStep = memo(function RegisterInstitutionStep({
               }
               inputMode="numeric"
               maxLength={4}
+              className="[&_input]:login-font-mono"
             />
           </div>
         </section>
 
         {/* Initial Administrator */}
-        <section className="rounded-2xl border border-border/80 bg-card/60 p-4 sm:p-5 shadow-xs">
+        <section className="rounded-[22px] border border-slate-900/[0.08] bg-card/95 p-5 shadow-[0_14px_40px_-24px_rgba(15,23,42,0.16),0_2px_8px_-2px_rgba(15,23,42,0.04)] backdrop-blur-xl sm:p-6 dark:border-white/[0.09]">
           <SectionHeading
             icon={UserCog}
             title="Initial Administrator"
             hint="The account that manages this portal; you can add staff later"
           />
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
             <Field
               id="reg-admin-name"
               label="Full Name"
@@ -436,20 +464,20 @@ export const RegisterInstitutionStep = memo(function RegisterInstitutionStep({
         </section>
 
         {/* Actions */}
-        <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5 pt-1">
+        <div className="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5 pt-2">
           <Button
             type="button"
             variant="ghost"
             onClick={onCancel}
             disabled={isSubmitting}
-            className="h-11 rounded-xl px-5 text-sm cursor-pointer"
+            className="h-12 rounded-xl px-5 text-sm font-medium cursor-pointer"
           >
             Cancel
           </Button>
           <Button
             type="submit"
             disabled={isSubmitting}
-            className="h-11 rounded-xl px-6 text-sm font-semibold gap-2 shadow-md shadow-accent/10 cursor-pointer"
+            className="group h-12 rounded-xl bg-gradient-to-b from-[#1A2E52] to-[#0D1A33] px-7 text-sm font-semibold text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_12px_28px_-10px_rgba(13,26,51,0.52)] transition-all duration-150 hover:from-[#213A66] hover:to-[#122244] active:scale-[0.992] dark:from-[#F1F5FC] dark:to-[#DCE4F2] dark:text-[#0D1A33] dark:hover:from-white dark:hover:to-[#E4EBF6] cursor-pointer"
           >
             {isSubmitting ? (
               <>
@@ -459,7 +487,7 @@ export const RegisterInstitutionStep = memo(function RegisterInstitutionStep({
             ) : (
               <>
                 Register &amp; Access Portal
-                <ArrowRight className="h-4 w-4" />
+                <ArrowRight className="h-4 w-4 transition-transform duration-150 group-hover:translate-x-0.5" />
               </>
             )}
           </Button>

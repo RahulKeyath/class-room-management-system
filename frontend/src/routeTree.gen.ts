@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as TimetableRouteImport } from './routes/timetable'
 import { Route as SyllabusRouteImport } from './routes/syllabus'
 import { Route as StudentsRouteImport } from './routes/students'
+import { Route as StaffAttendanceRouteImport } from './routes/staff-attendance'
 import { Route as StaffRouteImport } from './routes/staff'
 import { Route as SchedulesRouteImport } from './routes/schedules'
 import { Route as RolesRouteImport } from './routes/roles'
@@ -39,6 +40,11 @@ const SyllabusRoute = SyllabusRouteImport.update({
 const StudentsRoute = StudentsRouteImport.update({
   id: '/students',
   path: '/students',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const StaffAttendanceRoute = StaffAttendanceRouteImport.update({
+  id: '/staff-attendance',
+  path: '/staff-attendance',
   getParentRoute: () => rootRouteImport,
 } as any)
 const StaffRoute = StaffRouteImport.update({
@@ -121,6 +127,7 @@ export interface FileRoutesByFullPath {
   '/roles': typeof RolesRoute
   '/schedules': typeof SchedulesRoute
   '/staff': typeof StaffRoute
+  '/staff-attendance': typeof StaffAttendanceRoute
   '/students': typeof StudentsRoute
   '/syllabus': typeof SyllabusRoute
   '/timetable': typeof TimetableRoute
@@ -139,6 +146,7 @@ export interface FileRoutesByTo {
   '/roles': typeof RolesRoute
   '/schedules': typeof SchedulesRoute
   '/staff': typeof StaffRoute
+  '/staff-attendance': typeof StaffAttendanceRoute
   '/students': typeof StudentsRoute
   '/syllabus': typeof SyllabusRoute
   '/timetable': typeof TimetableRoute
@@ -158,6 +166,7 @@ export interface FileRoutesById {
   '/roles': typeof RolesRoute
   '/schedules': typeof SchedulesRoute
   '/staff': typeof StaffRoute
+  '/staff-attendance': typeof StaffAttendanceRoute
   '/students': typeof StudentsRoute
   '/syllabus': typeof SyllabusRoute
   '/timetable': typeof TimetableRoute
@@ -178,6 +187,7 @@ export interface FileRouteTypes {
     | '/roles'
     | '/schedules'
     | '/staff'
+    | '/staff-attendance'
     | '/students'
     | '/syllabus'
     | '/timetable'
@@ -196,6 +206,7 @@ export interface FileRouteTypes {
     | '/roles'
     | '/schedules'
     | '/staff'
+    | '/staff-attendance'
     | '/students'
     | '/syllabus'
     | '/timetable'
@@ -214,6 +225,7 @@ export interface FileRouteTypes {
     | '/roles'
     | '/schedules'
     | '/staff'
+    | '/staff-attendance'
     | '/students'
     | '/syllabus'
     | '/timetable'
@@ -233,6 +245,7 @@ export interface RootRouteChildren {
   RolesRoute: typeof RolesRoute
   SchedulesRoute: typeof SchedulesRoute
   StaffRoute: typeof StaffRoute
+  StaffAttendanceRoute: typeof StaffAttendanceRoute
   StudentsRoute: typeof StudentsRoute
   SyllabusRoute: typeof SyllabusRoute
   TimetableRoute: typeof TimetableRoute
@@ -259,6 +272,13 @@ declare module '@tanstack/react-router' {
       path: '/students'
       fullPath: '/students'
       preLoaderRoute: typeof StudentsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/staff-attendance': {
+      id: '/staff-attendance'
+      path: '/staff-attendance'
+      fullPath: '/staff-attendance'
+      preLoaderRoute: typeof StaffAttendanceRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/staff': {
@@ -369,6 +389,7 @@ const rootRouteChildren: RootRouteChildren = {
   RolesRoute: RolesRoute,
   SchedulesRoute: SchedulesRoute,
   StaffRoute: StaffRoute,
+  StaffAttendanceRoute: StaffAttendanceRoute,
   StudentsRoute: StudentsRoute,
   SyllabusRoute: SyllabusRoute,
   TimetableRoute: TimetableRoute,

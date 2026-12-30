@@ -142,14 +142,24 @@ export function LoginPage() {
   const openPrivacy = useCallback(() => setHelpTopic("privacy"), []);
 
   return (
-    <div className="min-h-screen w-full flex bg-background text-foreground antialiased selection:bg-primary-glow/20">
+    <div className="login-font-sans relative flex min-h-screen w-full bg-[#F5F7FB] text-foreground antialiased selection:bg-[#1E447A]/15 selection:text-[#0D1A33] dark:bg-[#090F1D]">
       {/* Registering is not signing in to anyone yet */}
       <LoginShowcase
         institution={view === "register" ? undefined : institution}
       />
 
-      <main className="flex min-h-screen min-w-0 flex-1 flex-col">
-        <div className="flex flex-1 items-center justify-center px-4 py-10 sm:px-8 lg:px-12">
+      <main className="relative flex min-h-screen min-w-0 flex-1 flex-col overflow-x-clip">
+        {/* Whisper-quiet atmospheric surface depth */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 overflow-hidden"
+        >
+          <div className="absolute -right-28 -top-28 h-[28rem] w-[28rem] rounded-full bg-[#245294]/[0.06] blur-3xl dark:bg-[#3A6BB8]/[0.12]" />
+          <div className="absolute -bottom-32 left-1/4 h-[24rem] w-[24rem] rounded-full bg-[#C9AD74]/[0.07] blur-3xl dark:bg-[#C9AD74]/[0.06]" />
+          <div className="login-surface-grid absolute inset-0" />
+        </div>
+
+        <div className="relative z-10 flex flex-1 items-center justify-center px-5 py-9 sm:px-8 lg:px-14 xl:px-20">
           {view === "register" ? (
             <div className="w-full max-w-2xl">
               <RegisterInstitutionStep
@@ -161,19 +171,31 @@ export function LoginPage() {
               />
             </div>
           ) : (
-            <div className="w-full max-w-md animate-in fade-in duration-300">
+            <div className="w-full max-w-[440px] animate-in fade-in slide-in-from-bottom-2 duration-500">
               <MobileBrand institution={institution} />
 
               <header className="mb-7">
-                <h1 className="font-serif text-3xl tracking-tight text-foreground">
+                <p className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.2em] text-[#1E447A] dark:text-[#9BB8E8]">
+                  <span
+                    aria-hidden="true"
+                    className="h-px w-5 bg-[#B89B63]/80 dark:bg-[#C9AD74]/75"
+                  />
+                  {institution ? institution.shortName : "Campus access"}
+                </p>
+                <h1 className="login-font-serif mt-2.5 text-[2.65rem] font-normal leading-[1.05] tracking-[-0.028em] text-[#0E1A32] dark:text-white">
                   Sign in
                 </h1>
-                <p className="mt-1.5 text-sm text-muted-foreground">
+                <p className="mt-2 text-[14px] leading-relaxed text-muted-foreground">
                   Choose your institution, then use the account it issued you.
                 </p>
               </header>
 
-              <div className="rounded-2xl border border-border/80 bg-card/80 p-6 shadow-sm backdrop-blur-sm sm:p-8">
+              <div className="relative rounded-[24px] border border-slate-900/[0.08] bg-card/95 p-6 shadow-[0_24px_64px_-24px_rgba(14,26,50,0.16),0_4px_16px_-4px_rgba(14,26,50,0.05)] backdrop-blur-xl sm:p-8 dark:border-white/[0.09] dark:bg-[#0F172A]/85 dark:shadow-[0_28px_70px_-24px_rgba(0,0,0,0.65)]">
+                {/* Subtle top specular hairline */}
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-x-8 top-0 h-px bg-gradient-to-r from-transparent via-white to-transparent dark:via-white/20"
+                />
                 <SignInForm
                   institution={institution}
                   isRestoringInstitution={isRestoring}
@@ -191,16 +213,16 @@ export function LoginPage() {
                 />
               </div>
 
-              <p className="mt-6 text-center text-xs text-muted-foreground">
-                Need to onboard a campus?{" "}
+              <div className="mt-7 flex items-center justify-center gap-1.5 text-[12.5px] text-muted-foreground">
+                <span>Need to onboard a campus?</span>
                 <button
                   type="button"
                   onClick={() => setView("register")}
-                  className="font-medium text-foreground underline-offset-4 hover:underline cursor-pointer"
+                  className="font-semibold text-[#162749] underline decoration-[#B89B63]/60 underline-offset-4 transition-colors hover:text-[#1E447A] hover:decoration-[#1E447A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1E447A]/30 dark:text-[#E2EAF7] dark:decoration-[#C9AD74]/60 dark:hover:text-white cursor-pointer"
                 >
                   Register institution
                 </button>
-              </p>
+              </div>
             </div>
           )}
         </div>

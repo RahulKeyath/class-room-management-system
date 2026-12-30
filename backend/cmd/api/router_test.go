@@ -153,6 +153,14 @@ func TestAllAuthenticatedRoutesDeclarePermissionPolicy(t *testing.T) {
 		"POST /api/v1/homework/{id}/submissions/{submission_id}/grade",
 		"PATCH /api/v1/homework/resources/{id}/status",
 		"GET /api/v1/homework/resources/my",
+		"POST /api/v1/staff-attendance/self/check-in",
+		"POST /api/v1/staff-attendance/leaves/{id}/cancel",
+		"POST /api/v1/staff-attendance/leaves/{id}/approve",
+		"PATCH /api/v1/staff-attendance/coverages/{id}/status",
+		"GET /api/v1/staff-attendance/coverages/candidates",
+		"POST /api/v1/staff-attendance/register/batch",
+		"GET /api/v1/staff-attendance/export",
+		"PUT /api/v1/staff-attendance/leave-types/{id}",
 	} {
 		if !seen[key] {
 			t.Errorf("the walk missed %s", key)
@@ -357,8 +365,78 @@ func TestDefaultRoleGrants(t *testing.T) {
 			t.Errorf("%s is a system privilege", p)
 		}
 	}
+	// Staff attendance: every member of staff has their own attendance and
+	// leave; staff keep the register, assign cover and export; only
+	// administrators decide leave and set the policy. Learners and
+	// guardians have none of it.
+	staffAttendance := []rbac.Permission{
+		rbac.StaffAttendanceSelf, rbac.StaffAttendanceView, rbac.StaffAttendanceMark,
+		rbac.StaffAttendanceManage, rbac.StaffAttendanceExport,
+	}
+	if !admin.HasAll(staffAttendance...) {
+		t.Errorf("admin lacks staff attendance: %v", admin.Slice())
+	}
+	for _, slug := range []string{"student", "parent"} {
+		if grants := role.DefaultPermissionsFor(slug); grants.HasAny(staffAttendance...) {
+			t.Errorf("%s is granted staff attendance: %v", slug, grants.Slice())
+		}
+	}
+	if !teacher.Has(rbac.StaffAttendanceSelf) || teacher.HasAny(rbac.StaffAttendanceView, rbac.StaffAttendanceMark,
+		rbac.StaffAttendanceManage, rbac.StaffAttendanceExport) {
+		t.Errorf("teacher should have their own staff attendance and nothing more: %v", teacher.Slice())
+	}
+	if staffRole := role.DefaultPermissionsFor("staff"); !staffRole.HasAll(rbac.StaffAttendanceSelf, rbac.StaffAttendanceView,
+		rbac.StaffAttendanceMark, rbac.StaffAttendanceExport) || staffRole.Has(rbac.StaffAttendanceManage) {
+		t.Errorf("staff should keep the register and export, and not manage: %v", staffRole.Slice())
+	}
+	if coordinator := role.DefaultPermissionsFor("exam_coordinator"); !coordinator.Has(rbac.StaffAttendanceSelf) ||
+		coordinator.HasAny(rbac.StaffAttendanceView, rbac.StaffAttendanceMark, rbac.StaffAttendanceManage, rbac.StaffAttendanceExport) {
+		t.Errorf("exam coordinator should have their own staff attendance and nothing more: %v", coordinator.Slice())
+	}
+	for _, p := range staffAttendance {
+		if slices.Contains(rbac.SystemPrivileges(), p) {
+			t.Errorf("%s is a system privilege", p)
+		}
+	}
 	if role.DefaultPermissionsFor("no_such_role") != nil {
 		t.Error("an unknown slug has default grants")
+	}
+}
+
+// Every staff attendance route is gated by staff attendance permissions
+// alone, and none admits a learner's or a guardian's default grants.
+func TestStaffAttendanceRoutePolicies(t *testing.T) {
+	const prefix = "/api/v1/staff-attendance/"
+	learners := map[string]rbac.Set{"student": role.DefaultPermissionsFor("student"), "parent": role.DefaultPermissionsFor("parent")}
+	found := 0
+	for _, rp := range routePolicies(t, testRouter(t)) {
+		if !strings.HasPrefix(rp.pattern, prefix) {
+			continue
+		}
+		found++
+		if len(rp.policies) == 0 {
+			t.Errorf("%s declares no policy", rp.key)
+			continue
+		}
+		for _, p := range rp.policies {
+			for _, perm := range p.Permissions {
+				if !strings.HasPrefix(string(perm), "staff_attendance.") {
+					t.Errorf("%s is gated by %s, not a staff attendance permission", rp.key, perm)
+				}
+			}
+		}
+		for slug, grants := range learners {
+			admitted := true
+			for _, p := range rp.policies {
+				admitted = admitted && p.Allows(grants)
+			}
+			if admitted {
+				t.Errorf("%s admits the default %s role", rp.key, slug)
+			}
+		}
+	}
+	if found != 25 {
+		t.Errorf("found %d staff attendance routes, want 25", found)
 	}
 }
 

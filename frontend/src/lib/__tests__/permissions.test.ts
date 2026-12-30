@@ -208,6 +208,65 @@ describe("homework capabilities", () => {
   });
 });
 
+describe("staff attendance capabilities", () => {
+  const all = [
+    "viewStaffAttendanceModule",
+    "staffAttendanceSelf",
+    "viewStaffAttendance",
+    "markStaffAttendance",
+    "manageStaffAttendance",
+    "exportStaffAttendance",
+  ] as const;
+
+  it("never reach learners or guardians", () => {
+    for (const role of ["student", "parent"] as const) {
+      for (const c of all) expect(hasCapability(grantsOf(role), c)).toBe(false);
+      expect(
+        DEFAULT_GRANTS[role].some((p) => p.startsWith("staff_attendance.")),
+      ).toBe(false);
+    }
+  });
+
+  it("draws scopes as the API does", () => {
+    // Teachers and exam coordinators have their own attendance and leave only
+    for (const role of ["teacher", "exam_coordinator"] as const) {
+      const grants = grantsOf(role);
+      expect(hasCapability(grants, "viewStaffAttendanceModule")).toBe(true);
+      expect(hasCapability(grants, "staffAttendanceSelf")).toBe(true);
+      expect(hasCapability(grants, "viewStaffAttendance")).toBe(false);
+      expect(hasCapability(grants, "markStaffAttendance")).toBe(false);
+      expect(hasCapability(grants, "manageStaffAttendance")).toBe(false);
+      expect(hasCapability(grants, "exportStaffAttendance")).toBe(false);
+    }
+    // Staff keep the register and cover, and export; they decide no leave
+    const staff = grantsOf("staff");
+    expect(hasCapability(staff, "viewStaffAttendance")).toBe(true);
+    expect(hasCapability(staff, "markStaffAttendance")).toBe(true);
+    expect(hasCapability(staff, "exportStaffAttendance")).toBe(true);
+    expect(hasCapability(staff, "manageStaffAttendance")).toBe(false);
+    // Administrators have all of it
+    for (const c of all) expect(hasCapability(grantsOf("admin"), c)).toBe(true);
+  });
+
+  it("follows permissions, not role names", () => {
+    // Managing implies browsing and marking, but not one's own attendance
+    const manager = customRole(P.StaffAttendanceManage);
+    expect(hasCapability(manager, "viewStaffAttendance")).toBe(true);
+    expect(hasCapability(manager, "markStaffAttendance")).toBe(true);
+    expect(hasCapability(manager, "staffAttendanceSelf")).toBe(false);
+    // Exporting alone opens the page, and nothing else of it
+    const exporter = customRole(P.StaffAttendanceExport);
+    expect(hasCapability(exporter, "viewStaffAttendanceModule")).toBe(true);
+    expect(hasCapability(exporter, "viewStaffAttendance")).toBe(false);
+    const viewer = customRole(P.StaffAttendanceView);
+    expect(hasCapability(viewer, "viewStaffAttendance")).toBe(true);
+    expect(hasCapability(viewer, "markStaffAttendance")).toBe(false);
+    expect(hasCapability(NO_PERMISSIONS, "viewStaffAttendanceModule")).toBe(
+      false,
+    );
+  });
+});
+
 describe("mayAssignRole", () => {
   const hr = customRole(P.StaffView, P.StaffEdit);
   it("guards roles that administer access, as the API does", () => {

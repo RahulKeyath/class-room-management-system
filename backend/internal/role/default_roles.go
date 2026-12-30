@@ -42,6 +42,8 @@ var DefaultInitialRoles = []DefaultRoleDefinition{
 			rbac.SchedulingSelf, rbac.SchedulingView, rbac.SchedulingManage,
 			rbac.ExamsSelf, rbac.ExamsView, rbac.ExamsManage,
 			rbac.HomeworkSelf, rbac.HomeworkView, rbac.HomeworkManage,
+			rbac.StaffAttendanceSelf, rbac.StaffAttendanceView, rbac.StaffAttendanceMark,
+			rbac.StaffAttendanceManage, rbac.StaffAttendanceExport,
 			rbac.SystemRoles, rbac.SystemUsers, rbac.SystemAudit,
 		),
 	},
@@ -65,6 +67,7 @@ var DefaultInitialRoles = []DefaultRoleDefinition{
 			rbac.SchedulingSelf, rbac.SchedulingView, rbac.SchedulingBook,
 			rbac.ExamsSelf, rbac.ExamsView, rbac.ExamsBook,
 			rbac.HomeworkSelf, rbac.HomeworkView, rbac.HomeworkTeach,
+			rbac.StaffAttendanceSelf,
 		),
 	},
 	{
@@ -103,6 +106,7 @@ var DefaultInitialRoles = []DefaultRoleDefinition{
 			rbac.SchedulingView, rbac.SchedulingManage,
 			rbac.ExamsView, rbac.ExamsManage,
 			rbac.HomeworkView, rbac.HomeworkManage,
+			rbac.StaffAttendanceSelf, rbac.StaffAttendanceView, rbac.StaffAttendanceMark, rbac.StaffAttendanceExport,
 		),
 	},
 	{
@@ -138,6 +142,7 @@ var DefaultInitialRoles = []DefaultRoleDefinition{
 			rbac.SchedulingView, rbac.SchedulingManage,
 			rbac.ExamsView, rbac.ExamsManage,
 			rbac.HomeworkView,
+			rbac.StaffAttendanceSelf,
 		),
 	},
 }

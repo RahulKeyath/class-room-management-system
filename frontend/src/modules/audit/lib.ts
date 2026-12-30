@@ -24,6 +24,7 @@ export const CATEGORY_LABELS: Record<AuditCategory, string> = {
   announcements: "Announcements",
   scheduling: "Scheduling",
   homework: "Homework",
+  staff_attendance: "Staff attendance",
   system: "System",
 };
 

@@ -155,6 +155,7 @@ func (a *app) seed(ctx context.Context) {
 	step("demo institutions", func() error { return a.institutionService.SeedDefaults(ctx) })
 	step("default roles", func() error { return a.roleService.SeedRoles(ctx) })
 	step("default academic structure", func() error { return a.academicService.SeedDefaults(ctx) })
+	counted("staff leave types", func() (int64, error) { return a.staffAttendanceService.SeedDefaults(ctx) })
 	// Demo accounts have published passwords, so only the demo institutions get them
 	step("demo users", func() error { return a.authService.SeedUsers(ctx, institution.DemoDomains()) })
 	step("demo students and guardians", func() error { return a.studentService.SeedDemoStudents(ctx) })

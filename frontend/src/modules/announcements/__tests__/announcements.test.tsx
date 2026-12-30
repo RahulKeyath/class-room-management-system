@@ -355,6 +355,52 @@ describe("lib", () => {
     ])
       expect(deepLink({ link_path: bad }), bad).toBeNull();
   });
+
+  it("opens staff attendance alerts on the leave request or tab, exactly", () => {
+    expect(deepLink({ link_path: "/staff-attendance" })).toEqual({
+      to: "/staff-attendance",
+      label: "Open Staff Attendance",
+    });
+    // A leave request's alert (submitted, decided, cancelled) opens it
+    expect(deepLink({ link_path: "/staff-attendance?leave=42" })).toEqual({
+      to: "/staff-attendance",
+      search: { leave: 42 },
+      label: "Open Staff Attendance",
+    });
+    // A substitute's alert opens the cover duties
+    expect(deepLink({ link_path: "/staff-attendance?tab=coverages" })).toEqual({
+      to: "/staff-attendance",
+      search: { tab: "coverages" },
+      label: "Open Staff Attendance",
+    });
+    for (const tab of ["self", "register", "leaves", "settings"])
+      expect(
+        deepLink({ link_path: `/staff-attendance?tab=${tab}` })?.search,
+      ).toEqual({ tab });
+    for (const bad of [
+      "/staff-attendance?leave=0",
+      "/staff-attendance?leave=-1",
+      "/staff-attendance?leave=01",
+      "/staff-attendance?leave=abc",
+      "/staff-attendance?leave=",
+      "/staff-attendance?leave=4&tab=leaves",
+      "/staff-attendance?leave=42#frag",
+      "/staff-attendance?leave=9007199254740993",
+      "/staff-attendance?tab=",
+      "/staff-attendance?tab=Coverages",
+      "/staff-attendance?tab=payroll",
+      "/staff-attendance?tab=constructor",
+      "/staff-attendance?tab=__proto__",
+      "/staff-attendance?tab=coverages&leave=1",
+      "/staff-attendance?institution_id=2",
+      "/staff-attendance?date=2026-03-04",
+      "/staff-attendance/?leave=42",
+      "//evil.test/staff-attendance?leave=42",
+      "/attendance?leave=42",
+      "/homework?tab=coverages",
+    ])
+      expect(deepLink({ link_path: bad }), bad).toBeNull();
+  });
 });
 
 describe("NotificationBell", () => {

@@ -12,6 +12,8 @@ import (
 
 type Querier interface {
 	AddRolePermissions(ctx context.Context, arg AddRolePermissionsParams) error
+	// An approved leave's days on the register (holidays stay holidays)
+	ApplyStaffLeaveToRegister(ctx context.Context, arg ApplyStaffLeaveToRegisterParams) (int64, error)
 	ArchiveAnnouncement(ctx context.Context, arg ArchiveAnnouncementParams) (Announcement, error)
 	// Retracts automated alerts (results withdrawn, an absence corrected)
 	ArchiveDedupedAnnouncements(ctx context.Context, arg ArchiveDedupedAnnouncementsParams) error
@@ -21,6 +23,9 @@ type Querier interface {
 	// Invalidates every token issued to the account so far
 	BumpUserTokenVersion(ctx context.Context, id int64) error
 	CancelScheduledEvent(ctx context.Context, arg CancelScheduledEventParams) (int64, error)
+	// Cover still to come for a leave that no longer stands is released
+	CancelStaffLeaveCoverages(ctx context.Context, arg CancelStaffLeaveCoveragesParams) ([]int64, error)
+	CancelStaffLeaveRequest(ctx context.Context, arg CancelStaffLeaveRequestParams) (int64, error)
 	// Whether one assignment is a learner's (as ListMyAssignmentsCursor)
 	// shared:homework_learner_scope:begin
 	// shared:homework_learner_scope:end
@@ -46,6 +51,9 @@ type Querier interface {
 	// shared:schedule_candidates:begin
 	// shared:schedule_candidates:end
 	CheckScheduledEventVisible(ctx context.Context, arg CheckScheduledEventVisibleParams) (int64, error)
+	// Why a member of staff cannot take a class period: teaching one of their
+	// own then, away that day, or covering another class then
+	CheckStaffSubstituteClash(ctx context.Context, arg CheckStaffSubstituteClashParams) (CheckStaffSubstituteClashRow, error)
 	// The unique index on the current term is checked row by row, so the old term must
 	// be cleared in its own statement before the new one is set.
 	ClearCurrentAcademicTerm(ctx context.Context, institutionID int32) error
@@ -72,6 +80,7 @@ type Querier interface {
 	// The active accounts that can still manage roles (system.roles through an
 	// active role). An institution is never left with none.
 	CountActiveRoleAdmins(ctx context.Context, institutionID int32) (int64, error)
+	CountActiveStaffAttendanceManagers(ctx context.Context, institutionID int32) (int32, error)
 	CountActiveStudentsByGrade(ctx context.Context, institutionID int32) ([]CountActiveStudentsByGradeRow, error)
 	// How many people a booking expects: its active students (the whole school's,
 	// or those of its grades, sections, placed or enrolled, and named), and the
@@ -86,6 +95,7 @@ type Querier interface {
 	CountOverlappingPeriods(ctx context.Context, arg CountOverlappingPeriodsParams) (int64, error)
 	// Same as CountOverlappingPeriods, leaving out the period being edited
 	CountOverlappingPeriodsExcluding(ctx context.Context, arg CountOverlappingPeriodsExcludingParams) (int64, error)
+	CountPendingStaffLeave(ctx context.Context, arg CountPendingStaffLeaveParams) (int32, error)
 	// How many students have a result (marks or an absence) recorded
 	CountRecordedResults(ctx context.Context, arg CountRecordedResultsParams) (int64, error)
 	CountSectionsForGrade(ctx context.Context, arg CountSectionsForGradeParams) (int64, error)
@@ -109,6 +119,7 @@ type Querier interface {
 	// How many of the students an assessment is for (its whole roster, whoever
 	// asks) have no result recorded yet, by section
 	CountUnrecordedResultsBySection(ctx context.Context, arg CountUnrecordedResultsBySectionParams) ([]CountUnrecordedResultsBySectionRow, error)
+	CountUpcomingStaffCoverages(ctx context.Context, arg CountUpcomingStaffCoveragesParams) (int32, error)
 	// How many confirmed bookings of a venue have not ended yet
 	CountUpcomingVenueBookings(ctx context.Context, arg CountUpcomingVenueBookingsParams) (int64, error)
 	CreateAcademicTerm(ctx context.Context, arg CreateAcademicTermParams) (CreateAcademicTermRow, error)
@@ -134,6 +145,8 @@ type Querier interface {
 	// ── Bookings ────────────────────────────────────────────────────
 	CreateScheduledEvent(ctx context.Context, arg CreateScheduledEventParams) (int64, error)
 	CreateSection(ctx context.Context, arg CreateSectionParams) (CreateSectionRow, error)
+	CreateStaffLeaveRequest(ctx context.Context, arg CreateStaffLeaveRequestParams) (int64, error)
+	CreateStaffLeaveType(ctx context.Context, arg CreateStaffLeaveTypeParams) (CreateStaffLeaveTypeRow, error)
 	CreateStaffProfile(ctx context.Context, arg CreateStaffProfileParams) (StaffProfile, error)
 	CreateStudentProfile(ctx context.Context, arg CreateStudentProfileParams) (Student, error)
 	// A new topic goes last in its chapter
@@ -146,6 +159,8 @@ type Querier interface {
 	// Demo seeding only: an existing account is overwritten
 	CreateUser(ctx context.Context, arg CreateUserParams) (CreateUserRow, error)
 	CreateVenue(ctx context.Context, arg CreateVenueParams) (Venue, error)
+	// A pending request approved or rejected; nothing when it is no longer pending
+	DecideStaffLeaveRequest(ctx context.Context, arg DecideStaffLeaveRequestParams) (int64, error)
 	DeleteAnnouncementTargets(ctx context.Context, arg DeleteAnnouncementTargetsParams) error
 	// Its results go with it through ON DELETE CASCADE
 	DeleteAssessment(ctx context.Context, arg DeleteAssessmentParams) (int64, error)
@@ -181,9 +196,18 @@ type Querier interface {
 	DeleteTimetablePeriod(ctx context.Context, arg DeleteTimetablePeriodParams) (int64, error)
 	// Returns what was removed, for the audit trail
 	DeleteTimetableSlot(ctx context.Context, arg DeleteTimetableSlotParams) (TimetableSlot, error)
+	// A cancelled leave's days come off the register: a day the member of
+	// staff checked in on stays, as a day present
+	DetachStaffLeaveCheckedInDays(ctx context.Context, arg DetachStaffLeaveCheckedInDaysParams) (int64, error)
 	EnrollInClass(ctx context.Context, arg EnrollInClassParams) error
 	// Seeding and role writes make sure a department exists before naming it
 	EnsureDepartment(ctx context.Context, arg EnsureDepartmentParams) error
+	// Every row of a window, day by day
+	ExportStaffAttendanceDaily(ctx context.Context, arg ExportStaffAttendanceDailyParams) ([]ExportStaffAttendanceDailyRow, error)
+	// ── Reports ────────────────────────────────────────────────────
+	// Each member of staff's days in a window, counted by status: current staff
+	// and anyone with a row in it, by name
+	ExportStaffAttendanceSummary(ctx context.Context, arg ExportStaffAttendanceSummaryParams) ([]ExportStaffAttendanceSummaryRow, error)
 	// Which of the sections a teacher teaches now: active, and theirs as class
 	// teacher, by an active course assignment or on the timetable
 	FilterTeacherSectionIDs(ctx context.Context, arg FilterTeacherSectionIDsParams) ([]int64, error)
@@ -357,10 +381,48 @@ type Querier interface {
 	GetSectionGrade(ctx context.Context, arg GetSectionGradeParams) (GetSectionGradeRow, error)
 	// Locks the section so concurrent enrolments cannot overfill it
 	GetSectionPlacement(ctx context.Context, arg GetSectionPlacementParams) (GetSectionPlacementRow, error)
+	// ── One member of staff's days ─────────────────────────────────
+	GetStaffAttendanceDay(ctx context.Context, arg GetStaffAttendanceDayParams) (GetStaffAttendanceDayRow, error)
+	GetStaffAttendanceDayForUpdate(ctx context.Context, arg GetStaffAttendanceDayForUpdateParams) (GetStaffAttendanceDayForUpdateRow, error)
+	GetStaffAttendanceMember(ctx context.Context, arg GetStaffAttendanceMemberParams) (GetStaffAttendanceMemberRow, error)
+	// ── Staff ──────────────────────────────────────────────────────
+	// The member of staff an account is
+	GetStaffAttendanceMemberByUser(ctx context.Context, arg GetStaffAttendanceMemberByUserParams) (GetStaffAttendanceMemberByUserRow, error)
+	// ============================================================
+	// staff_attendance.sql — sqlc queries for the staff register, self
+	// check-in, leave and its approval, and substitute coverage
+	// ============================================================
+	//
+	// The register is sparse: staff_attendance_records holds a row only for a
+	// day someone marked, a check-in, or an approved leave. A day's register is
+	// the institution's staff left-joined to that day's rows, read on demand.
+	//
+	// Leave requests are listed with one column block, copied verbatim between
+	// its markers so every list and detail row converts into one another;
+	// staffattendance_test.go fails if the copies drift apart.
+	//
+	//   staff_leave_columns: a leave request as every read returns it.
+	// ── Policy and leave types ─────────────────────────────────────
+	GetStaffAttendancePolicy(ctx context.Context, institutionID int32) (StaffAttendancePolicy, error)
+	// A cover as its substitute is told of it, and as every write returns it
+	GetStaffCoverage(ctx context.Context, arg GetStaffCoverageParams) (GetStaffCoverageRow, error)
+	GetStaffCoverageBySlotForUpdate(ctx context.Context, arg GetStaffCoverageBySlotForUpdateParams) (GetStaffCoverageBySlotForUpdateRow, error)
+	GetStaffCoverageForUpdate(ctx context.Context, arg GetStaffCoverageForUpdateParams) (GetStaffCoverageForUpdateRow, error)
+	// One class period, as cover is assigned for it
+	GetStaffCoverageSlot(ctx context.Context, arg GetStaffCoverageSlotParams) (GetStaffCoverageSlotRow, error)
+	// Whether a member of staff is away on a day, and by which approved leave
+	GetStaffDayAbsence(ctx context.Context, arg GetStaffDayAbsenceParams) (GetStaffDayAbsenceRow, error)
+	// A day's rows for the staff a register save names, locked for the save
+	GetStaffDayRecordsForUpdate(ctx context.Context, arg GetStaffDayRecordsForUpdateParams) ([]GetStaffDayRecordsForUpdateRow, error)
 	// Locks the profile so concurrent updates and assignments see one consistent status
 	GetStaffForUpdate(ctx context.Context, arg GetStaffForUpdateParams) (StaffProfile, error)
+	GetStaffLeaveRequest(ctx context.Context, arg GetStaffLeaveRequestParams) (GetStaffLeaveRequestRow, error)
+	GetStaffLeaveRequestForUpdate(ctx context.Context, arg GetStaffLeaveRequestForUpdateParams) (GetStaffLeaveRequestForUpdateRow, error)
+	GetStaffLeaveType(ctx context.Context, arg GetStaffLeaveTypeParams) (GetStaffLeaveTypeRow, error)
 	GetStaffProfileByID(ctx context.Context, arg GetStaffProfileByIDParams) (GetStaffProfileByIDRow, error)
 	GetStaffProfileByUserID(ctx context.Context, userID int64) (StaffProfile, error)
+	// How a day's register stands, by status (same staff as the page above)
+	GetStaffRegisterCounts(ctx context.Context, arg GetStaffRegisterCountsParams) (GetStaffRegisterCountsRow, error)
 	// Teachers are staff whose role grants teaching delivery (as in
 	// ListInstitutionTeachers); departments count those still on the payroll
 	GetStaffWorkforce(ctx context.Context, institutionID int32) (GetStaffWorkforceRow, error)
@@ -504,6 +566,9 @@ type Querier interface {
 	InsertResourceTargetsBatch(ctx context.Context, arg InsertResourceTargetsBatchParams) error
 	// Selectors of one booking: arrays of equal length, unnested side by side
 	InsertScheduledEventTargetsBatch(ctx context.Context, arg InsertScheduledEventTargetsBatchParams) error
+	// A first check-in of the day; nothing when the day has a row already
+	InsertStaffCheckIn(ctx context.Context, arg InsertStaffCheckInParams) (int64, error)
+	InsertStaffCoverage(ctx context.Context, arg InsertStaffCoverageParams) (int64, error)
 	InsertSubmissionAttachmentsBatch(ctx context.Context, arg InsertSubmissionAttachmentsBatchParams) error
 	// Whether the account is a linked guardian of the student
 	IsGuardianOfStudent(ctx context.Context, arg IsGuardianOfStudentParams) (bool, error)
@@ -708,6 +773,12 @@ type Querier interface {
 	// shared:schedule_candidates:begin
 	// shared:schedule_candidates:end
 	ListMyScheduledEventsCursor(ctx context.Context, arg ListMyScheduledEventsCursorParams) ([]ListMyScheduledEventsCursorRow, error)
+	// A substitute's own duties, latest day first (cancelled ones left out)
+	ListMyStaffCoveragesPage(ctx context.Context, arg ListMyStaffCoveragesPageParams) ([]ListMyStaffCoveragesPageRow, error)
+	// One member of staff's own leave: latest start first
+	ListMyStaffLeaveRequestsPage(ctx context.Context, arg ListMyStaffLeaveRequestsPageParams) ([]ListMyStaffLeaveRequestsPageRow, error)
+	// Live leave of one member of staff overlapping a window
+	ListOverlappingStaffLeave(ctx context.Context, arg ListOverlappingStaffLeaveParams) ([]ListOverlappingStaffLeaveRow, error)
 	ListPermissionIDs(ctx context.Context, ids []string) ([]string, error)
 	ListPermissions(ctx context.Context) ([]Permission, error)
 	// The marks recorded for an assessment, to re-derive grades when its total changes
@@ -744,8 +815,36 @@ type Querier interface {
 	// the join matches the section's grade)
 	ListSectionCoursesProgressSummary(ctx context.Context, arg ListSectionCoursesProgressSummaryParams) ([]ListSectionCoursesProgressSummaryRow, error)
 	ListSectionsWithDetails(ctx context.Context, arg ListSectionsWithDetailsParams) ([]ListSectionsWithDetailsRow, error)
+	ListStaffAttendanceDepartments(ctx context.Context, institutionID int32) ([]ListStaffAttendanceDepartmentsRow, error)
+	// One member of staff's days in a window, newest first (a month at most)
+	ListStaffAttendanceHistory(ctx context.Context, arg ListStaffAttendanceHistoryParams) ([]ListStaffAttendanceHistoryRow, error)
+	// The accounts that decide leave: active, in an active role granting
+	// staff_attendance.manage
+	ListStaffAttendanceManagerUserIDs(ctx context.Context, arg ListStaffAttendanceManagerUserIDsParams) ([]int64, error)
+	ListStaffAttendanceMembersByIDs(ctx context.Context, arg ListStaffAttendanceMembersByIDsParams) ([]ListStaffAttendanceMembersByIDsRow, error)
+	// ── Substitute coverage ────────────────────────────────────────
+	// A day's class periods needing cover: every timetabled period (of the
+	// current term, not a break) of a teacher away that day (marked absent, on
+	// leave or a half day, or on approved leave), and every period given cover
+	// that day, with its cover if any
+	ListStaffCoverageDay(ctx context.Context, arg ListStaffCoverageDayParams) ([]ListStaffCoverageDayRow, error)
+	// Every leave type with what one member of staff has used of it in a year:
+	// active types, and archived ones it still has leave of
+	ListStaffLeaveBalances(ctx context.Context, arg ListStaffLeaveBalancesParams) ([]ListStaffLeaveBalancesRow, error)
+	// The approval queue: newest first, filtered
+	ListStaffLeaveRequestsPage(ctx context.Context, arg ListStaffLeaveRequestsPageParams) ([]ListStaffLeaveRequestsPageRow, error)
+	ListStaffLeaveTypes(ctx context.Context, arg ListStaffLeaveTypesParams) ([]ListStaffLeaveTypesRow, error)
 	// Workload counts only the current term, which is what the directory reports on
 	ListStaffProfiles(ctx context.Context, arg ListStaffProfilesParams) ([]ListStaffProfilesRow, error)
+	// ── The daily register ─────────────────────────────────────────
+	// One day's register, a page at a time by name: the institution's current
+	// staff (and anyone with a row that day), each with that day's row if any
+	ListStaffRegisterPage(ctx context.Context, arg ListStaffRegisterPageParams) ([]ListStaffRegisterPageRow, error)
+	// Who could take a class period: active teaching staff (timetabled or
+	// assigned a course this term) not teaching then, not away that day, and
+	// not covering another class then; who teaches the subject first, then
+	// the course's department, then the fewest duties this month, then by name
+	ListStaffSubstituteCandidates(ctx context.Context, arg ListStaffSubstituteCandidatesParams) ([]ListStaffSubstituteCandidatesRow, error)
 	// The partial unique index on primary guardians keeps these joins to one row per student
 	ListStudents(ctx context.Context, arg ListStudentsParams) ([]ListStudentsRow, error)
 	// The attachments of some submissions, with their files, in one query
@@ -844,6 +943,10 @@ type Querier interface {
 	// Serializes the institution's uploads for the rest of the transaction, so
 	// two cannot both pass the quota check
 	LockInstitutionUploads(ctx context.Context, institutionID int32) error
+	// ── Leave ──────────────────────────────────────────────────────
+	// Serializes one member of staff's leave for the rest of the transaction:
+	// applying, approving and cancelling, so overlaps and quotas hold
+	LockStaffLeave(ctx context.Context, arg LockStaffLeaveParams) error
 	// ── Copying a term's blueprints ─────────────────────────────────────
 	// Serializes copies into one target term, so two at once cannot both find a
 	// course empty and copy it twice
@@ -856,7 +959,11 @@ type Querier interface {
 	// commits, then their rows (DeleteFileObjectRows)
 	MarkFileObjectsDeleted(ctx context.Context, arg MarkFileObjectsDeletedParams) ([]MarkFileObjectsDeletedRow, error)
 	ReassignRolesDepartment(ctx context.Context, arg ReassignRolesDepartmentParams) (int64, error)
+	// Another substitute (or the same again) for a period whose cover was
+	// assigned or cancelled
+	ReassignStaffCoverage(ctx context.Context, arg ReassignStaffCoverageParams) error
 	RemoveClassEnrolment(ctx context.Context, arg RemoveClassEnrolmentParams) error
+	RemoveStaffLeaveFromRegister(ctx context.Context, arg RemoveStaffLeaveFromRegisterParams) (int64, error)
 	// Roles follow through ON UPDATE CASCADE
 	RenameDepartment(ctx context.Context, arg RenameDepartmentParams) (RenameDepartmentRow, error)
 	// Staff accounts show their department's name, which is kept in step on a rename
@@ -876,6 +983,10 @@ type Querier interface {
 	// The sections a booking's learners sit in: named, of its named grades in
 	// the term, and its students' (placed or enrolled)
 	ResolveAudienceSections(ctx context.Context, arg ResolveAudienceSectionsParams) ([]int64, error)
+	// When one half of a day off both halves of is cancelled, the half still
+	// approved goes back on the register as a half day; a day the register
+	// overrides is left as it was marked
+	RestoreStaffHalfDayLeave(ctx context.Context, arg RestoreStaffHalfDayLeaveParams) (int64, error)
 	// ListAuditLogsCursor narrowed to events matching a search, a LIKE pattern
 	// (escaped by the caller): in one of the event's text fields, or in its
 	// actor's name or email. The concatenation is idx_audit_logs_search_trgm's
@@ -896,6 +1007,9 @@ type Querier interface {
 	// (registration, under row-level security), else every one (startup).
 	SeedDefaultAcademicTerm(ctx context.Context, arg SeedDefaultAcademicTermParams) error
 	SeedDefaultGrades(ctx context.Context, arg SeedDefaultGradesParams) error
+	// The standard leave types, for one institution (or, given none, every
+	// institution) that has no leave types at all yet
+	SeedDefaultStaffLeaveTypes(ctx context.Context, institutionID pgtype.Int4) (int64, error)
 	// Sets the demo assessments of every course named in every current-term section
 	// of the demo institutions that has students, as the course's teacher there, else
 	// the class teacher, else the first administrator, with their results released
@@ -927,10 +1041,17 @@ type Querier interface {
 	SetResultGrade(ctx context.Context, arg SetResultGradeParams) error
 	// Confirms a draft, or completes a confirmed booking
 	SetScheduledEventStatus(ctx context.Context, arg SetScheduledEventStatusParams) (int64, error)
+	// A check-in on a day already marked (a register's row, a half day's leave)
+	SetStaffCheckIn(ctx context.Context, arg SetStaffCheckInParams) error
+	SetStaffCheckOut(ctx context.Context, arg SetStaffCheckOutParams) error
+	SetStaffCoverageStatus(ctx context.Context, arg SetStaffCoverageStatusParams) error
 	// Synchronizes account login status with profile lifecycle state and, when
 	// deactivating, revokes every token issued to the account.
 	SetUserStatus(ctx context.Context, arg SetUserStatusParams) (int64, error)
 	SetVenueStatus(ctx context.Context, arg SetVenueStatusParams) (Venue, error)
+	// Days of one leave type a member of staff has taken (approved) and asked
+	// for (pending) in a year, by the year each leave starts in
+	SumStaffLeaveDays(ctx context.Context, arg SumStaffLeaveDaysParams) (SumStaffLeaveDaysRow, error)
 	// UpsertDedupedAnnouncement for an alert that must exist already: it takes
 	// the new wording (an archived one comes back as new, as the upsert brings
 	// it back), but a key never raised inserts nothing and returns no row, so a
@@ -959,6 +1080,7 @@ type Querier interface {
 	UpdateSection(ctx context.Context, arg UpdateSectionParams) (UpdateSectionRow, error)
 	// Keeps the account's display title and department in step with the staff profile
 	UpdateStaffAccount(ctx context.Context, arg UpdateStaffAccountParams) error
+	UpdateStaffLeaveType(ctx context.Context, arg UpdateStaffLeaveTypeParams) (UpdateStaffLeaveTypeRow, error)
 	UpdateStaffProfile(ctx context.Context, arg UpdateStaffProfileParams) (StaffProfile, error)
 	UpdateStudentProfile(ctx context.Context, arg UpdateStudentProfileParams) (Student, error)
 	UpdateSyllabusTopic(ctx context.Context, arg UpdateSyllabusTopicParams) (UpdateSyllabusTopicRow, error)
@@ -999,6 +1121,11 @@ type Querier interface {
 	UpsertPermission(ctx context.Context, arg UpsertPermissionParams) (Permission, error)
 	// "Mark all as read": one row per account, only ever moved forward
 	UpsertReadWatermark(ctx context.Context, arg UpsertReadWatermarkParams) (pgtype.Timestamptz, error)
+	UpsertStaffAttendancePolicy(ctx context.Context, arg UpsertStaffAttendancePolicyParams) (StaffAttendancePolicy, error)
+	// A register save: one row per member of staff, the day's row replaced.
+	// A day it overrides is no longer the leave's: the link to the request is
+	// cut, so the register's word is what cover and clash checks go by
+	UpsertStaffRegisterBatch(ctx context.Context, arg UpsertStaffRegisterBatchParams) ([]UpsertStaffRegisterBatchRow, error)
 	// Writes a learner's work: its first save inserts the row; later ones (and
 	// a concurrent first save) update it, never a graded one
 	UpsertStudentSubmission(ctx context.Context, arg UpsertStudentSubmissionParams) (int64, error)

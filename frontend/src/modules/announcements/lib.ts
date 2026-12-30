@@ -1,4 +1,8 @@
 import type { FeaturePath } from "@/modules/dashboard/feature-catalog";
+import {
+  isStaffAttendanceTab,
+  type StaffAttendanceTab,
+} from "@/modules/staff-attendance/lib";
 import type {
   AnnouncementCategory,
   AnnouncementItem,
@@ -156,20 +160,23 @@ const LINKS: Partial<Record<FeaturePath, string>> = {
   "/schedules": "Open Events",
   "/exams": "Open Exams",
   "/homework": "Open Homework",
+  "/staff-attendance": "Open Staff Attendance",
 };
 
 /** The search a deep link opens its page with: one item of it, by id. */
 export type DeepLinkSearch =
   | { event: number }
   | { assignment: number }
-  | { resource: number };
+  | { resource: number }
+  | { leave: number }
+  | { tab: StaffAttendanceTab };
 
 // The links with a query, each exactly one positive id: an exam's alert
 // opens that exam, a homework alert its assignment, a resource's alert it
 const QUERY_LINKS: readonly {
   pattern: RegExp;
   to: FeaturePath;
-  key: "event" | "assignment" | "resource";
+  key: "event" | "assignment" | "resource" | "leave";
 }[] = [
   { pattern: /^\/exams\?event=([1-9]\d{0,15})$/, to: "/exams", key: "event" },
   {
@@ -182,13 +189,24 @@ const QUERY_LINKS: readonly {
     to: "/homework",
     key: "resource",
   },
+  {
+    pattern: /^\/staff-attendance\?leave=([1-9]\d{0,15})$/,
+    to: "/staff-attendance",
+    key: "leave",
+  },
 ];
+
+// A staff attendance alert may open one of the page's tabs (a substitute's
+// duties): exactly one of its known tabs, nothing else
+const TAB_LINK = /^\/staff-attendance\?tab=([a-z]+)$/;
 
 /**
  * An item's deep link, only ever to a known page of the portal, or to one
  * item of a page: an exam ("/exams?event=<id>"), an assignment
- * ("/homework?assignment=<id>") or a resource ("/homework?resource=<id>"),
- * exactly so (each page itself checks the account may see it). Whether the
+ * ("/homework?assignment=<id>"), a resource ("/homework?resource=<id>"), a
+ * staff leave request ("/staff-attendance?leave=<id>") or a tab of the staff
+ * attendance page ("/staff-attendance?tab=coverages"), exactly so (each page
+ * itself checks the account may see it). Whether the
  * account may open the page is the caller's to check (canOpen).
  */
 export function deepLink(item: Pick<NotificationItem, "link_path">): {
@@ -205,6 +223,15 @@ export function deepLink(item: Pick<NotificationItem, "link_path">): {
       to,
       search: { [key]: id } as DeepLinkSearch,
       label: LINKS[to]!,
+    };
+  }
+  const tab = TAB_LINK.exec(item.link_path)?.[1];
+  if (tab !== undefined) {
+    if (!isStaffAttendanceTab(tab)) return null;
+    return {
+      to: "/staff-attendance",
+      search: { tab },
+      label: LINKS["/staff-attendance"]!,
     };
   }
   if (!Object.hasOwn(LINKS, item.link_path)) return null;

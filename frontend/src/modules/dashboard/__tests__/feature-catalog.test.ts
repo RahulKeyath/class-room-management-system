@@ -80,6 +80,7 @@ describe("FEATURE_REGISTRY", () => {
     ).toEqual({
       "/students": ["admin", "teacher", "staff", "exam_coordinator"],
       "/staff": ["admin", "staff"],
+      "/staff-attendance": ["admin", "teacher", "staff", "exam_coordinator"],
       "/academics": ["admin", "teacher", "staff", "exam_coordinator"],
       "/roles": ["admin"],
       "/audit-logs": ["admin"],
@@ -391,6 +392,85 @@ describe("homework and resources (/homework)", () => {
   });
 });
 
+describe("staff attendance (/staff-attendance)", () => {
+  const tile = (perms: PermissionSet) =>
+    featuresFor(perms).modules.find((f) => f.to === "/staff-attendance");
+  const workflows = (perms: PermissionSet) =>
+    featuresFor(perms)
+      .workflows.filter((f) => f.to === "/staff-attendance")
+      .map((f) => f.id);
+
+  it.each([
+    [
+      "admin",
+      "Staff Attendance & Leave",
+      [
+        "workflow-apply-leave",
+        "workflow-staff-register",
+        "workflow-approve-leave",
+        "workflow-assign-substitute",
+      ],
+    ],
+    [
+      "staff",
+      "Staff Register & Cover",
+      [
+        "workflow-apply-leave",
+        "workflow-staff-register",
+        "workflow-assign-substitute",
+      ],
+    ],
+    ["teacher", "My Attendance & Leave", ["workflow-apply-leave"]],
+    ["exam_coordinator", "My Attendance & Leave", ["workflow-apply-leave"]],
+  ] as const)("gives %s the tile %j and the tasks %j", (role, title, tasks) => {
+    expect(tile(grantsOf(role))?.title).toBe(title);
+    expect(workflows(grantsOf(role))).toEqual(tasks);
+  });
+
+  it("is closed to learners and guardians, and opens by permission alone", () => {
+    for (const role of ["student", "parent"] as const) {
+      expect(canOpen(grantsOf(role), "/staff-attendance")).toBe(false);
+      expect(tile(grantsOf(role))).toBeUndefined();
+      expect(workflows(grantsOf(role))).toEqual([]);
+    }
+    for (const p of [
+      P.StaffAttendanceSelf,
+      P.StaffAttendanceView,
+      P.StaffAttendanceMark,
+      P.StaffAttendanceManage,
+      P.StaffAttendanceExport,
+    ])
+      expect(canOpen(customRole(p), "/staff-attendance")).toBe(true);
+    expect(
+      canOpen(customRole(P.StaffView, P.StaffEdit), "/staff-attendance"),
+    ).toBe(false);
+    // Viewing alone offers no task that changes anything
+    expect(workflows(customRole(P.StaffAttendanceView))).toEqual([]);
+  });
+
+  it("is in the management group, and found by search", () => {
+    expect(FEATURE_REGISTRY["/staff-attendance"]).toMatchObject({
+      title: "Staff Attendance",
+      nav: { label: "Staff Attendance", group: "Management" },
+    });
+    expect(
+      navFor(grantsOf("teacher"))
+        .find((g) => g.label === "Management")
+        ?.items.map((i) => i.path),
+    ).toContain("/staff-attendance");
+    expect(
+      searchFeatures(everything(grantsOf("admin")), "substitute").map(
+        (f) => f.title,
+      ),
+    ).toContain("Assign a Substitute");
+    expect(
+      searchFeatures(everything(grantsOf("teacher")), "leave").map(
+        (f) => f.title,
+      ),
+    ).toContain("Apply for Leave");
+  });
+});
+
 describe("feature definitions", () => {
   it.each(FEATURE_DEFINITIONS.map((d) => [d.id, d] as const))(
     "%s has a gate of known permissions and a page",
@@ -530,7 +610,23 @@ describe("searchFeatures", () => {
   it("puts a title starting with the query first, the page before its tasks", () => {
     const results = searchFeatures(admin, "attendance");
     expect(results[0]).toMatchObject({ title: "Attendance", kind: "module" });
-    expect(results.slice(1).every((f) => f.to === "/attendance")).toBe(true);
+    // Staff attendance has the word inside its title, so it is found too,
+    // after the page whose title starts with it
+    expect(results.map((f) => [f.title, f.kind, f.to])).toEqual([
+      ["Attendance", "module", "/attendance"],
+      ["Attendance Oversight & At-Risk Alerts", "workflow", "/attendance"],
+      ["Staff Attendance & Leave", "module", "/staff-attendance"],
+      ["Take Class Attendance", "workflow", "/attendance"],
+    ]);
+    // Each page comes before its own tasks
+    for (const to of ["/attendance", "/staff-attendance"] as const) {
+      const page = results.findIndex((f) => f.to === to && f.kind === "module");
+      expect(page).toBeGreaterThanOrEqual(0);
+      results.forEach((f, i) => {
+        if (f.to === to && f.kind === "workflow")
+          expect(i).toBeGreaterThan(page);
+      });
+    }
   });
 
   it("ranks a title match above a keyword or description match", () => {

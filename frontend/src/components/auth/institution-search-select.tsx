@@ -170,7 +170,7 @@ export const InstitutionSearchSelect = memo(function InstitutionSearchSelect({
       <label
         id={labelId}
         htmlFor={value || isRestoring ? undefined : inputId}
-        className="text-xs font-medium text-foreground"
+        className="text-[12px] font-semibold tracking-[0.01em] text-foreground/90"
       >
         Institution
       </label>
@@ -178,7 +178,7 @@ export const InstitutionSearchSelect = memo(function InstitutionSearchSelect({
         <p
           id={errorId}
           role="alert"
-          className="text-xs font-medium text-destructive"
+          className="text-[11px] font-medium text-destructive"
         >
           {error}
         </p>
@@ -188,23 +188,23 @@ export const InstitutionSearchSelect = memo(function InstitutionSearchSelect({
 
   if (value) {
     return (
-      <div className="space-y-1.5">
+      <div className="space-y-2">
         {label}
         <div
           role="group"
           aria-labelledby={labelId}
-          className="flex items-center gap-3 rounded-xl border border-border/80 bg-muted/40 px-3 py-2.5 animate-in fade-in duration-200"
+          className="flex items-center gap-3 rounded-xl border border-[#1E447A]/20 bg-gradient-to-br from-[#F4F7FC] to-[#FAFBFD] px-3.5 py-2.5 shadow-[inset_0_1px_0_rgba(255,255,255,0.85),0_2px_8px_-4px_rgba(15,23,42,0.08)] animate-in fade-in zoom-in-[0.99] duration-200 dark:border-[#6B96D6]/25 dark:from-[#16233D]/70 dark:to-[#111B30]/70 dark:shadow-none"
         >
           <InstitutionAvatar institution={value} size="sm" />
           <div className="min-w-0 flex-1">
             <p className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
               <span className="min-w-0 truncate">{value.name}</span>
               <BadgeCheck
-                className="h-4 w-4 shrink-0 text-primary-glow dark:text-sky-300"
+                className="h-4 w-4 shrink-0 text-[#1E447A] dark:text-[#8FB4EC]"
                 aria-label="Verified institution"
               />
             </p>
-            <p className="truncate font-mono text-[11px] text-muted-foreground">
+            <p className="login-font-mono truncate text-[11px] text-muted-foreground">
               {value.domain} · {value.city}
             </p>
           </div>
@@ -216,7 +216,7 @@ export const InstitutionSearchSelect = memo(function InstitutionSearchSelect({
               onClear();
             }}
             aria-label={`Change institution (${value.name} selected)`}
-            className="shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-medium text-primary-glow dark:text-sky-300 hover:bg-primary-glow/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-glow/40 disabled:opacity-50 cursor-pointer"
+            className="shrink-0 rounded-lg border border-border/80 bg-background/80 px-2.5 py-1.5 text-[11px] font-semibold text-[#1E447A] shadow-2xs transition-colors hover:border-[#1E447A]/30 hover:bg-background hover:text-[#122C54] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1E447A]/35 disabled:opacity-50 dark:text-[#9BB8E8] dark:hover:bg-white/[0.06] cursor-pointer"
           >
             Change
           </button>
@@ -227,15 +227,15 @@ export const InstitutionSearchSelect = memo(function InstitutionSearchSelect({
 
   if (isRestoring) {
     return (
-      <div className="space-y-1.5">
+      <div className="space-y-2">
         {label}
         <div
           aria-busy="true"
           aria-labelledby={labelId}
-          className="flex h-[3.625rem] items-center gap-3 rounded-xl border border-border/60 bg-muted/30 px-3"
+          className="flex h-[3.875rem] items-center gap-3 rounded-xl border border-border/70 bg-[#F8FAFD] px-3.5 dark:bg-white/[0.03]"
         >
-          <div className="h-9 w-9 rounded-lg bg-muted animate-pulse" />
-          <div className="flex-1 space-y-1.5">
+          <div className="h-9 w-9 rounded-xl bg-muted animate-pulse" />
+          <div className="flex-1 space-y-2">
             <div className="h-3 w-2/3 rounded bg-muted animate-pulse" />
             <div className="h-2.5 w-1/3 rounded bg-muted/70 animate-pulse" />
           </div>
@@ -245,12 +245,12 @@ export const InstitutionSearchSelect = memo(function InstitutionSearchSelect({
   }
 
   return (
-    <div className="space-y-1.5">
+    <div className="space-y-2">
       {label}
-      <div className="relative">
+      <div className="group/field relative">
         <Search
           aria-hidden="true"
-          className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+          className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground/80 transition-colors group-focus-within/field:text-[#1E447A] dark:group-focus-within/field:text-[#9BB8E8]"
         />
         <input
           ref={searchRef}
@@ -282,8 +282,10 @@ export const InstitutionSearchSelect = memo(function InstitutionSearchSelect({
           onBlur={() => setOpen(false)}
           onKeyDown={handleKeyDown}
           className={cn(
-            "flex h-11 w-full rounded-xl border bg-background pl-10 pr-10 text-sm shadow-xs transition-colors placeholder:text-muted-foreground/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-glow/30 focus-visible:border-primary-glow disabled:cursor-not-allowed disabled:opacity-50",
-            error ? "border-destructive/70" : "border-border/80",
+            "flex h-12 w-full rounded-xl border bg-[#F8FAFD] pl-10 pr-10 text-sm text-foreground shadow-[inset_0_1px_2px_rgba(15,23,42,0.03)] transition-all duration-150 placeholder:text-muted-foreground/65 hover:border-slate-900/20 focus-visible:border-[#1E447A] focus-visible:bg-background focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-[#1E447A]/10 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-white/[0.03] dark:hover:border-white/20 dark:focus-visible:border-[#6B96D6] dark:focus-visible:bg-background/80 dark:focus-visible:ring-[#6B96D6]/15",
+            error
+              ? "border-destructive/60 focus-visible:border-destructive focus-visible:ring-destructive/15"
+              : "border-slate-900/[0.11] dark:border-white/[0.12]",
           )}
         />
         {query && (
@@ -296,7 +298,7 @@ export const InstitutionSearchSelect = memo(function InstitutionSearchSelect({
               setQuery("");
               searchRef.current?.focus();
             }}
-            className="absolute right-2.5 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer"
+            className="absolute right-2.5 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted/80 hover:text-foreground cursor-pointer"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -305,7 +307,7 @@ export const InstitutionSearchSelect = memo(function InstitutionSearchSelect({
         {/* The listbox stays mounted (empty) so aria-controls always resolves */}
         <div
           className={cn(
-            "absolute left-0 right-0 top-full z-30 mt-1.5 overflow-hidden rounded-xl border border-border/80 bg-popover text-popover-foreground shadow-lg shadow-black/5",
+            "absolute left-0 right-0 top-full z-30 mt-2 overflow-hidden rounded-2xl border border-slate-900/[0.1] bg-popover/98 text-popover-foreground shadow-[0_22px_50px_-14px_rgba(15,23,42,0.22),0_4px_12px_-4px_rgba(15,23,42,0.06)] backdrop-blur-xl dark:border-white/[0.12]",
             !open && "hidden",
           )}
         >
@@ -314,7 +316,7 @@ export const InstitutionSearchSelect = memo(function InstitutionSearchSelect({
             role="listbox"
             aria-labelledby={labelId}
             className={cn(
-              "max-h-80 overflow-y-auto p-1",
+              "max-h-80 overflow-y-auto p-1.5",
               !showResults && "hidden",
             )}
           >
@@ -328,20 +330,22 @@ export const InstitutionSearchSelect = memo(function InstitutionSearchSelect({
                 onMouseMove={() => i !== activeIndex && setActive(i)}
                 onClick={() => choose(inst)}
                 className={cn(
-                  "flex cursor-pointer items-center gap-3 rounded-lg px-2.5 py-2",
-                  i === activeIndex && "bg-muted",
+                  "flex cursor-pointer items-center gap-3 rounded-xl px-2.5 py-2.5 transition-colors",
+                  i === activeIndex
+                    ? "bg-[#1E447A]/[0.07] dark:bg-white/[0.08]"
+                    : "hover:bg-muted/60",
                 )}
               >
                 <InstitutionAvatar institution={inst} size="sm" />
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm text-foreground/90">
+                  <p className="truncate text-sm font-medium text-foreground">
                     <Highlight text={inst.name} term={term} />
                   </p>
                   <p className="truncate text-[11px] text-muted-foreground">
                     {inst.city} • {inst.code}
                   </p>
                 </div>
-                <span className="hidden shrink-0 font-mono text-[11px] text-muted-foreground sm:inline">
+                <span className="login-font-mono hidden shrink-0 rounded-md border border-border/60 bg-background/70 px-1.5 py-0.5 text-[10px] text-muted-foreground sm:inline">
                   {inst.domain}
                 </span>
               </li>
@@ -350,16 +354,16 @@ export const InstitutionSearchSelect = memo(function InstitutionSearchSelect({
 
           <div id={statusId} role="status" aria-live="polite">
             {!term ? (
-              <p className="px-3.5 py-3 text-xs text-muted-foreground">
+              <p className="px-4 py-3.5 text-xs text-muted-foreground">
                 Type your school name, domain, or code to find your institution
               </p>
             ) : isSearching ? (
-              <p className="flex items-center gap-2 px-3.5 py-3 text-xs text-muted-foreground">
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <p className="flex items-center gap-2 px-4 py-3.5 text-xs text-muted-foreground">
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-[#1E447A] dark:text-[#9BB8E8]" />
                 Searching…
               </p>
             ) : search.isError ? (
-              <div className="flex items-center justify-between gap-3 px-3.5 py-3 text-xs">
+              <div className="flex items-center justify-between gap-3 px-4 py-3.5 text-xs">
                 <span className="text-muted-foreground">
                   Couldn't reach the institution directory.
                 </span>
@@ -367,18 +371,18 @@ export const InstitutionSearchSelect = memo(function InstitutionSearchSelect({
                   type="button"
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => void search.refetch()}
-                  className="inline-flex items-center gap-1 font-medium text-primary-glow dark:text-sky-300 hover:underline cursor-pointer"
+                  className="inline-flex items-center gap-1 font-semibold text-[#1E447A] hover:underline dark:text-[#9BB8E8] cursor-pointer"
                 >
                   <RotateCw className="h-3 w-3" />
                   Retry
                 </button>
               </div>
             ) : results.length === 0 ? (
-              <p className="px-3.5 py-3 text-xs text-muted-foreground">
+              <p className="px-4 py-3.5 text-xs text-muted-foreground">
                 No institution matches “{term}”. Try its city or web domain.
               </p>
             ) : (search.data?.length ?? 0) > MAX_VISIBLE_RESULTS ? (
-              <p className="border-t border-border/60 px-3.5 py-2 text-[11px] text-muted-foreground">
+              <p className="border-t border-border/60 px-4 py-2.5 text-[11px] text-muted-foreground">
                 Showing the first {MAX_VISIBLE_RESULTS} matches. Keep typing to
                 narrow them down.
               </p>

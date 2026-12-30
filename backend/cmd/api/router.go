@@ -27,6 +27,7 @@ import (
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/role"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/scheduling"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/staff"
+	"github.com/RahulKeyath/class-room-management-system/backend/internal/staffattendance"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/storage"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/student"
 	"github.com/RahulKeyath/class-room-management-system/backend/internal/syllabus"
@@ -89,6 +90,8 @@ type app struct {
 	// Homework, submissions and learning resources, their files in store
 	homeworkService *homework.Service
 	store           storage.Store
+	// Staff attendance, leave and substitute cover
+	staffAttendanceService *staffattendance.Service
 	// Writes sign-ins and refused requests to the audit trail in the
 	// background; closed on shutdown, before the pool
 	auditWriter *audit.AsyncWriter
@@ -128,6 +131,9 @@ func newApp(cfg config.Config, pool *pgxpool.Pool, logger *slog.Logger, opts ...
 	a.roleService = role.NewService(pool)
 	a.academicService = academic.NewService(pool)
 	a.institutionService = institution.NewService(pool, a.roleService, a.academicService)
+	a.staffAttendanceService = staffattendance.NewService(pool)
+	// A new institution starts with the standard leave types
+	a.institutionService.AddSeeder(a.staffAttendanceService)
 	a.studentService = student.NewService(pool)
 	a.staffService = staff.NewService(pool)
 	a.timetableService = timetable.NewService(pool)
@@ -219,6 +225,35 @@ func (a *app) wireNotifications() {
 		})
 	})
 	a.homeworkService.SetOnResourceWithdrawn(n.WithdrawLearningResource)
+	sa := a.staffAttendanceService
+	sa.SetOnLeaveSubmitted(func(ctx context.Context, q *db.Queries, ln staffattendance.LeaveNotice) error {
+		return n.NotifyStaffLeaveSubmitted(ctx, q, announcements.StaffLeaveNotice{
+			InstitutionID: ln.InstitutionID, LeaveID: ln.LeaveID, StaffName: ln.StaffName, LeaveTypeName: ln.LeaveTypeName,
+			StartDate: ln.StartDate, EndDate: ln.EndDate, IsHalfDay: ln.IsHalfDay, HalfDaySession: ln.HalfDaySession,
+			DaysCount: ln.DaysCount, Reason: ln.Reason, RecipientUserIDs: ln.RecipientUserIDs, By: ln.By,
+		})
+	})
+	sa.SetOnLeaveDecided(func(ctx context.Context, q *db.Queries, dn staffattendance.LeaveDecisionNotice) error {
+		return n.NotifyStaffLeaveDecision(ctx, q, announcements.StaffLeaveDecisionNotice{
+			InstitutionID: dn.InstitutionID, LeaveID: dn.LeaveID, StaffUserID: dn.StaffUserID, LeaveTypeName: dn.LeaveTypeName,
+			StartDate: dn.StartDate, EndDate: dn.EndDate, IsHalfDay: dn.IsHalfDay, HalfDaySession: dn.HalfDaySession,
+			DaysCount: dn.DaysCount, Decision: dn.Decision, Note: dn.Note, By: dn.By,
+		})
+	})
+	sa.SetOnSubstituteAssigned(func(ctx context.Context, q *db.Queries, cn staffattendance.CoverageNotice) error {
+		return n.NotifyStaffSubstituteAssigned(ctx, q, announcements.StaffSubstituteNotice{
+			InstitutionID: cn.InstitutionID, CoverageID: cn.CoverageID, SubstituteUserID: cn.SubstituteUserID, Date: cn.Date,
+			PeriodName: cn.PeriodName, StartTime: cn.StartTime, EndTime: cn.EndTime, SectionName: cn.SectionName,
+			CourseName: cn.CourseName, RoomNumber: cn.RoomNumber, AbsentName: cn.AbsentName, Reassigned: cn.Reassigned, By: cn.By,
+		})
+	})
+	sa.SetOnAlertWithdrawn(func(ctx context.Context, q *db.Queries, inst int32, refs ...staffattendance.AlertRef) error {
+		out := make([]announcements.StaffAlertRef, len(refs))
+		for i, r := range refs {
+			out[i] = announcements.StaffAlertRef{Kind: r.Kind, ID: r.ID}
+		}
+		return n.WithdrawStaffAttendanceAlert(ctx, q, inst, out...)
+	})
 }
 
 // homeworkTargets is homework's selectors as announcements addresses them.
@@ -310,6 +345,7 @@ func (a *app) router() http.Handler {
 	eventsHandler := schedulingHandler.ForDomain(scheduling.DomainEvents)
 	examsHandler := schedulingHandler.ForDomain(scheduling.DomainExams)
 	homeworkHandler := homework.NewHandler(a.homeworkService, a.transferTimeout())
+	staffAttendanceHandler := staffattendance.NewHandler(a.staffAttendanceService)
 
 	requireAuth := auth.AuthMiddleware(a.cfg.JWTSecret, auth.WithSessionValidator(a.authService))
 	// Every protected route declares the permissions it needs (see routePolicies
@@ -695,6 +731,49 @@ func (a *app) router() http.Handler {
 			})
 			r.With(own).Get("/resources/{id}", homeworkHandler.GetResource)
 			r.With(own).Get("/{id}", homeworkHandler.Get)
+		})
+		// Staff attendance, leave and substitute cover. A member of staff
+		// (staff_attendance.self) checks in and out, applies for and cancels
+		// their own leave, and reads their duties; the register, leave queue
+		// and cover need staff_attendance.view, mark or manage; marking and
+		// assigning cover need mark or manage; deciding leave, the policy and
+		// leave types need manage; reports need export. The institution is
+		// always the token's: a query naming one is refused.
+		r.Route("/staff-attendance", func(r chi.Router) {
+			r.Use(requireAuth)
+			r.Use(staffattendance.RejectInstitutionParam)
+			own := anyOf(rbac.StaffAttendanceSelf, rbac.StaffAttendanceView, rbac.StaffAttendanceMark,
+				rbac.StaffAttendanceManage, rbac.StaffAttendanceExport)
+			self := perm(rbac.StaffAttendanceSelf)
+			browse := anyOf(rbac.StaffAttendanceView, rbac.StaffAttendanceMark, rbac.StaffAttendanceManage)
+			marker := anyOf(rbac.StaffAttendanceMark, rbac.StaffAttendanceManage)
+			manager := perm(rbac.StaffAttendanceManage)
+			r.With(own).Get("/summary", staffAttendanceHandler.Summary)
+			r.With(own).Get("/policy", staffAttendanceHandler.GetPolicy)
+			r.With(own).Get("/leave-types", staffAttendanceHandler.LeaveTypes)
+			r.With(self).Get("/self", staffAttendanceHandler.Self)
+			r.With(self).Post("/self/check-in", staffAttendanceHandler.CheckIn)
+			r.With(self).Post("/self/check-out", staffAttendanceHandler.CheckOut)
+			r.With(self).Get("/leaves/my", staffAttendanceHandler.MyLeave)
+			r.With(self).Get("/leaves/balances", staffAttendanceHandler.Balances)
+			r.With(self).Post("/leaves", staffAttendanceHandler.ApplyLeave)
+			r.With(anyOf(rbac.StaffAttendanceSelf, rbac.StaffAttendanceManage)).Post("/leaves/{id}/cancel", staffAttendanceHandler.CancelLeave)
+			r.With(self).Get("/coverages/my", staffAttendanceHandler.MyCoverages)
+			r.With(browse).Get("/register", staffAttendanceHandler.Register)
+			r.With(browse).Get("/leaves", staffAttendanceHandler.ListLeave)
+			r.With(browse).Get("/coverages", staffAttendanceHandler.Coverages)
+			r.With(marker).Get("/coverages/candidates", staffAttendanceHandler.Candidates)
+			r.With(marker).Post("/register/batch", staffAttendanceHandler.SaveRegister)
+			r.With(marker).Post("/coverages", staffAttendanceHandler.AssignSubstitute)
+			r.With(marker).Patch("/coverages/{id}/status", staffAttendanceHandler.SetCoverageStatus)
+			r.With(perm(rbac.StaffAttendanceExport)).Get("/export", staffAttendanceHandler.Export)
+			r.With(manager).Put("/policy", staffAttendanceHandler.UpdatePolicy)
+			r.With(manager).Post("/leave-types", staffAttendanceHandler.CreateLeaveType)
+			r.With(manager).Put("/leave-types/{id}", staffAttendanceHandler.UpdateLeaveType)
+			r.With(manager).Post("/leaves/{id}/approve", staffAttendanceHandler.ApproveLeave)
+			r.With(manager).Post("/leaves/{id}/reject", staffAttendanceHandler.RejectLeave)
+			// One leave: one's own, or anyone's with view, mark or manage (the service decides)
+			r.With(own).Get("/leaves/{id}", staffAttendanceHandler.GetLeave)
 		})
 		// The institution's audit trail: who did what, and every refused request
 		r.Route("/audit-logs", func(r chi.Router) {

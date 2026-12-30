@@ -17,6 +17,7 @@ import {
 import { useAuth } from "@/lib/auth-context";
 import { PLATFORM_NAME } from "@/components/auth/auth-constants";
 import { navFor } from "@/modules/dashboard/feature-catalog";
+import { isNavItemActive } from "@/components/nav-utils";
 
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 
@@ -52,8 +53,7 @@ export function AppSidebar() {
   const { logout, user } = useAuth();
   const groups = useNavGroups();
   const currentPath = useRouterState({ select: (r) => r.location.pathname });
-  const isActive = (url: string) =>
-    url === "/" ? currentPath === "/" : currentPath.startsWith(url);
+  const isActive = (url: string) => isNavItemActive(url, currentPath);
 
   return (
     <Sidebar collapsible="icon">

@@ -43,6 +43,11 @@ export const DEFAULT_GRANTS = {
     P.HomeworkSelf,
     P.HomeworkView,
     P.HomeworkManage,
+    P.StaffAttendanceSelf,
+    P.StaffAttendanceView,
+    P.StaffAttendanceMark,
+    P.StaffAttendanceManage,
+    P.StaffAttendanceExport,
     P.SystemRoles,
     P.SystemUsers,
     P.SystemAudit,
@@ -68,6 +73,7 @@ export const DEFAULT_GRANTS = {
     P.HomeworkSelf,
     P.HomeworkView,
     P.HomeworkTeach,
+    P.StaffAttendanceSelf,
   ],
   student: [
     P.AttendanceSelf,
@@ -103,6 +109,10 @@ export const DEFAULT_GRANTS = {
     P.ExamsManage,
     P.HomeworkView,
     P.HomeworkManage,
+    P.StaffAttendanceSelf,
+    P.StaffAttendanceView,
+    P.StaffAttendanceMark,
+    P.StaffAttendanceExport,
   ],
   parent: [
     P.AttendanceSelf,
@@ -129,6 +139,7 @@ export const DEFAULT_GRANTS = {
     P.ExamsView,
     P.ExamsManage,
     P.HomeworkView,
+    P.StaffAttendanceSelf,
   ],
 } satisfies Record<string, PermissionId[]>;
 

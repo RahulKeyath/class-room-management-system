@@ -41,14 +41,17 @@ const (
 	// CategoryHomework is homework, submissions and grading, learning
 	// resources, and the files they hold
 	CategoryHomework = "homework"
-	CategorySystem   = "system"
+	// CategoryStaffAttendance is the staff register, check-ins, leave and its
+	// decisions, substitute cover, and the policy behind them
+	CategoryStaffAttendance = "staff_attendance"
+	CategorySystem          = "system"
 )
 
 // Categories lists every category, in display order.
 var Categories = []string{
 	CategoryAuth, CategoryAccess, CategoryStaff, CategoryStudents, CategoryAcademics,
 	CategoryTimetable, CategoryAttendance, CategoryGradebook, CategorySyllabus, CategoryAnnouncements,
-	CategoryScheduling, CategoryHomework, CategorySystem,
+	CategoryScheduling, CategoryHomework, CategoryStaffAttendance, CategorySystem,
 }
 
 // Outcomes.

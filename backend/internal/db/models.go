@@ -429,6 +429,66 @@ type ScheduledEventTarget struct {
 	TargetID      int64  `json:"target_id"`
 }
 
+type StaffAttendancePolicy struct {
+	InstitutionID    int32              `json:"institution_id"`
+	WorkDays         []int16            `json:"work_days"`
+	WorkStartTime    pgtype.Time        `json:"work_start_time"`
+	LateGraceMinutes int32              `json:"late_grace_minutes"`
+	HalfDayMinutes   int32              `json:"half_day_minutes"`
+	AllowSelfCheckin bool               `json:"allow_self_checkin"`
+	UpdatedByUserID  pgtype.Int8        `json:"updated_by_user_id"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+}
+
+type StaffAttendanceRecord struct {
+	ID             int64              `json:"id"`
+	InstitutionID  int32              `json:"institution_id"`
+	StaffID        int64              `json:"staff_id"`
+	AttendanceDate pgtype.Date        `json:"attendance_date"`
+	Status         string             `json:"status"`
+	CheckInAt      pgtype.Timestamptz `json:"check_in_at"`
+	CheckOutAt     pgtype.Timestamptz `json:"check_out_at"`
+	WorkMinutes    pgtype.Int4        `json:"work_minutes"`
+	Source         string             `json:"source"`
+	LeaveRequestID pgtype.Int8        `json:"leave_request_id"`
+	Remarks        string             `json:"remarks"`
+	MarkedByUserID pgtype.Int8        `json:"marked_by_user_id"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+}
+
+type StaffLeaveRequest struct {
+	ID               int64              `json:"id"`
+	InstitutionID    int32              `json:"institution_id"`
+	StaffID          int64              `json:"staff_id"`
+	LeaveTypeID      int64              `json:"leave_type_id"`
+	StartDate        pgtype.Date        `json:"start_date"`
+	EndDate          pgtype.Date        `json:"end_date"`
+	IsHalfDay        bool               `json:"is_half_day"`
+	HalfDaySession   string             `json:"half_day_session"`
+	DaysCount        pgtype.Numeric     `json:"days_count"`
+	Reason           string             `json:"reason"`
+	Status           string             `json:"status"`
+	ReviewedByUserID pgtype.Int8        `json:"reviewed_by_user_id"`
+	ReviewedAt       pgtype.Timestamptz `json:"reviewed_at"`
+	ReviewNote       string             `json:"review_note"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+}
+
+type StaffLeaveType struct {
+	ID             int64              `json:"id"`
+	InstitutionID  int32              `json:"institution_id"`
+	Code           string             `json:"code"`
+	Name           string             `json:"name"`
+	AnnualQuota    pgtype.Numeric     `json:"annual_quota"`
+	IsPaid         bool               `json:"is_paid"`
+	RequiresReason bool               `json:"requires_reason"`
+	Status         string             `json:"status"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+}
+
 type StaffProfile struct {
 	ID               int64              `json:"id"`
 	InstitutionID    int32              `json:"institution_id"`
@@ -446,6 +506,22 @@ type StaffProfile struct {
 	Status           string             `json:"status"`
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+}
+
+type StaffSubstituteCoverage struct {
+	ID                int64              `json:"id"`
+	InstitutionID     int32              `json:"institution_id"`
+	CoverageDate      pgtype.Date        `json:"coverage_date"`
+	TimetableSlotID   int64              `json:"timetable_slot_id"`
+	PeriodID          int32              `json:"period_id"`
+	AbsentStaffID     int64              `json:"absent_staff_id"`
+	SubstituteStaffID int64              `json:"substitute_staff_id"`
+	LeaveRequestID    pgtype.Int8        `json:"leave_request_id"`
+	Status            string             `json:"status"`
+	Note              string             `json:"note"`
+	AssignedByUserID  pgtype.Int8        `json:"assigned_by_user_id"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
 }
 
 type Student struct {

@@ -81,42 +81,44 @@ function AccessHelp({
 }) {
   return (
     <>
-      <DialogHeader>
-        <div className="mb-1 flex h-9 w-9 items-center justify-center rounded-lg bg-primary-glow/10 text-primary-glow">
-          <LifeBuoy className="h-4 w-4" />
+      <DialogHeader className="space-y-2">
+        <div className="mb-1 flex h-10 w-10 items-center justify-center rounded-xl border border-[#245294]/15 bg-[#162749]/[0.06] text-[#1D3E73] dark:border-white/10 dark:bg-white/[0.06] dark:text-[#C8D8F2]">
+          <LifeBuoy className="h-[18px] w-[18px]" />
         </div>
-        <DialogTitle>Sign-in help</DialogTitle>
-        <DialogDescription>
+        <DialogTitle className="login-font-serif text-[1.65rem] font-normal tracking-tight">
+          Sign-in help
+        </DialogTitle>
+        <DialogDescription className="text-[13px] leading-relaxed">
           {institution
             ? `Accounts at ${institution.name} are issued and reset by its administrators.`
             : "Accounts are issued and reset by your institution's administrators."}
         </DialogDescription>
       </DialogHeader>
 
-      <div className="space-y-3 text-xs">
-        <section className="rounded-xl border border-border/80 p-3.5">
-          <p className="flex items-center gap-1.5 font-semibold text-foreground">
-            <KeyRound className="h-3.5 w-3.5 text-muted-foreground" />
+      <div className="space-y-3 pt-1 text-xs">
+        <section className="rounded-2xl border border-border/75 bg-muted/25 p-4">
+          <p className="flex items-center gap-2 font-semibold text-foreground">
+            <KeyRound className="h-3.5 w-3.5 text-[#245294] dark:text-[#9BB8E8]" />
             Forgotten your password?
           </p>
-          <p className="mt-1 leading-relaxed text-muted-foreground">
+          <p className="mt-1.5 leading-relaxed text-muted-foreground">
             Passwords are reset by your institution, not here. Ask your
             administrator or IT office to set a new one, then sign in with the
             same email.
           </p>
         </section>
 
-        <section className="rounded-xl border border-border/80 p-3.5">
+        <section className="rounded-2xl border border-border/75 bg-muted/25 p-4">
           <p className="font-semibold text-foreground">IT helpdesk</p>
           {institution ? (
-            <p className="mt-1 text-muted-foreground">
+            <p className="mt-1.5 text-muted-foreground">
               {institution.shortName}:{" "}
-              <span className="font-mono text-foreground">
+              <span className="login-font-mono rounded-md border border-border/70 bg-background px-1.5 py-0.5 text-[11px] text-foreground">
                 helpdesk@{institution.domain}
               </span>
             </p>
           ) : (
-            <p className="mt-1 leading-relaxed text-muted-foreground">
+            <p className="mt-1.5 leading-relaxed text-muted-foreground">
               Contact your school's IT office. Select your institution to see
               its helpdesk address.
             </p>
@@ -134,30 +136,37 @@ function AccessHelp({
 function PrivacyNote({ institution }: { institution?: Institution }) {
   return (
     <>
-      <DialogHeader>
-        <div className="mb-1 flex h-9 w-9 items-center justify-center rounded-lg bg-primary-glow/10 text-primary-glow">
-          <ShieldCheck className="h-4 w-4" />
+      <DialogHeader className="space-y-2">
+        <div className="mb-1 flex h-10 w-10 items-center justify-center rounded-xl border border-[#245294]/15 bg-[#162749]/[0.06] text-[#1D3E73] dark:border-white/10 dark:bg-white/[0.06] dark:text-[#C8D8F2]">
+          <ShieldCheck className="h-[18px] w-[18px]" />
         </div>
-        <DialogTitle>Privacy</DialogTitle>
-        <DialogDescription>
+        <DialogTitle className="login-font-serif text-[1.65rem] font-normal tracking-tight">
+          Privacy
+        </DialogTitle>
+        <DialogDescription className="text-[13px] leading-relaxed">
           How {PLATFORM_NAME} handles your sign-in.
         </DialogDescription>
       </DialogHeader>
-      <ul className="list-disc space-y-2 pl-4 text-xs leading-relaxed text-muted-foreground">
-        <li>
-          Your email and password are checked only against the account{" "}
-          {institution ? institution.name : "the institution you select"} issued
-          you. Accounts at other institutions are never consulted.
-        </li>
-        <li>Passwords are stored only as salted Argon2id hashes.</li>
-        <li>
-          Repeated failed attempts on an account are slowed down to protect it.
-        </li>
-        <li>
-          Your session ends when you sign out or close this browser tab. On this
-          device, the sign-in screen remembers only the institution you last
-          chose.
-        </li>
+      <ul className="space-y-2.5 pt-1 text-xs leading-relaxed text-muted-foreground">
+        {[
+          `Your email and password are checked only against the account ${
+            institution ? institution.name : "the institution you select"
+          } issued you. Accounts at other institutions are never consulted.`,
+          "Passwords are stored only as salted Argon2id hashes.",
+          "Repeated failed attempts on an account are slowed down to protect it.",
+          "Your session ends when you sign out or close this browser tab. On this device, the sign-in screen remembers only the institution you last chose.",
+        ].map((line) => (
+          <li
+            key={line}
+            className="flex items-start gap-2.5 rounded-xl border border-border/60 bg-muted/20 px-3.5 py-2.5"
+          >
+            <span
+              aria-hidden="true"
+              className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-[#245294]/70 dark:bg-[#9BB8E8]/80"
+            />
+            <span>{line}</span>
+          </li>
+        ))}
       </ul>
     </>
   );
@@ -176,7 +185,7 @@ export const AuthHelpModal = memo(function AuthHelpModal({
 }) {
   return (
     <Dialog open={topic !== null} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="login-font-sans sm:max-w-md sm:rounded-[24px] border-border/80 bg-card/98 p-6 shadow-[0_30px_80px_-20px_rgba(15,23,42,0.28)] backdrop-blur-xl">
         {topic === "privacy" ? (
           <PrivacyNote institution={institution} />
         ) : (
@@ -185,8 +194,12 @@ export const AuthHelpModal = memo(function AuthHelpModal({
             onUseDemoAccount={onUseDemoAccount}
           />
         )}
-        <div className="flex justify-end">
-          <Button size="sm" onClick={onClose} className="cursor-pointer">
+        <div className="flex justify-end pt-1">
+          <Button
+            size="sm"
+            onClick={onClose}
+            className="h-9 rounded-xl bg-gradient-to-b from-[#162749] to-[#0E1B36] px-5 text-xs font-semibold text-white shadow-sm hover:from-[#1C325E] hover:to-[#132447] dark:from-[#EDF2FA] dark:to-[#D6DFEE] dark:text-[#0E1B36] cursor-pointer"
+          >
             Done
           </Button>
         </div>

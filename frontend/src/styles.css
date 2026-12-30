@@ -195,6 +195,75 @@
   }
 }
 
+/* Scoped typography & atmosphere for the institutional login portal */
+.login-font-sans {
+  font-family:
+    "Plus Jakarta Sans",
+    -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    sans-serif;
+}
+
+.login-font-serif {
+  font-family:
+    "Newsreader", "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+  font-optical-sizing: auto;
+}
+
+.login-font-mono {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+.login-surface-grid {
+  background-image:
+    linear-gradient(
+      to right,
+      oklch(0.24 0.08 265 / 0.032) 1px,
+      transparent 1px
+    ),
+    linear-gradient(
+      to bottom,
+      oklch(0.24 0.08 265 / 0.032) 1px,
+      transparent 1px
+    );
+  background-size: 48px 48px;
+  mask-image: radial-gradient(
+    ellipse 78% 72% at 50% 42%,
+    black 18%,
+    transparent 82%
+  );
+}
+
+@media screen {
+  .dark .login-surface-grid {
+    background-image:
+      linear-gradient(to right, oklch(1 0 0 / 0.032) 1px, transparent 1px),
+      linear-gradient(to bottom, oklch(1 0 0 / 0.032) 1px, transparent 1px);
+  }
+}
+
+@keyframes login-hero-settle {
+  from {
+    transform: scale(1.045);
+    opacity: 0.72;
+  }
+  to {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.login-hero-media {
+  animation: login-hero-settle 1.15s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .login-hero-media {
+    animation: none;
+  }
+}
+
 /* Printing a report card or test feed: only what is marked .print-area, on
    white in the light palette, whatever the theme on screen */
 @media print {

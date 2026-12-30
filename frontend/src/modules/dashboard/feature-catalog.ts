@@ -26,6 +26,7 @@ import {
   Sparkles,
   TrendingUp,
   Trophy,
+  UserCheck,
   UserPlus,
   Users,
   type LucideIcon,
@@ -45,6 +46,7 @@ import {
 export type FeaturePath =
   | "/students"
   | "/staff"
+  | "/staff-attendance"
   | "/attendance"
   | "/roles"
   | "/audit-logs"
@@ -91,6 +93,12 @@ export const FEATURE_REGISTRY: Record<FeaturePath, RouteDefinition> = {
     title: "Staff directory",
     access: CAPABILITIES.viewStaff,
     nav: { label: "Staff", icon: Users, group: "Management" },
+  },
+  "/staff-attendance": {
+    path: "/staff-attendance",
+    title: "Staff Attendance",
+    access: CAPABILITIES.viewStaffAttendanceModule,
+    nav: { label: "Staff Attendance", icon: UserCheck, group: "Management" },
   },
   "/academics": {
     path: "/academics",
@@ -620,6 +628,53 @@ const MODULES: FeatureDefinition[] = [
     icon: Users,
     tone: "amber",
     keywords: ["staff", "faculty", "teachers", "courses", "catalog"],
+  },
+  {
+    id: "module-staff-attendance",
+    kind: "module",
+    to: "/staff-attendance",
+    access: routeAccess("/staff-attendance"),
+    title: {
+      cases: [
+        ["manageStaffAttendance", "Staff Attendance & Leave"],
+        ["markStaffAttendance", "Staff Register & Cover"],
+        ["viewStaffAttendance", "Staff Register"],
+      ],
+      default: "My Attendance & Leave",
+    },
+    description: {
+      cases: [
+        [
+          "manageStaffAttendance",
+          "Daily staff register, leave approvals, substitute cover and policy",
+        ],
+        [
+          "markStaffAttendance",
+          "Mark the staff register and cover absent teachers' classes",
+        ],
+        ["viewStaffAttendance", "Who is in, on leave or absent today"],
+        ["staffAttendanceSelf", "Check in, apply for leave, see your duties"],
+      ],
+      default: "Staff attendance reports",
+    },
+    category: {
+      cases: [
+        ["viewStaffAttendance", "Operations"],
+        ["staffAttendanceSelf", "Portal"],
+      ],
+      default: "Operations",
+    },
+    icon: UserCheck,
+    tone: "teal",
+    keywords: [
+      "staff attendance",
+      "check in",
+      "leave",
+      "absence",
+      "substitute",
+      "cover",
+      "register",
+    ],
   },
   {
     id: "module-academics",
@@ -1185,6 +1240,54 @@ const WORKFLOWS: FeatureDefinition[] = [
       "portions",
       "completion",
     ],
+  },
+  {
+    id: "workflow-apply-leave",
+    kind: "workflow",
+    to: "/staff-attendance",
+    access: CAPABILITIES.staffAttendanceSelf,
+    title: "Apply for Leave",
+    description: "Request leave and see what is left of your allowance",
+    category: "Portal",
+    icon: UserCheck,
+    tone: "teal",
+    keywords: ["leave", "time off", "sick", "casual leave", "holiday request"],
+  },
+  {
+    id: "workflow-staff-register",
+    kind: "workflow",
+    to: "/staff-attendance",
+    access: CAPABILITIES.markStaffAttendance,
+    title: "Mark the Staff Register",
+    description: "Record who is present, late, absent or on duty today",
+    category: "Operations",
+    icon: ClipboardCheck,
+    tone: "teal",
+    keywords: ["staff register", "staff present", "staff absent", "roll call"],
+  },
+  {
+    id: "workflow-approve-leave",
+    kind: "workflow",
+    to: "/staff-attendance",
+    access: CAPABILITIES.manageStaffAttendance,
+    title: "Approve Staff Leave",
+    description: "Pending leave requests, with balances and overlaps checked",
+    category: "Operations",
+    icon: ListChecks,
+    tone: "teal",
+    keywords: ["approve leave", "leave requests", "reject leave", "pending"],
+  },
+  {
+    id: "workflow-assign-substitute",
+    kind: "workflow",
+    to: "/staff-attendance",
+    access: CAPABILITIES.markStaffAttendance,
+    title: "Assign a Substitute",
+    description: "Cover the classes of absent teachers with free colleagues",
+    category: "Operations",
+    icon: Users,
+    tone: "teal",
+    keywords: ["substitute", "cover", "relief", "proxy", "free period"],
   },
 ];
 

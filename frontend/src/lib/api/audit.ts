@@ -15,6 +15,7 @@ export const AUDIT_CATEGORIES = [
   "announcements",
   "scheduling",
   "homework",
+  "staff_attendance",
   "system",
 ] as const;
 export type AuditCategory = (typeof AUDIT_CATEGORIES)[number];

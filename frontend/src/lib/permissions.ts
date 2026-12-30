@@ -48,6 +48,11 @@ export const PERMISSIONS = {
   HomeworkView: "homework.view",
   HomeworkTeach: "homework.teach",
   HomeworkManage: "homework.manage",
+  StaffAttendanceSelf: "staff_attendance.self",
+  StaffAttendanceView: "staff_attendance.view",
+  StaffAttendanceMark: "staff_attendance.mark",
+  StaffAttendanceManage: "staff_attendance.manage",
+  StaffAttendanceExport: "staff_attendance.export",
   SystemRoles: "system.roles",
   SystemUsers: "system.users",
   SystemAudit: "system.audit",
@@ -226,6 +231,36 @@ export const CAPABILITIES = {
   teachHomework: { any: [P.HomeworkTeach, P.HomeworkManage] },
   /** Any audience, and anyone's homework and resources */
   manageHomework: { any: [P.HomeworkManage] },
+
+  // Staff attendance, leave and substitute cover (/staff-attendance)
+  /** The page at all: one's own attendance and leave, or the institution's */
+  viewStaffAttendanceModule: {
+    any: [
+      P.StaffAttendanceSelf,
+      P.StaffAttendanceView,
+      P.StaffAttendanceMark,
+      P.StaffAttendanceManage,
+      P.StaffAttendanceExport,
+    ],
+  },
+  /** One's own check-in, leave and substitute duties, as a member of staff */
+  staffAttendanceSelf: { any: [P.StaffAttendanceSelf] },
+  /** The daily register, the leave queue and the cover board */
+  viewStaffAttendance: {
+    any: [
+      P.StaffAttendanceView,
+      P.StaffAttendanceMark,
+      P.StaffAttendanceManage,
+    ],
+  },
+  /** Marking the register and assigning substitutes */
+  markStaffAttendance: {
+    any: [P.StaffAttendanceMark, P.StaffAttendanceManage],
+  },
+  /** Deciding leave, the policy and leave types, and overriding any entry */
+  manageStaffAttendance: { any: [P.StaffAttendanceManage] },
+  /** Downloading staff attendance reports */
+  exportStaffAttendance: { any: [P.StaffAttendanceExport] },
 
   // System
   manageRoles: { any: [P.SystemRoles] },

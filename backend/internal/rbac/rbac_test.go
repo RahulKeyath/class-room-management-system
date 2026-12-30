@@ -7,7 +7,22 @@ import (
 )
 
 func TestCatalogIsWellFormed(t *testing.T) {
-	idPattern := regexp.MustCompile(`^[a-z]+\.[a-z_]+$`)
+	// domain.capability: a domain is one or more lowercase words joined by
+	// single underscores (staff_attendance)
+	idPattern := regexp.MustCompile(`^[a-z]+(_[a-z]+)*\.[a-z_]+$`)
+	for _, ok := range []string{"attendance.view", "staff_attendance.self", "academics.timetable_manage"} {
+		if !idPattern.MatchString(ok) {
+			t.Errorf("the id pattern refuses %s", ok)
+		}
+	}
+	for _, bad := range []string{
+		"attendance", "Attendance.view", "staff-attendance.view", "_staff.view", "staff_.view",
+		"staff__attendance.view", "staff_attendance.", ".view", "staff.attendance.view", "staff1.view",
+	} {
+		if idPattern.MatchString(bad) {
+			t.Errorf("the id pattern admits %s", bad)
+		}
+	}
 	seen := map[Permission]bool{}
 	for _, d := range Catalog {
 		switch {
